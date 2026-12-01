@@ -51,18 +51,25 @@ FIDUCIAL_INSET = 3.85
 # Top left corner of the panel on the KiCad page, in mm.
 ORIGIN = (50.0, 50.0)
 
-# Tooling holes are centred in a rail, this far from the top or bottom of the
-# panel.  The right rail has no bottom hole so the panel can't be loaded
-# rotated.
-HOLE_FROM_END = 5.0
-# Fiducials are this far from the top or bottom of the panel, on both sides.
-# The right rail has no top fiducial.
-FIDUCIAL_FROM_END = 10.0
+# JLCPCB's layout of tooling holes and fiducials.  Holes are centred in each
+# rail, HOLE_FROM_END from the top and bottom of the panel.  Fiducials are
+# FIDUCIAL_FROM_END from the top and bottom, on the front and back of the
+# board.  The top left hole and fiducials are CORNER_OFFSET further in so the
+# panel can't be loaded rotated.
+HOLE_FROM_END = 7.0
+FIDUCIAL_FROM_END = 12.0
+CORNER_OFFSET = 5.0
 
 # Height of each "V-CUT" label, in mm.  Each horizontal V-cut is labelled on
 # the left and right rails, above the line.  Each vertical V-cut is labelled
 # above the panel's top edge.
 LABEL = 0.8
+
+# Height of the --manufacturer and --batch text, in mm.  A character is taken
+# to be no wider than it is high.
+RAIL_TEXT = 1.0
+# Space kept between the rail text and anything else on the rail, in mm.
+RAIL_TEXT_GAP = 0.5
 
 # JLCPCB accepts at most 200 designators on a BOM line.
 BOM_LINE_MAX = 200
@@ -189,13 +196,31 @@ def line(x1, y1, x2, y2, tag):
     )
 
 
-def text(s, x, y, angle, tag):
+def text(s, x, y, angle, tag, layer="Edge.Cuts", size=LABEL):
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
     return (
         f'\t(gr_text "{s}"\n\t\t(at {fmt(x)} {fmt(y)} {fmt(angle)})\n'
-        f'\t\t(layer "Edge.Cuts")\n\t\t(uuid "{new_uuid(tag)}")\n'
-        f"\t\t(effects\n\t\t\t(font\n\t\t\t\t(size {fmt(LABEL)} {fmt(LABEL)})\n"
-        f"\t\t\t\t(thickness {fmt(LABEL * 0.15)})\n\t\t\t)\n\t\t)\n\t)"
+        f'\t\t(layer "{layer}")\n\t\t(uuid "{new_uuid(tag)}")\n'
+        f"\t\t(effects\n\t\t\t(font\n\t\t\t\t(size {fmt(size)} {fmt(size)})\n"
+        f"\t\t\t\t(thickness {fmt(size * 0.15)})\n\t\t\t)\n\t\t)\n\t)"
     )
+
+
+def rail_text(s, x, y0, y1, blocked, tag):
+    """Return silkscreen text running along the rail at x, centred in the
+    longest stretch between y0 and y1 clear of the blocked (start, end)
+    ranges."""
+    free, y = [], y0
+    for a, b in sorted(blocked):
+        if a > y:
+            free.append((y, a))
+        y = max(y, b)
+    if y1 > y:
+        free.append((y, y1))
+    a, b = max(free, key=lambda r: r[1] - r[0])
+    if len(s) * RAIL_TEXT > b - a:
+        sys.exit(f'"{s}" is too long for the rail: {b - a:.1f} mm is free')
+    return text(s, x, (a + b) / 2, 90, tag, "F.SilkS", RAIL_TEXT)
 
 
 def footprint(ref, x, y, layer, attr, pad, tag):
@@ -248,7 +273,7 @@ def check_widths(rows):
             sys.exit(f"{b.name} is {b.width:.4f} mm wide, not {width:.4f} mm")
 
 
-def build_pcb(rows, cols, out_pcb):
+def build_pcb(rows, cols, out_pcb, manufacturer, batch):
     width = rows[0].width
     ox, oy = ORIGIN
     panel_w = 2 * RAIL + cols * width
@@ -299,18 +324,31 @@ def build_pcb(rows, cols, out_pcb):
             frame.append(text("V-CUT", x, y - LABEL, 0, f"label-row{r}{side}"))
 
     left, right = ox + RAIL / 2, x1 - RAIL / 2
-    frame += [
-        tooling_hole(left, y0 + HOLE_FROM_END, 1),
-        tooling_hole(left, y1 - HOLE_FROM_END, 2),
-        tooling_hole(right, y0 + HOLE_FROM_END, 3),
-    ]
     fl, fr = ox + FIDUCIAL_INSET, x1 - FIDUCIAL_INSET
+    holes = [(left, y0 + HOLE_FROM_END + CORNER_OFFSET),
+             (left, y1 - HOLE_FROM_END),
+             (right, y0 + HOLE_FROM_END), (right, y1 - HOLE_FROM_END)]
+    fids = [(fl, y0 + FIDUCIAL_FROM_END + CORNER_OFFSET),
+            (fl, y1 - FIDUCIAL_FROM_END),
+            (fr, y0 + FIDUCIAL_FROM_END), (fr, y1 - FIDUCIAL_FROM_END)]
+    frame += [tooling_hole(x, y, i) for i, (x, y) in enumerate(holes, 1)]
     for side in ("F", "B"):
-        frame += [
-            fiducial(fl, y0 + FIDUCIAL_FROM_END, side, 1),
-            fiducial(fl, y1 - FIDUCIAL_FROM_END, side, 2),
-            fiducial(fr, y1 - FIDUCIAL_FROM_END, side, 3),
-        ]
+        frame += [fiducial(x, y, side, i) for i, (x, y) in enumerate(fids, 1)]
+
+    g = RAIL_TEXT_GAP
+    blocked = [(y0, y0 + g), (y1 - g, y1)]
+    y = oy
+    for b in rows[:-1]:
+        y += b.height
+        blocked.append((y - 1.5 * LABEL - g, y + g))
+    for s, x, tag in ((manufacturer, left, "manufacturer"),
+                      (batch, right, "batch")):
+        if not s:
+            continue
+        on_rail = [(py, TOOLING_HOLE) for px, py in holes if abs(px - x) < RAIL]
+        on_rail += [(py, FIDUCIAL_MASK) for px, py in fids if abs(px - x) < RAIL]
+        frame.append(rail_text(s, x, y0, y1, blocked + [
+            (py - d / 2 - g, py + d / 2 + g) for py, d in on_rail], tag))
 
     first = rows[0]
     header = [blk for blk in first.blocks if kind(blk) in HEADER_BLOCKS]
@@ -375,6 +413,10 @@ def main():
     p.add_argument("--out", required=True, help="output directory")
     p.add_argument("--name", help="panel name (default: the output "
                    "directory's name)")
+    p.add_argument("--manufacturer", help="text printed along the left rail "
+                   "on the top silkscreen")
+    p.add_argument("--batch", help="text printed along the right rail on the "
+                   "top silkscreen")
     p.add_argument("--kicad-cli", help="kicad-cli to use, found on PATH or "
                    "in KiCad.app by default")
     a = p.parse_args()
@@ -394,7 +436,7 @@ def main():
     gerbers.mkdir(parents=True)
     fab.mkdir()
     pcb = out / f"{name}.kicad_pcb"
-    placements, w, h = build_pcb(rows, a.cols, pcb)
+    placements, w, h = build_pcb(rows, a.cols, pcb, a.manufacturer, a.batch)
     pro = rows[0].pcb.with_suffix(".kicad_pro")
     if pro.is_file():
         (out / f"{name}.kicad_pro").write_text(
