@@ -64,3 +64,36 @@ pub fn metadata_stand_in(scenario: &str) -> &'static [u32] {
         .map(|(_, elems)| *elems)
         .unwrap_or(&[])
 }
+
+/// The boot slot a scenario's entry arguments provide.
+#[derive(Debug, Clone, Copy)]
+pub enum BootSlot {
+    /// `ROM_SLOT_INDEX` at launch, as the firmware provides.
+    Booted,
+    /// The slot after the one booted.
+    NextFlashSlot,
+    Index(u8),
+}
+
+/// The entry arguments the plugin is launched with.
+#[derive(Debug, Clone, Copy)]
+pub struct EntryArgs {
+    /// Whether `ORA_ENTRY_FLAG_BOOT_SLOT` is set.
+    pub boot_slot_flag: bool,
+    pub boot_slot: BootSlot,
+}
+
+/// The entry arguments for `scenario`.  Firmware from 0.8.2 sets the flag and
+/// provides the slot booted.
+///
+/// Decided before the plugin starts, as withholding is.
+pub fn entry_args(scenario: &str) -> EntryArgs {
+    conformance::read_group::ENTRY_ARGS
+        .iter()
+        .find(|(name, _)| *name == scenario)
+        .map(|(_, args)| *args)
+        .unwrap_or(EntryArgs {
+            boot_slot_flag: true,
+            boot_slot: BootSlot::Booted,
+        })
+}

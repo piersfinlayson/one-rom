@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.8] - unreleased
+
+Implements RBCP 0.1.5.
+- Supports the `GET_SERVED_SLOT_INFO` command.
+
+`LOAD_SLOT` and `LOAD_AND_EXIT` fail for a flash slot whose chip selects, pin maps, serving algorithm or firmware overrides differ from the booted slot's.
+
+`onerom inspect slots` displays the flash slot this plugin loads and switches to as selected.  It displays no slot as selected after a `SLOT_POKE` or `SLOT_POKE_ALL_BYTE` to the image served, or after a switch to a RAM slot this plugin didn't load.
+
+Fix: host-control ran out of stack at the first `SET_AUX` and stopped responding.
+
+Requires firmware 0.8.2.
+
 ## [0.1.7] - 2026-11-08
 
 Implements RBCP 0.1.4.

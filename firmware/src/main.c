@@ -90,6 +90,8 @@ int firmware_main(void) {
             RUNTIME->rom_slot_index = get_rom_slot_index(sel_pins, sel_mask, plugins);
         }
 
+        RUNTIME->boot_slot_index = RUNTIME->rom_slot_index;
+
         // Get pointer to the selected ROM slot
         RUNTIME->current_rom_slot = &ROM_SLOTS[RUNTIME->rom_slot_index];
 

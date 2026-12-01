@@ -18,7 +18,7 @@ use studiov2_commands::{COMMANDS, Command, GLOBALS, Group, Kind, Opt};
 ///
 /// A reader that quietly stops understanding an attribute drops options rather
 /// than failing, and this is what turns that into a test failure.
-const TOTAL_OPTIONS: usize = 236;
+const TOTAL_OPTIONS: usize = 242;
 
 /// The command the CLI puts at that path.
 fn command(path: &[&str]) -> &'static Command {
@@ -159,13 +159,15 @@ fn a_global_is_not_repeated_on_a_command() {
 }
 
 #[test]
-fn the_globals_are_the_six_the_cli_declares() {
+fn the_globals_are_those_the_cli_declares() {
     let longs: Vec<&str> = GLOBALS.iter().map(|opt| opt.long).collect();
     assert_eq!(
         longs,
         [
             "serial",
             "vid-pid",
+            "airfrog",
+            "airfrog-password",
             "unrecognised",
             "yes",
             "verbose",

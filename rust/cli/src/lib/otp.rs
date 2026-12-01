@@ -12,7 +12,7 @@ use onerom_metadata::{OTP_PAGE_ROWS, OneromBoardSize};
 use picoboot::cmd::PicobootStatus;
 use picoboot::{Connection, Picoboot};
 
-use crate::usb::get_picoboot;
+use crate::usb::{IN_USE, get_picoboot, transport_error};
 use crate::{Device, Error, Firmware};
 
 /// Rows in OTP.
@@ -42,13 +42,14 @@ impl PicobootOtp {
     /// Reaches OTP through `picoboot`.
     pub(crate) async fn connect(mut picoboot: Picoboot) -> Result<Self, Error> {
         // A previous operation can leave an endpoint halted.
+        let error = transport_error(&picoboot);
         picoboot
             .connect()
             .await
-            .map_err(|e| Error::Usb(e.to_string()))?
+            .map_err(&error)?
             .reset_interface()
             .await
-            .map_err(|e| Error::Usb(e.to_string()))?;
+            .map_err(&error)?;
         Ok(Self { picoboot })
     }
 
@@ -165,6 +166,7 @@ fn otp_error(status: Option<PicobootStatus>, detail: String) -> OtpError {
     match status {
         Some(PicobootStatus::NotPermitted) => OtpError::NotPermitted,
         Some(PicobootStatus::UnsupportedModification) => OtpError::UnsupportedModification,
+        Some(PicobootStatus::InvalidState) => OtpError::Transport(IN_USE.to_string()),
         Some(PicobootStatus::Ok) | None => OtpError::Transport(detail),
         Some(status) => OtpError::Transport(format!("{detail} (device status {status:?})")),
     }
@@ -365,6 +367,14 @@ mod tests {
         };
         assert!(detail.contains("stall"), "{detail}");
         assert!(detail.contains("InvalidAddress"), "{detail}");
+    }
+
+    #[test]
+    fn a_command_refused_for_another_connection_is_in_use() {
+        assert_eq!(
+            otp_error(Some(PicobootStatus::InvalidState), "stall".into()),
+            OtpError::Transport(IN_USE.to_string())
+        );
     }
 
     #[test]

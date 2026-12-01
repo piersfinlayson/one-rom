@@ -115,11 +115,19 @@ void dma_init(void) {
     DMA_ENABLE();
 
 #if REAL_HARDWARE
-    // Set DMA Read as high priority on the AHB5 bus for both:
-    // - Reads (from RAM and PIO RX FIFO)
-    // - Writes (to PIO TX FIFO and DMA READ_ADDR)
-    BUSCTRL_BUS_PRIORITY |=
-        BUSCTRL_BUS_PRIORITY_DMA_R_BIT |
+    // BUSCTRL is in reset from boot, and BUS_PRIORITY has no effect until it
+    // is released.
+    RESET_RESET &= ~RESET_BUSCTRL;
+    while (!(RESET_DONE & RESET_BUSCTRL));
+
+    // Give serving's DMA priority over core 1 on the bus port shared by PIO,
+    // USB and the DMA registers.  Core 1 runs the system plugin.
+    //
+    // Erratum RP2350-E27 changes what BUS_PRIORITY's bits do on that port:
+    // - PROC0 gives DMA writes priority
+    // - DMA_W gives DMA reads priority
+    BUSCTRL_BUS_PRIORITY =
+        BUSCTRL_BUS_PRIORITY_PROC0_BIT |
         BUSCTRL_BUS_PRIORITY_DMA_W_BIT;
 #endif // REAL_HARDWARE
 }

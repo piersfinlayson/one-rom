@@ -14,6 +14,7 @@
 #include "usb_gpio.h"
 #include "usb_log.h"
 #include "usb_peer.h"
+#include "picobootx.h"
 
 // Context structure for our plugin
 typedef struct {
@@ -102,17 +103,20 @@ extern usb_plugin_context_t context;
 // From usb_main.c
 const usb_peer_usbc_t *usb_peer_usbc(void);
 
-// Forward declaration of plugin's Picoboot functions, from usb_picoboot.c
+// Forward declaration of plugin's Picoboot functions, from usb_picobootx.c
 
-void usb_picoboot_init(uint8_t ep_out, uint8_t ep_in);
-bool usb_picoboot_control_xfer_cb(
-    uint8_t rhport,
-    uint8_t stage,
-    tusb_control_request_t const *request
-);
-void usb_picoboot_tx_cb(uint8_t idx, uint32_t sent_bytes);
-void usb_picoboot_rx_cb(uint8_t idx, uint8_t const *buf, uint32_t count);
+// Set up the shared block and the USB instance.
+void usb_picoboot_init(void);
+
+// Set up another instance, sharing the USB instance's flash write buffer, lock,
+// command handlers and context.  Call after usb_picoboot_init().
+void usb_picoboot_instance_init(pb_state_block_t *state, pb_tctx_t transport);
+
 void usb_picoboot_task(void);
+
+// How long a picoboot(x) command waiting on its USB host waits for a bulk
+// transfer before it is aborted
+#define USB_PICOBOOT_IDLE_ABORT_MS 5000u
 
 // Longest effective serial, in characters.  A configured override is bounded by
 // the metadata schema, and the chip-ID fallback is 16 hex digits.

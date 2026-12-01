@@ -11,7 +11,9 @@
 //! are read back as ROM data from the back-channel region.
 //!
 //! [`Session::enter`] opens a command-response session. Each other method on
-//! [`Session`] sends the RBCP command with the same name.
+//! [`Session`] sends the RBCP command with the same name, apart from
+//! [`Session::frame`] and [`Session::send_frame`], which send a frame the
+//! caller builds. [`command_mode`] sends frames in command mode.
 //!
 //! ```ignore
 //! let mut session = Session::enter(&mut bus, config)?;
@@ -348,6 +350,43 @@ impl<'b, B: Bus> Session<'b, B> {
         self.restore()
     }
 
+    /// Sends a frame and waits for the device to complete it. `data` receives
+    /// the start of the response data where the command succeeds.
+    ///
+    /// # Panics
+    ///
+    /// If `frame` is shorter than its group and command.
+    pub fn frame(&mut self, frame: &[u8], data: &mut [u8]) -> Result<(), Error> {
+        self.issue(false, frame[0], frame[1], &frame[2..])?;
+        self.read_data(0, data);
+        Ok(())
+    }
+
+    /// Sends a frame without waiting for the device, for a command that leaves
+    /// command-response mode or switches the RAM slot served.
+    ///
+    /// # Panics
+    ///
+    /// If `frame` is shorter than its group and command.
+    pub fn send_frame(&mut self, frame: &[u8]) {
+        self.send(frame[0], frame[1], &frame[2..]);
+    }
+
+    /// Leaves command-response mode with EXIT_CMD_RESP_RESTORE, which puts
+    /// back the response header as it was before the session. Response data
+    /// past the header stays in the image.
+    pub fn restore_header_and_exit(mut self) {
+        self.ended = true;
+        let args = self.restore_args();
+        self.send(group::CONTROL, control::EXIT_CMD_RESP_RESTORE, &args);
+    }
+
+    /// Ends the session on the host's side and sends nothing. The device stays
+    /// as the last frame left it.
+    pub fn leave_open(mut self) {
+        self.ended = true;
+    }
+
     /// Sends ENTER_CMD_RESP.
     fn open(&mut self) -> Result<(), Error> {
         // The device reports progress and response by writing these two
@@ -402,10 +441,7 @@ impl<'b, B: Bus> Session<'b, B> {
     /// failed, and checks the back-channel reads as it did before the session.
     /// Returns `data`'s failure first.
     fn exit_restore(&mut self, data: Result<(), Error>) -> Result<(), Error> {
-        let count = (HDR_SIZE as usize).min(self.original_len());
-        let mut args = [0u8; 9];
-        args[..count].copy_from_slice(&self.original[..count]);
-        args[8] = count as u8;
+        let args = self.restore_args();
         self.send(group::CONTROL, control::EXIT_CMD_RESP_RESTORE, &args);
         data?;
 
@@ -439,6 +475,16 @@ impl<'b, B: Bus> Session<'b, B> {
             }
         }
         Ok(())
+    }
+
+    /// EXIT_CMD_RESP_RESTORE's arguments: the header from before the session
+    /// and its length.
+    fn restore_args(&self) -> [u8; 9] {
+        let count = (HDR_SIZE as usize).min(self.original_len());
+        let mut args = [0u8; 9];
+        args[..count].copy_from_slice(&self.original[..count]);
+        args[8] = count as u8;
+        args
     }
 
     /// How many bytes of `original` are saved: no more than the back-channel
@@ -508,33 +554,8 @@ impl<'b, B: Bus> Session<'b, B> {
         Ok(())
     }
 
-    /// The specification's recommended reset sequence, from "Communication
-    /// Initiation - Resetting the Device".
     fn reset(&mut self) {
-        for _ in 0..5 {
-            self.send_reset();
-        }
-        self.pause();
-        self.send_reset();
-        self.pause();
-        for b in KNOCK {
-            self.send_byte(b);
-        }
-        self.send_reset();
-        self.pause();
-    }
-
-    fn send_reset(&mut self) {
-        self.send_byte(group::RESET);
-        self.send_byte(reset::RBCP_RESET);
-    }
-
-    /// Reads the progress byte, which is off the command page and so isn't a
-    /// command byte. Repeated, it doesn't form a knock.
-    fn pause(&mut self) {
-        for _ in 0..self.config.poll_limit {
-            self.read_hdr(PROGRESS);
-        }
+        reset_device(self.bus, &self.config);
     }
 
     fn poll(&mut self, offset: u32, mut done: impl FnMut(u8) -> bool) -> bool {
@@ -542,16 +563,11 @@ impl<'b, B: Bus> Session<'b, B> {
     }
 
     fn send(&mut self, group: u8, cmd: u8, args: &[u8]) {
-        self.send_byte(group);
-        self.send_byte(cmd);
-        for &a in args {
-            self.send_byte(a);
-        }
+        send(self.bus, &self.config, group, cmd, args);
     }
 
     fn send_byte(&mut self, byte: u8) {
-        let observed = (u32::from(self.config.command_page) << 8) | u32::from(byte);
-        self.bus.read(observed << self.config.unobserved);
+        send_byte(self.bus, &self.config, byte);
     }
 
     fn read_hdr(&mut self, offset: u32) -> u8 {
@@ -572,6 +588,68 @@ impl<B: Bus> Drop for Session<'_, B> {
             let _ = self.restore();
         }
     }
+}
+
+/// Resets the device's RBCP state, then sends each frame in command mode, the
+/// knock in front of each. The device doesn't respond in command mode.
+///
+/// The host pauses after each frame, as the reset sequence does, to give the
+/// device time to process it, as the specification's "Modes" section asks.
+///
+/// # Panics
+///
+/// If a frame is shorter than its group and command.
+pub fn command_mode<B: Bus>(bus: &mut B, config: Config, frames: &[&[u8]]) {
+    reset_device(bus, &config);
+    for frame in frames {
+        for b in KNOCK {
+            send_byte(bus, &config, b);
+        }
+        send(bus, &config, frame[0], frame[1], &frame[2..]);
+        pause(bus, &config);
+    }
+}
+
+/// The specification's recommended reset sequence, from "Communication
+/// Initiation - Resetting the Device". It leaves the device in command mode.
+fn reset_device<B: Bus>(bus: &mut B, config: &Config) {
+    for _ in 0..5 {
+        send_reset(bus, config);
+    }
+    pause(bus, config);
+    send_reset(bus, config);
+    pause(bus, config);
+    for b in KNOCK {
+        send_byte(bus, config, b);
+    }
+    send_reset(bus, config);
+    pause(bus, config);
+}
+
+fn send_reset<B: Bus>(bus: &mut B, config: &Config) {
+    send_byte(bus, config, group::RESET);
+    send_byte(bus, config, reset::RBCP_RESET);
+}
+
+/// Reads the progress byte, which is off the command page and so isn't a
+/// command byte. Repeated, it doesn't form a knock.
+fn pause<B: Bus>(bus: &mut B, config: &Config) {
+    for _ in 0..config.poll_limit {
+        bus.read(config.bch_start + PROGRESS);
+    }
+}
+
+fn send<B: Bus>(bus: &mut B, config: &Config, group: u8, cmd: u8, args: &[u8]) {
+    send_byte(bus, config, group);
+    send_byte(bus, config, cmd);
+    for &a in args {
+        send_byte(bus, config, a);
+    }
+}
+
+fn send_byte<B: Bus>(bus: &mut B, config: &Config, byte: u8) {
+    let observed = (u32::from(config.command_page) << 8) | u32::from(byte);
+    bus.read(observed << config.unobserved);
 }
 
 /// `default`, or its inverse where `current` already holds `default`.
@@ -718,6 +796,9 @@ mod tests {
     const RAM_INFO: (u8, u8) = (group::READ, read::GET_RAM_SLOT_INFO_ALL);
     const POKE: (u8, u8) = (group::MODIFY, modify::SLOT_POKE);
     const EXIT: (u8, u8) = (group::CONTROL, control::EXIT_CMD_RESP_RESTORE);
+    const BOOT_INFO: (u8, u8) = (group::READ, read::GET_BOOT_SLOT_INFO);
+    const SWITCH: (u8, u8) = (group::MODIFY, modify::SWITCH_SLOT);
+    const SILENT: (u8, u8) = (group::CONTROL, control::EXIT_CMD_RESP_SILENT);
 
     /// The image byte at `addr` before any session.
     fn original(addr: usize) -> u8 {
@@ -737,6 +818,9 @@ mod tests {
         fail: Option<(u8, u8)>,
         /// Commands that never complete, each once, in the order received.
         stalls: Vec<(u8, u8)>,
+        /// The RAM slot of each SWITCH_SLOT, and whether it arrived in
+        /// command-response mode.
+        switches: Vec<(u8, bool)>,
     }
 
     impl FakeDevice {
@@ -750,6 +834,7 @@ mod tests {
                 status_ok: 0,
                 fail,
                 stalls: Vec::new(),
+                switches: Vec::new(),
             }
         }
 
@@ -793,6 +878,17 @@ mod tests {
                 RAM_INFO => {
                     self.respond(f, &[1, 0]);
                 }
+                // Flash slot 2 into RAM slot 0.
+                BOOT_INFO => {
+                    self.respond(f, &[2, 0, 0, 0]);
+                }
+                SWITCH => {
+                    self.switches.push((f[2], self.cmd_resp));
+                    if self.cmd_resp {
+                        self.respond(f, &[]);
+                    }
+                }
+                SILENT => self.cmd_resp = false,
                 POKE => {
                     if self.respond(f, &[]) {
                         let addr = u32::from_le_bytes([f[3], f[4], f[5], 0]);
@@ -842,9 +938,12 @@ mod tests {
         match (group, cmd) {
             (group::RESET, reset::RBCP_RESET)
             | (group::READ, read::GET_PROTOCOL_VERSION)
-            | RAM_INFO => 0,
+            | RAM_INFO
+            | BOOT_INFO
+            | SILENT => 0,
             (group::CONTROL, control::ENTER_CMD_RESP) | EXIT => 9,
             POKE => 5,
+            SWITCH => 1,
             _ => panic!("unexpected command {group:#04x} {cmd:#04x}"),
         }
     }
@@ -944,5 +1043,97 @@ mod tests {
         sent.extend(reset_commands());
         assert_eq!(dev.restore_commands(), sent);
         assert!(!dev.cmd_resp);
+    }
+    #[test]
+    fn command_mode_sends_each_frame_after_a_knock() {
+        let mut dev = FakeDevice::new(None);
+        command_mode(
+            &mut dev,
+            CONFIG,
+            &[&[SWITCH.0, SWITCH.1, 5], &[SWITCH.0, SWITCH.1, 0]],
+        );
+        let mut sent = reset_commands();
+        sent.extend([SWITCH, SWITCH]);
+        let frames: Vec<(u8, u8)> = dev.frames.iter().map(|f| (f[0], f[1])).collect();
+        assert_eq!(frames, sent);
+        assert_eq!(dev.switches, [(5, false), (0, false)]);
+        assert!(!dev.cmd_resp);
+    }
+
+    #[test]
+    fn frame_returns_the_response_data() {
+        let mut dev = FakeDevice::new(None);
+        let mut session = Session::enter(&mut dev, CONFIG).unwrap();
+        let mut data = [0u8; 4];
+        assert_eq!(
+            session.frame(&[BOOT_INFO.0, BOOT_INFO.1], &mut data),
+            Ok(())
+        );
+        assert_eq!(data, [2, 0, 0, 0]);
+        session.leave_open();
+        assert_eq!(dev.restore_commands(), [BOOT_INFO]);
+        assert!(dev.cmd_resp);
+    }
+
+    #[test]
+    fn frame_reports_a_failure_and_leaves_data_alone() {
+        let mut dev = FakeDevice::new(Some(BOOT_INFO));
+        let mut session = Session::enter(&mut dev, CONFIG).unwrap();
+        let mut data = [0x55u8; 4];
+        assert_eq!(
+            session.frame(&[BOOT_INFO.0, BOOT_INFO.1], &mut data),
+            Err(Error::Failed)
+        );
+        assert_eq!(data, [0x55; 4]);
+        session.leave_open();
+    }
+
+    #[test]
+    fn frame_reports_a_command_never_completed() {
+        let mut dev = FakeDevice::new(None);
+        dev.stalls = std::vec![BOOT_INFO];
+        let mut session = Session::enter(&mut dev, CONFIG).unwrap();
+        assert_eq!(
+            session.frame(&[BOOT_INFO.0, BOOT_INFO.1], &mut []),
+            Err(Error::NeverCompleted)
+        );
+        session.leave_open();
+        assert_eq!(dev.restore_commands(), [BOOT_INFO]);
+    }
+
+    #[test]
+    fn send_frame_doesnt_wait() {
+        let mut dev = FakeDevice::new(None);
+        let mut session = Session::enter(&mut dev, CONFIG).unwrap();
+        session.send_frame(&[SWITCH.0, SWITCH.1, 3]);
+        session.send_frame(&[SILENT.0, SILENT.1]);
+        session.leave_open();
+        assert_eq!(dev.restore_commands(), [SWITCH, SILENT]);
+        assert_eq!(dev.switches, [(3, true)]);
+        assert!(!dev.cmd_resp);
+    }
+
+    #[test]
+    fn restore_header_and_exit_puts_back_only_the_header() {
+        let mut dev = FakeDevice::new(None);
+        let mut session = Session::enter(&mut dev, CONFIG).unwrap();
+        session
+            .frame(&[BOOT_INFO.0, BOOT_INFO.1], &mut [0u8; 4])
+            .unwrap();
+        session.restore_header_and_exit();
+        assert_eq!(dev.restore_commands(), [BOOT_INFO, EXIT]);
+        assert!(!dev.cmd_resp);
+        let header: Vec<u8> = (BCH..BCH + HDR_SIZE as usize).map(original).collect();
+        assert_eq!(dev.image[BCH..BCH + HDR_SIZE as usize], header[..]);
+        let data = BCH + HDR_SIZE as usize;
+        assert_eq!(dev.image[data..data + 4], [2, 0, 0, 0]);
+    }
+
+    #[test]
+    fn leave_open_sends_nothing() {
+        let mut dev = FakeDevice::new(None);
+        Session::enter(&mut dev, CONFIG).unwrap().leave_open();
+        assert!(dev.restore_commands().is_empty());
+        assert!(dev.cmd_resp);
     }
 }

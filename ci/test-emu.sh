@@ -213,6 +213,22 @@ run_config_usb_serial() {
     }
 }
 
+# The USB plugin's I2C slave.  Requires a config reserving two image select pins,
+# and the scenarios skip themselves where the pins aren't an I2C pair.
+run_config_usb_i2c() {
+    local board=$1
+    local config=$2
+
+    echo ""
+    echo "Testing: board=$board config=$config"
+    env BOARD="$board" CONFIG="$config" USB_TESTER_ARGS="--suite i2c" \
+        make test-usb || {
+        echo "FAILED: board=$board config=$config"
+        echo "Reproduce:  env BOARD=$board CONFIG=$config USB_TESTER_ARGS=--suite\ i2c make test-usb"
+        exit 1
+    }
+}
+
 # Everything in the USB tester that does not depend on the config.  Run on every
 # board of a family: the GPIO count differs between the RP2350A and B parts and
 # the plugin reports it, and whether the board has an RGB LED decides which of
@@ -371,6 +387,7 @@ test_24_config_monitor()   { run_boards run_config_monitor "$1" $FIRE_24_BOARDS;
 test_24_config_rbcp()      { run_boards run_config_rbcp    "$1" $FIRE_24_BOARDS; }
 test_24_config_usb()       { run_boards run_config_usb     "$1" $FIRE_24_BOARDS; }
 test_24_usb_all()          { run_boards run_usb_once       "$1" $FIRE_24_BOARDS; }
+test_24_config_usb_i2c()   { run_boards run_config_usb_i2c "$1" $FIRE_24_BOARDS; }
 test_24_config_c_onwards() { run_boards run_config         "$1" $FIRE_24_LATE_BOARDS; }
 
 test_28_config()           { run_boards run_config         "$1" $FIRE_28_BOARDS; }
@@ -379,6 +396,7 @@ test_28_config_monitor()   { run_boards run_config_monitor "$1" $FIRE_28_BOARDS;
 test_28_config_rbcp()      { run_boards run_config_rbcp    "$1" $FIRE_28_BOARDS; }
 test_28_config_usb()       { run_boards run_config_usb     "$1" $FIRE_28_BOARDS; }
 test_28_usb_all()          { run_boards run_usb_once       "$1" $FIRE_28_BOARDS; }
+test_28_config_usb_i2c()   { run_boards run_config_usb_i2c "$1" $FIRE_28_BOARDS; }
 test_28_config_c_onwards() { run_boards run_config         "$1" $FIRE_28_LATE_BOARDS; }
 
 test_32_config()           { run_boards run_config         "$1" $FIRE_32_BOARDS; }
@@ -387,6 +405,7 @@ test_32_config_monitor()   { run_boards run_config_monitor "$1" $FIRE_32_BOARDS;
 test_32_config_rbcp()      { run_boards run_config_rbcp    "$1" $FIRE_32_BOARDS; }
 test_32_config_usb()       { run_boards run_config_usb     "$1" $FIRE_32_BOARDS; }
 test_32_usb_all()          { run_boards run_usb_once       "$1" $FIRE_32_BOARDS; }
+test_32_config_usb_i2c()   { run_boards run_config_usb_i2c "$1" $FIRE_32_BOARDS; }
 
 test_40_config()           { run_boards run_config         "$1" $FIRE_40_BOARDS; }
 test_40_config_api()       { run_boards run_config_api     "$1" $FIRE_40_BOARDS; }
@@ -394,6 +413,7 @@ test_40_config_monitor()   { run_boards run_config_monitor "$1" $FIRE_40_BOARDS;
 test_40_config_rbcp()      { run_boards run_config_rbcp    "$1" $FIRE_40_BOARDS; }
 test_40_config_usb()       { run_boards run_config_usb     "$1" $FIRE_40_BOARDS; }
 test_40_usb_all()          { run_boards run_usb_once       "$1" $FIRE_40_BOARDS; }
+test_40_config_usb_i2c()   { run_boards run_config_usb_i2c "$1" $FIRE_40_BOARDS; }
 
 # The tests, grouped by socket size, so that CI can run the four groups as
 # parallel jobs and each gets its own timeout budget.  A group is self-contained:
@@ -500,6 +520,11 @@ test_family_24_part_2() {
     test_24_usb_all onerom-config/test/24-random-23xx.json
     test_24_config_usb onerom-config/test/24-random-23xx.json
 
+    # SEL_A and SEL_B are an I2C pair on every board of the family but
+    # fire-24-a, where the plugin leaves I2C off.
+    test_24_config_usb_i2c onerom-config/test/24-i2c-23xx.json
+    test_24_config_api onerom-config/test/24-i2c-23xx.json
+
     # RBCP board coverage — see the note in test_family_40.
     test_24_config_rbcp onerom-config/test/24-random-23xx.json
 
@@ -590,6 +615,10 @@ test_family_28_part_2() {
     # RBCP board coverage — see the note in test_family_40.
     test_28_usb_all onerom-config/test/28-random-27xxx.json
     test_28_config_usb onerom-config/test/28-random-27xxx.json
+
+    # SEL_A and SEL_B are an I2C pair on every board of the family.
+    test_28_config_usb_i2c onerom-config/test/28-i2c-27xxx.json
+    test_28_config_api onerom-config/test/28-i2c-27xxx.json
     test_28_config_rbcp onerom-config/test/28-random-27xxx.json
 
     # RBCP behaviour coverage — a 23QL384's qualifier-based chip select, with
@@ -655,6 +684,10 @@ test_family_32() {
     # RBCP board coverage — see the note in test_family_40.
     test_32_usb_all onerom-config/test/32-random-27c080.json
     test_32_config_usb onerom-config/test/32-random-27c080.json
+
+    # SEL_A and SEL_B are an I2C pair on every board of the family.
+    test_32_config_usb_i2c onerom-config/test/32-i2c-27c080.json
+    test_32_config_api onerom-config/test/32-i2c-27c080.json
     test_32_config_rbcp onerom-config/test/32-random-27c080.json
 
     # RBCP behaviour coverage — One ROM Lab's c64 profile glitches, captured by
@@ -716,6 +749,10 @@ test_family_40() {
     # protocol runs over the bus, so the whole of it has to work on each.
     test_40_usb_all onerom-config/test/40-random.json
     test_40_config_usb onerom-config/test/40-random.json
+
+    # SEL_A and SEL_B are an I2C pair on every board of the family.
+    test_40_config_usb_i2c onerom-config/test/40-i2c-27c400.json
+    test_40_config_api onerom-config/test/40-i2c-27c400.json
     test_40_config_rbcp onerom-config/test/40-random.json
 
     # Behaviour coverage — the force_16_bit data algorithm, which ignores /BYTE

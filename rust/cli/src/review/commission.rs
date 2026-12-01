@@ -31,6 +31,7 @@ use crate::hardware::{
 use crate::test_board::{
     Files, blank_board, commissioned_board, key, key_file, table, table_allowing,
 };
+use crate::test_keys;
 
 /// `line`, which starts `onerom hardware commission`, parsed and checked as the
 /// CLI does. `key.pem` stands for `key`. Returns the arguments and the options
@@ -473,32 +474,6 @@ fn refused_command_lines() {
     refused_line(&[&words[..], &["--key", "key.pem", "--pin", ""]].concat());
 }
 
-/// From `openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8 -scrypt
-/// -passout pass:test`.
-const ENCRYPTED: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MIGbMFcGCSqGSIb3DQEFDTBKMCkGCSsGAQQB2kcECzAcBBCygZFSouxgAoz03h2W
-pWvSAgJAAAIBCAIBATAdBglghkgBZQMEASoEEI5DlJCcGZ+k1qjMlzDf9qIEQESu
-mDfuv/uA/EVN4DQZajeb6QaS3jYuKexSVklfDT0DMynvVcfZ5BTWXojk99Ph/N2o
-Mx/cjBQLObAI6LuJncI=
------END ENCRYPTED PRIVATE KEY-----
-";
-
-/// From `openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8 -v1
-/// PBE-MD5-DES -passout pass:test -provider legacy -provider default`.
-const PBES1: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MFcwGwYJKoZIhvcNAQUDMA4ECDOcgymcx8QvAgIIAAQ4Gf4s+PWJj+uviCpH2fEf
-elx0zT7/O11DuJzzHIqInF2PhTr4nNIWsbXT7oe3ZQj5Li678VcAnxo=
------END ENCRYPTED PRIVATE KEY-----
-";
-
-/// From `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`.
-const P256: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSdnk/0fIpjdrJrqr
-SlmbDWYPwkDuw0eu2dVahTAFkDahRANCAAQygyWZl7meGBtGp6jwBmgf/YixAvEq
-iMcga2y1OrfxMbb+71DBh9AOyszeZljXjWv/ywweOfVl3rsEdSIEHNPO
------END PRIVATE KEY-----
-";
-
 /// Prints the transcript of `line`. Its signing options are refused before the
 /// One ROM is stopped. A word ending `.pem` is a key file in `files`. `files`
 /// pairs names with contents. `""` is an empty word.
@@ -538,16 +513,21 @@ fn refused_keys() {
     let pem = key()
         .to_pkcs8_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
         .unwrap();
+    let encrypted = test_keys::scrypt(&key(), "test");
+    let (p256, pbes1) = (test_keys::p256(), test_keys::pbes1());
     for (options, files) in [
         ("--key missing.pem", vec![]),
         ("--key notes.pem", vec![("notes.pem", "some notes\n")]),
-        ("--key p256.pem", vec![("p256.pem", P256)]),
+        ("--key p256.pem", vec![("p256.pem", p256.as_str())]),
         ("--key key.pem --pin 1234", vec![("key.pem", pem.as_str())]),
         (
             "--key encrypted.pem --pin wrong",
-            vec![("encrypted.pem", ENCRYPTED)],
+            vec![("encrypted.pem", encrypted.as_str())],
         ),
-        ("--key pbes1.pem --pin test", vec![("pbes1.pem", PBES1)]),
+        (
+            "--key pbes1.pem --pin test",
+            vec![("pbes1.pem", pbes1.as_str())],
+        ),
     ] {
         refused_signing(&format!("{line} {options}"), &files);
         println!();
@@ -593,7 +573,7 @@ async fn no_pin_without_a_terminal() {
     println!();
     refused_signing(
         &format!("{line} --key encrypted.pem"),
-        &[("encrypted.pem", ENCRYPTED)],
+        &[("encrypted.pem", test_keys::scrypt(&key(), "test").as_str())],
     );
 }
 

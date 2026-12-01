@@ -111,7 +111,7 @@
 
 use onerom_fw_emulator::ffi;
 
-use crate::driver::{Bus, CmdFailure, HDR_SIZE, Hdr, Session, aux, control, group, read};
+use crate::driver::{Bus, CmdFailure, HDR_SIZE, Hdr, Session, aux, control, group, modify, read};
 use crate::{Ctx, Outcome};
 
 /// Response data section every command in the group needs, in bytes.
@@ -1535,6 +1535,63 @@ pub fn set_aux_switch_exit_switches_and_exits(bus: &mut Bus, ctx: &Ctx) -> Resul
         })?;
         bus.issue_cmd(&s, group::CONTROL, control::EXIT_CMD_RESP_ACK, &[])
             .map_err(|e| format!("EXIT_CMD_RESP_ACK: {e}"))?;
+    }
+
+    Ok(Outcome::Pass)
+}
+
+/// SET_AUX_SWITCH_EXIT to the RAM slot the device loaded records the flash
+/// slot loaded, as SWITCH_SLOT does.
+///
+/// The switch is the device's own, so the record survives it.  A command-mode
+/// SWITCH_SLOT away and back records 0xFF and then the flash slot again.
+pub fn set_aux_switch_exit_records_the_slot_loaded(
+    bus: &mut Bus,
+    ctx: &Ctx,
+) -> Result<Outcome, String> {
+    let Some(target) = ctx.inactive_ram_slot() else {
+        return Ok(super::served_slot::needs_second_slot(ctx));
+    };
+    super::served_slot::served_unrecorded(bus, ctx)?;
+    let (s, pin) = match session_with_a_drivable_pin(bus, ctx)? {
+        Ok(found) => found,
+        Err(skip) => return Ok(skip),
+    };
+    let flash_slot = ctx.set_idx as u8;
+
+    bus.issue_cmd(
+        &s,
+        group::MODIFY,
+        modify::LOAD_SLOT,
+        &[target, ctx.boot_flash_slot()],
+    )
+    .map_err(|e| format!("LOAD_SLOT into RAM slot {target}: {e}"))?;
+    bus.send_cmd(
+        s.command_page,
+        group::AUX,
+        aux::SET_AUX_SWITCH_EXIT,
+        &switch_args(DRIVE_HIGH, 0, 0, &pin, target),
+    )?;
+    super::served_slot::await_index(
+        bus,
+        ctx,
+        flash_slot,
+        "after SET_AUX_SWITCH_EXIT to the RAM slot loaded",
+    )?;
+
+    let page = ctx.command_page();
+    for (slot, want) in [
+        (ctx.active_ram_slot, super::served_slot::NONE),
+        (target, flash_slot),
+    ] {
+        bus.knock(page)?;
+        bus.send_cmd(page, group::MODIFY, modify::SWITCH_SLOT, &[slot])?;
+        super::served_slot::await_index(
+            bus,
+            ctx,
+            want,
+            &format!("after SWITCH_SLOT to RAM slot {slot} following SET_AUX_SWITCH_EXIT"),
+        )?;
     }
 
     Ok(Outcome::Pass)

@@ -16,6 +16,7 @@
 mod emulator;
 pub mod epio;
 pub mod ffi;
+mod rom_slots;
 
 // The bitmask builders that feed `Emulator::drive_gpios` need no emulator to
 // compute, so they live in `onerom-fw-driver` — a crate with no build script
@@ -54,3 +55,4 @@ pub use emulator::{
     ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS, OraResult, RamSlotInfo, RttUp, ServingAlg, UsbReset,
     UsbResetStep,
 };
+pub use rom_slots::RomSlotSetup;

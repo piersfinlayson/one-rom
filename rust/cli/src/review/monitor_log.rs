@@ -97,18 +97,48 @@ fn from_ram() {
     );
 }
 
-/// The details are copied from `onerom_cli::ram_log`.
+/// A One ROM whose plugin has exclusive use of the serial port.
 #[test]
-fn a_log_not_found_in_ram() {
-    for detail in [
-        "The firmware doesn't provide the log's location.",
-        "RAM at 0x20001000 doesn't contain the log's control block.",
-        "The log's control block has a buffer of 0 bytes at 0x00000000.",
-        "The log's write offset 2048 is outside its 2048 bytes.",
+fn from_ram_fails() {
+    for error in [
+        Error::PortNeedsNewerFirmware("log".to_string()),
+        Error::PortNotInMemory("log".to_string()),
+        // A debug probe reads the log.
+        Error::PortInUse("log".to_string()),
     ] {
         println!("$ onerom monitor log");
         println!("~ {}", monitoring_line(None));
-        written_failure(&Error::LogNotFound(detail.to_string()));
+        written_failure(&error);
         println!();
     }
+}
+
+/// Over Airfrog the log is serial port 1's output in One ROM's RAM, without
+/// the USB plugin's banner.
+#[cfg(feature = "airfrog")]
+#[test]
+fn over_airfrog() {
+    let line = "onerom monitor log --airfrog airfrog.local";
+    transcript(line, &Source::SerialRam, RAM_OUTPUT, true);
+    // One ROM disconnects.
+    transcript(line, &Source::SerialRam, RAM_OUTPUT, false);
+    transcript(
+        &format!("{line} --verbose"),
+        &Source::SerialRam,
+        RAM_OUTPUT,
+        true,
+    );
+    transcript(&format!("{line} --verbose"), &Source::Ram, RAM_OUTPUT, true);
+
+    // Another client takes Airfrog's claim after a stall of over 10 s.
+    println!("$ {line}");
+    println!("~ {}", monitoring_line(None));
+    println!("~ {}", onerom_cli::ram_log::busy_line(""));
+    println!("~ {}", ended_line(true));
+    println!();
+
+    // A USB terminal holds the port open.
+    println!("$ {line}");
+    println!("~ {}", monitoring_line(None));
+    written_failure(&Error::PortInUse("log".to_string()));
 }

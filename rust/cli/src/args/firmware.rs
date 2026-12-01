@@ -308,10 +308,6 @@ pub struct FirmwareBuildArgs {
 
     /// Use a local minimal firmware binary instead of downloading from the
     /// release server.
-    ///
-    /// This must be built with EXCLUDE_METADATA=1 and ROM_CONFIGS= in order to
-    /// be suitable for then constructing a complete firmware image with this
-    /// command.
     #[arg(long, value_name = "FILE", conflicts_with = "version")]
     pub base_firmware: Option<String>,
 

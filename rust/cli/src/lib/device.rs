@@ -15,7 +15,9 @@ use onerom_config::mcu::{Rp235xChipId, RpVariant, Variant};
 use onerom_fw_parser::{ParseError, ParsedDevice};
 use onerom_gen::FlashChips;
 use onerom_lab_parser::Lab;
-use onerom_metadata::{MaybeKnown, OneromBoardSize, USB_BOOTLOADER_PID, USB_BOOTLOADER_VID};
+use onerom_metadata::{
+    MAX_SERIAL_NUMBER_LEN, MaybeKnown, OneromBoardSize, USB_BOOTLOADER_PID, USB_BOOTLOADER_VID,
+};
 use picoboot::{PICOBOOT_PID_RP2350, PICOBOOT_VID};
 use wildmatch::WildMatch;
 
@@ -23,6 +25,8 @@ use crate::Options;
 use crate::error::Error;
 use crate::otp::Commissioning;
 use crate::usb::{enumerate_devices, enumerate_devices_and_skipped, serial_not_found};
+#[cfg(feature = "airfrog")]
+use airfrog_client::Airfrog;
 
 pub use onerom_app::known_board_size;
 
@@ -58,21 +62,28 @@ pub enum Firmware {
     Lab(Lab),
 }
 
-/// A discovered One ROM Fire (RP2350) USB device.
+/// How the CLI reaches a device.
+#[derive(Debug, Clone)]
+pub enum Link {
+    /// Over USB.
+    Usb(DeviceInfo),
+    /// Over WiFi, through the session with Airfrog that the command holds.
+    #[cfg(feature = "airfrog")]
+    Airfrog(Airfrog),
+}
+
+/// A discovered One ROM Fire (RP2350) device.
 pub struct Device {
-    /// USB Vendor ID.
+    /// USB Vendor ID. Over Airfrog, the One ROM USB plugin's while One ROM is
+    /// running and the RP2350 bootloader's while it's stopped.
     pub vid: u16,
-    /// USB Product ID.
+    /// USB Product ID, as for `vid`.
     pub pid: u16,
-    /// USB bus identifier.
-    pub bus_id: String,
-    /// USB device address on the bus.
-    pub address: u8,
-    /// USB serial number string, if present.
+    /// USB serial number string, if present. Over Airfrog, the serial One ROM
+    /// presents over USB.
     pub serial: Option<String>,
-    /// Underlying nusb device info, retained for opening connections.
-    #[allow(unused)]
-    pub device_info: DeviceInfo,
+    /// How the CLI reaches the device.
+    pub link: Link,
     /// The device's firmware, `None` if this build doesn't recognise it.
     pub firmware: Option<Firmware>,
     /// Running or stopped.
@@ -153,14 +164,31 @@ impl std::fmt::Debug for Device {
         f.debug_struct("Device")
             .field("vid", &format_args!("{:#06x}", self.vid))
             .field("pid", &format_args!("{:#06x}", self.pid))
-            .field("bus_id", &self.bus_id)
-            .field("address", &self.address)
+            .field("link", &self.link)
             .field("serial", &self.serial)
             .finish()
     }
 }
 
 impl Device {
+    /// A device that hasn't been read.
+    pub(crate) fn new(vid: u16, pid: u16, serial: Option<String>, link: Link) -> Self {
+        Self {
+            vid,
+            pid,
+            serial,
+            link,
+            firmware: None,
+            state: DeviceState::Unknown,
+            usb_can_run: false,
+            chip_id: None,
+            rp_variant: None,
+            commissioning: Commissioning::NotRead,
+            board_size: None,
+            unrecognised_firmware_reasons: Vec::new(),
+        }
+    }
+
     /// Returns whether this build recognises the device's firmware or its OTP
     /// holds a current commissioning instance.
     pub fn is_recognised(&self) -> bool {
@@ -302,8 +330,9 @@ impl Device {
         self.onerom()?.active_slot_index().map(|i| i as u8)
     }
 
-    /// Returns (rom type label, rom size in bytes) for the active ROM,
-    /// if the device is running. Neutral across SDRR and schema devices.
+    /// Returns (rom type label, rom size in bytes) for the ROM in the slot the
+    /// device reports as served, if the device is running and reports one.
+    /// Neutral across SDRR and schema devices.
     fn active_rom_facts(&self) -> Option<(String, usize)> {
         if !self.is_running() {
             return None;
@@ -330,6 +359,17 @@ impl Device {
             .and_then(ParsedDevice::as_schema)
             .and_then(|onerom| onerom.runtime())
             .is_some_and(|runtime| runtime.firmware_flags.standby == Some(true))
+    }
+
+    /// The serial override a running One ROM presents over USB in place of
+    /// its chip ID, as the USB plugin presents it. `None` where it isn't
+    /// running or its firmware doesn't have one.
+    ///
+    /// The plugin sends at most `MAX_SERIAL_NUMBER_LEN` bytes and widens each
+    /// byte to a UTF-16 code unit.
+    #[cfg_attr(not(feature = "airfrog"), allow(dead_code))]
+    pub(crate) fn serial_override(&self) -> Option<String> {
+        serial_override(self.vid, self.pid, self.onerom())
     }
 
     /// Returns whether this device matches the provided serial pattern, which
@@ -488,6 +528,27 @@ fn is_bootloader(vid: u16, pid: u16) -> bool {
     matches!(
         (vid, pid),
         (PICOBOOT_VID, PICOBOOT_PID_RP2350) | (USB_BOOTLOADER_VID, USB_BOOTLOADER_PID)
+    )
+}
+
+/// [`Device::serial_override`] for a device with USB ID `vid` and `pid` whose
+/// firmware's parse is `onerom`.
+#[cfg_attr(not(feature = "airfrog"), allow(dead_code))]
+fn serial_override(vid: u16, pid: u16, onerom: Option<&ParsedDevice>) -> Option<String> {
+    if is_bootloader(vid, pid) {
+        return None;
+    }
+    let serial = onerom
+        .and_then(ParsedDevice::as_schema)
+        .and_then(|onerom| onerom.metadata())
+        .and_then(|metadata| metadata.fw.serial_number.as_deref())
+        .filter(|serial| !serial.is_empty())?;
+    Some(
+        serial
+            .bytes()
+            .take(MAX_SERIAL_NUMBER_LEN)
+            .map(char::from)
+            .collect(),
     )
 }
 
@@ -657,6 +718,19 @@ mod tests {
             None,
         ] {
             assert_eq!(size_suffix(size), "", "{size:?}");
+        }
+    }
+
+    /// A One ROM without firmware this build reads doesn't have a serial
+    /// override, running or stopped.
+    #[test]
+    fn a_one_rom_without_firmware_doesnt_have_a_serial_override() {
+        use onerom_metadata::{USB_PLUGIN_PID, USB_PLUGIN_VID};
+        for (vid, pid) in [
+            (USB_PLUGIN_VID, USB_PLUGIN_PID),
+            (PICOBOOT_VID, PICOBOOT_PID_RP2350),
+        ] {
+            assert_eq!(serial_override(vid, pid, None), None);
         }
     }
 

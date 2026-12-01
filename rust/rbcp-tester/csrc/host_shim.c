@@ -537,13 +537,6 @@ static ora_result_t stand_in_uint_at(ora_metadata_key_t key, uint32_t index, uin
 // Plugin entry
 // ---------------------------------------------------------------------------
 
-// Start the plugin.  Does not return: the plugin's main loop is infinite by
-// design, so the harness runs this on a thread it is willing to abandon.
-//
-// The entry arguments describe the plugin's static RAM and stack on a device.
-// This plugin voids both that and its plugin-type argument, and on a host its
-// data and stack are the host's, so a zeroed struct is passed rather than an
-// invented layout that nothing would honour.
 // Identifiers the harness is withholding, and how many of them there are.
 static uint32_t shim_withheld[ORA_HOST_TEST_WITHHOLD_MAX];
 static uint32_t shim_withheld_count;
@@ -583,9 +576,21 @@ static void *shim_fn_lookup(api_id_t id) {
     return ora_fn_lookup(id);
 }
 
+// The entry arguments.  The plugin reads the flags and the boot slot.  Their
+// static RAM and stack fields describe a device, and on a host the plugin's
+// data and stack are the host's, so those stay zero rather than an invented
+// layout that nothing would honour.
+static ora_entry_args_t shim_entry_args;
+
+void rbcp_host_test_entry_args(uint8_t flags, uint8_t boot_slot) {
+    shim_entry_args.flags = flags;
+    shim_entry_args.boot_slot = boot_slot;
+}
+
+// Start the plugin.  Does not return: the plugin's main loop is infinite by
+// design, so the harness runs this on a thread it is willing to abandon.
 void ora_host_test_run_plugin(void) {
-    static const ora_entry_args_t args = {0};
-    rbcp_main(shim_fn_lookup, ORA_PLUGIN_TYPE_USER, &args);
+    rbcp_main(shim_fn_lookup, ORA_PLUGIN_TYPE_USER, &shim_entry_args);
 }
 
 // Version fields from the plugin's own header, so the harness can report which

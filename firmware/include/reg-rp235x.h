@@ -105,6 +105,7 @@
 #define RESET_DONE      (*((volatile uint32_t *)(RESETS_BASE + 0x08)))
 
 #define RESET_ADC           (1 << 0)
+#define RESET_BUSCTRL       (1 << 1)
 #define RESET_DMA           (1 << 2)
 #define RESET_IOBANK0       (1 << 6)
 #define RESET_PADS_BANK0    (1 << 9)
@@ -259,7 +260,8 @@
 // BUSCTRL Registers
 #define BUSCTRL_BUS_PRIORITY    (*((volatile uint32_t *)(BUSCTRL_BASE + 0x00)))
 
-// DMA Read and Write Priority Bits
+// Priority bits
+#define BUSCTRL_BUS_PRIORITY_PROC0_BIT   (1 << 0)
 #define BUSCTRL_BUS_PRIORITY_DMA_R_BIT   (1 << 8)
 #define BUSCTRL_BUS_PRIORITY_DMA_W_BIT   (1 << 12)
 

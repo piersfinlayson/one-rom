@@ -188,7 +188,8 @@ ORICP runs on an I2C bus.
 - **Clock stretching:** the device holds SCL low for at most 2 ms within any
   transaction. While the device writes its flash, for example during an NV
   commit or a picoboot(x) flash page write, the hold lasts until the write
-  ends.
+  ends. During a picoboot(x) flash erase the hold lasts at most as long as
+  erasing one 64 KB block.
   A host allows at least 2 ms. A transaction the host's own timeout ends is a
   failed transaction, and the host repeats it unless it was at pointer 0xE1
   (see [Data](#data)).
@@ -522,8 +523,8 @@ host may split the data across transactions of any length.
 Reads at 0xE1 return 0x00 and writes to it are ignored, except while the
 command in progress has data left to transfer in that direction.
 
-When a command writes flash, the device holds SCL low on the last OUT data
-byte of each page until the page is written.
+The device holds SCL low during OUT data while it has no room for the next
+byte, for example while it writes a flash page.
 
 A failed transaction at 0xE1 may have transferred some of its bytes, so the
 host doesn't repeat it. The host resets the picoboot(x) device and sends the
@@ -535,6 +536,8 @@ A read at pointer 0xE2 returns the 16-byte command status, laid out as
 GET_COMMAND_STATUS returns it over USB (RP2350 datasheet section 5.6.5.2).
 
 - dToken and bCmdId are from the last command packet.
+- Once the write of a command packet the device doesn't discard ends, the
+  command status contains its dToken and bCmdId with bInProgress 1.
 - bInProgress is 1 while the command is in progress and 0 once it completes
   or fails.
 - dStatusCode is the result once bInProgress is 0.
@@ -572,6 +575,12 @@ A write at pointer 0xE3 resets the picoboot(x) device as INTERFACE_RESET does
 over USB (RP2350 datasheet section 5.6.5.1). Bytes after the pointer are
 ignored.
 
+### Abandoned Command
+
+A command waiting for the host to read IN data or write OUT data at 0xE1 is
+aborted when 1 s passes without a transaction addressed to the device. It fails
+with dStatusCode UNKNOWN_ERROR (8), and the next command packet is taken.
+
 A reset doesn't affect the RBCP device or a Knock mode session.
 
 ---
@@ -588,6 +597,9 @@ I2C simultaneously.
   write buffer for both, so only one runs at a time.
 - A picoboot(x) command sent over USB or I2C while one is in progress over the
   other fails with dStatusCode INVALID_STATE (9).
+- A picoboot(x) command over USB whose host has stopped part way through is
+  aborted after 5 s without a bulk transfer, so commands over I2C stop failing
+  with INVALID_STATE.
 - An NV commit over I2C and a picoboot(x) flash write don't overlap. The one
   received second waits until the first ends. While it waits, progress reads
   pending for an NV commit and bInProgress reads 1 for a flash write.

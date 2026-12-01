@@ -10,6 +10,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "picobootx.h"
+
 // ---------------------------------------------------------------------------
 // The CDC endpoint
 //
@@ -79,6 +81,103 @@ void *usb_host_test_picoboot_ctx(void);
 // offers every control request to picoboot before looking at it itself, so this
 // is what lets a scenario check that ordering rather than assume it.
 void usb_host_test_set_picoboot_claims_control(uint8_t claims);
+
+// ---------------------------------------------------------------------------
+// I2C - see usb_i2c_shim.c
+// ---------------------------------------------------------------------------
+
+// The plugin's register accesses and its USB DPRAM pointers.
+uint32_t usb_host_test_reg_read(uint32_t addr);
+void usb_host_test_reg_write(uint32_t addr, uint32_t val);
+void *usb_host_test_dpram_ptr(uint32_t addr);
+
+// The I2C block the plugin set up, 0 or 1, or -1 if it set up neither.
+int usb_host_test_i2c_block(void);
+
+// What the plugin last wrote to a configuration register of the I2C block, by
+// offset.
+uint32_t usb_host_test_i2c_reg(uint32_t offset);
+
+// What the plugin last wrote to a GPIO's control register and its pad
+// register, and the bits it has taken out of reset.
+uint32_t usb_host_test_gpio_ctrl(uint8_t gpio);
+uint32_t usb_host_test_gpio_pad(uint8_t gpio);
+uint32_t usb_host_test_resets_cleared(void);
+
+// Whether the I2C block's interrupt is asserted: enabled, with an unmasked
+// cause.
+bool usb_host_test_i2c_irq_pending(void);
+
+// The host's side of the bus.  A push adds a byte the block received to its
+// receive FIFO, first marking the byte after the address, and fails while the
+// FIFO is full, which is the block holding SCL low.  A read request is the
+// host clocking the next byte of a read, and take_tx returns that byte once
+// the plugin has written it, or -1.
+bool usb_host_test_i2c_push(uint8_t byte, bool first);
+void usb_host_test_i2c_stop(void);
+void usb_host_test_i2c_read_request(void);
+bool usb_host_test_i2c_read_request_pending(void);
+int usb_host_test_i2c_take_tx(void);
+
+// The picobootx core for the I2C instance.
+bool usb_host_test_pb_is_i2c(const pb_state_block_t *state);
+void usb_host_test_pb_i2c_init(pb_state_block_t *state, pb_tctx_t transport);
+void usb_host_test_pb_i2c_task(void);
+void usb_host_test_pb_i2c_reset(void);
+void usb_host_test_pb_i2c_abort(void);
+uint32_t usb_host_test_pb_i2c_aborts(void);
+const picoboot_status_t *usb_host_test_pb_i2c_status(void);
+
+// Whether the plugin started an I2C instance.
+bool usb_host_test_pb_i2c_present(void);
+
+// Fail every command the I2C instance takes with INVALID_STATE, as when the
+// USB instance holds the lock.
+void usb_host_test_pb_set_busy_elsewhere(uint8_t busy);
+
+// Commands the I2C instance has read, and resets it has had.
+uint32_t usb_host_test_pb_i2c_commands(void);
+uint32_t usb_host_test_pb_i2c_resets(void);
+
+// Blocks of the current FLASH_ERASE erased, one each main loop pass.
+uint32_t usb_host_test_pb_i2c_erase_blocks_done(void);
+
+// The byte at offset i of every IN transfer, and the OUT data of the last
+// command.
+uint8_t usb_host_test_pb_in_byte(uint32_t i);
+uint32_t usb_host_test_pb_i2c_take_out(uint8_t *buf, uint32_t max_len);
+
+// A transmit abort, and whether one is still raised.
+void usb_host_test_i2c_tx_abort(void);
+bool usb_host_test_i2c_tx_abort_pending(void);
+
+// Raise an interrupt from inside the I2C instance's next task, where the main
+// loop has the I2C interrupts masked, and read what the handler did.
+void usb_host_test_pb_i2c_irq_in_task(uint8_t irq);
+bool usb_host_test_pb_i2c_irq_in_task_result(uint8_t *rx_before, uint8_t *rx_after,
+                                             uint32_t *mask_after);
+
+// The I2C transport's functions, called as picobootx calls them.
+uint32_t usb_host_test_pb_i2c_rx_available(void);
+uint32_t usb_host_test_pb_i2c_rx_read(uint8_t *buf, uint32_t len);
+uint32_t usb_host_test_pb_i2c_tx_write(const uint8_t *buf, uint32_t len);
+
+void usb_host_test_reset_i2c(void);
+
+// Calls the plugin header's irq_handler as the firmware does.
+void usb_host_test_header_irq(uint8_t irq);
+
+// Resets of the USB instance.
+uint32_t usb_host_test_usb_picoboot_resets(void);
+uint32_t usb_host_test_usb_picoboot_aborts(void);
+void usb_host_test_usb_phase(uint8_t phase);
+
+// Fail ORA_ID_SET_IRQ_ENABLED for one interrupt.
+void usb_host_test_fail_irq_enabled(uint8_t irq);
+
+// Report pins in place of the config's reserved image select pins, or -1 for
+// the config's.
+void usb_host_test_set_reserved_sel_pins(int32_t pins);
 
 // ---------------------------------------------------------------------------
 // Control transfers

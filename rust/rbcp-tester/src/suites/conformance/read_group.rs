@@ -3,7 +3,8 @@
 // MIT License
 
 //! Specification: "Group 0x01 — Read", and the response format section of each
-//! of its eight commands.
+//! of its commands but GET_SERVED_SLOT_INFO, which [`super::served_slot`]
+//! covers.
 //!
 //! The Read group is where the device describes itself, so almost every
 //! scenario here is a field-by-field reading of a "… Response Format" table:
@@ -40,6 +41,7 @@
 use onerom_fw_emulator::ffi;
 
 use crate::driver::{Bus, HDR_SIZE, Session, aux, control, group, modify, read, slot_peek_args};
+use crate::suites::{BootSlot, EntryArgs};
 use crate::{Ctx, Outcome};
 
 /// API identifiers withheld from the plugin for the scenarios that need them.
@@ -54,6 +56,46 @@ pub static WITHHELD_API: &[(&str, &[u32])] = &[(
     &[ffi::api_id_t_ORA_ID_GET_METADATA_UINT],
 )];
 
+/// Entry arguments other than the firmware's own.  Firmware before 0.8.2
+/// doesn't set the boot slot flag.
+pub static ENTRY_ARGS: &[(&str, EntryArgs)] = &[
+    (
+        "conformance.read.no_boot_slots_without_metadata",
+        EntryArgs {
+            boot_slot_flag: false,
+            boot_slot: BootSlot::Booted,
+        },
+    ),
+    (
+        "conformance.read_group.get_boot_slot_info_from_the_entry_arguments",
+        EntryArgs {
+            boot_slot_flag: true,
+            boot_slot: BootSlot::NextFlashSlot,
+        },
+    ),
+    (
+        "conformance.read_group.get_boot_slot_info_without_the_boot_slot_flag",
+        EntryArgs {
+            boot_slot_flag: false,
+            boot_slot: BootSlot::NextFlashSlot,
+        },
+    ),
+    (
+        "conformance.read_group.get_boot_slot_info_none_booted",
+        EntryArgs {
+            boot_slot_flag: true,
+            boot_slot: BootSlot::Index(SLOT_UNKNOWN),
+        },
+    ),
+    (
+        "conformance.read_group.get_boot_slot_info_plugin_booted",
+        EntryArgs {
+            boot_slot_flag: true,
+            boot_slot: BootSlot::Index(0),
+        },
+    ),
+];
+
 /// The RBCP version this module was written against.
 ///
 /// "A host implementation written against version 0.Y.z is guaranteed to
@@ -62,7 +104,7 @@ pub static WITHHELD_API: &[(&str, &[u32])] = &[(
 /// device outside those bounds is not one these scenarios can judge.
 const SPEC_MAJOR: u8 = 0;
 const SPEC_MINOR: u8 = 1;
-const SPEC_PATCH: u8 = 3;
+const SPEC_PATCH: u8 = 5;
 
 /// Size of one flash slot record: 1 byte of ROM type and a 31-byte name.
 const RECORD_SIZE: u32 = 32;
@@ -1100,6 +1142,22 @@ pub fn no_boot_slots_without_metadata(bus: &mut Bus, ctx: &Ctx) -> Result<Outcom
         ));
     }
 
+    bus.issue_cmd(
+        &s,
+        group::READ,
+        super::served_slot::GET_SERVED_SLOT_INFO,
+        &[],
+    )
+    .map_err(|e| format!("GET_SERVED_SLOT_INFO: {e}"))?;
+    let got = bus.read_data(&s, 0, 2)?;
+    if got != [SLOT_UNKNOWN, ctx.active_ram_slot] {
+        return Err(format!(
+            "GET_SERVED_SLOT_INFO reports flash slot 0x{:02X} and RAM slot {} with the \
+             firmware's metadata getter withheld, expected 0x{SLOT_UNKNOWN:02X} and RAM slot {}",
+            got[0], got[1], ctx.active_ram_slot
+        ));
+    }
+
     bus.issue_cmd(&s, group::AUX, aux::GET_AUX_CAPABILITY, &[])
         .map_err(|e| format!("GET_AUX_CAPABILITY: {e}"))?;
     let groups = bus.read_data(&s, 0, 1)?[0];
@@ -1198,4 +1256,89 @@ pub fn get_boot_slot_info_unchanged_by_a_load(bus: &mut Bus, ctx: &Ctx) -> Resul
     }
 
     Ok(Outcome::Pass)
+}
+
+/// GET_BOOT_SLOT_INFO for entry arguments set by [`ENTRY_ARGS`].
+fn expect_boot_slot_info(
+    bus: &mut Bus,
+    ctx: &Ctx,
+    want: [u8; 2],
+    what: &str,
+) -> Result<Outcome, String> {
+    let s = ctx.session();
+    bus.enter_cmd_resp(&s)
+        .map_err(|e| format!("ENTER_CMD_RESP: {e}"))?;
+    bus.issue_cmd(&s, group::READ, read::GET_BOOT_SLOT_INFO, &[])
+        .map_err(|e| format!("GET_BOOT_SLOT_INFO: {e}"))?;
+    let got = bus.read_data(&s, 0, 2)?;
+    if got != want {
+        return Err(format!(
+            "GET_BOOT_SLOT_INFO reports flash slot 0x{:02X} and RAM slot 0x{:02X} {what}, \
+             expected 0x{:02X} and 0x{:02X}",
+            got[0], got[1], want[0], want[1]
+        ));
+    }
+    Ok(Outcome::Pass)
+}
+
+/// With the boot slot flag set, GET_BOOT_SLOT_INFO reports the entry
+/// arguments' boot slot, here the slot after the one booted, rather than
+/// `ROM_SLOT_INDEX`.
+pub fn get_boot_slot_info_from_the_entry_arguments(
+    bus: &mut Bus,
+    ctx: &Ctx,
+) -> Result<Outcome, String> {
+    if ctx.flash_sets().len() < 2 {
+        return Ok(Outcome::Skip(
+            "the configuration has one flash slot, so the entry arguments can't name another"
+                .to_string(),
+        ));
+    }
+    expect_boot_slot_info(
+        bus,
+        ctx,
+        [ctx.boot_flash_slot() + 1, ctx.active_ram_slot],
+        "with the entry arguments' boot slot the slot after the one booted",
+    )
+}
+
+/// Without the boot slot flag, GET_BOOT_SLOT_INFO reports `ROM_SLOT_INDEX` at
+/// setup, as firmware before 0.8.2 doesn't provide the boot slot.
+pub fn get_boot_slot_info_without_the_boot_slot_flag(
+    bus: &mut Bus,
+    ctx: &Ctx,
+) -> Result<Outcome, String> {
+    expect_boot_slot_info(
+        bus,
+        ctx,
+        [ctx.boot_flash_slot(), ctx.active_ram_slot],
+        "without the boot slot flag",
+    )
+}
+
+/// A boot slot of 0xFF, which firmware provides where no slot was selected,
+/// is reported as unknown.
+pub fn get_boot_slot_info_none_booted(bus: &mut Bus, ctx: &Ctx) -> Result<Outcome, String> {
+    expect_boot_slot_info(
+        bus,
+        ctx,
+        [SLOT_UNKNOWN, SLOT_UNKNOWN],
+        "with an entry arguments' boot slot of 0xFF",
+    )
+}
+
+/// A boot slot that is a plugin slot is reported as unknown, as RBCP doesn't
+/// number plugin slots.
+pub fn get_boot_slot_info_plugin_booted(bus: &mut Bus, ctx: &Ctx) -> Result<Outcome, String> {
+    if ctx.plugin_sets == 0 {
+        return Ok(Outcome::Skip(
+            "the configuration has no plugin slot".to_string(),
+        ));
+    }
+    expect_boot_slot_info(
+        bus,
+        ctx,
+        [SLOT_UNKNOWN, SLOT_UNKNOWN],
+        "with the entry arguments' boot slot a plugin slot",
+    )
 }

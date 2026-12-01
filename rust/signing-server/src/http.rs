@@ -11,43 +11,32 @@
 //!   adds a line for the signature to the private record before returning it.
 //!   Unless the body's `dry_run` is true it adds one to the public record too.
 
-use std::convert::Infallible;
 use std::error::Error as StdError;
-use std::fmt::Display;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
 
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::{Body, Bytes};
-use hyper::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, WWW_AUTHENTICATE};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
+use http_body_util::Full;
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::{TokioIo, TokioTimer};
-use log::{debug, error, info, warn};
+use log::{error, info};
 use onerom_config::hw::{Board, BoardSize};
 use onerom_metadata::otp::{BuildError, CommissioningValues, parse_chip_id};
 use onerom_metadata::{
     COMMISSIONING_BATCH_MAX_LEN, COMMISSIONING_MANUFACTURER_MAX_LEN, COMMISSIONING_REVISION_MAX_LEN,
 };
+use piers_rocks_signing_server::http::{
+    Handler, bearer, bytes, method_not_allowed, read_body, sign, text, unauthorized,
+};
+use piers_rocks_signing_server::keys::KeyId;
 use serde::Deserialize;
-use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tokio::time::{sleep, timeout};
-use tokio_rustls::TlsAcceptor;
 
-use crate::keys::{Keys, SignError, parse_id};
+use crate::keys::Keys;
 use crate::record::{self, Added, PrivateLine, PrivateRecord, PublicRecord, RequestType};
+
+pub use piers_rocks_signing_server::http::serve;
 
 /// The largest `/sign` request body. A valid one is under 2KB.
 const MAX_BODY: usize = 16 * 1024;
-
-/// The longest a client may take over its TLS handshake.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The longest a client may take to send a request's headers.
-const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The body of a `/sign` request.
 #[derive(Deserialize)]
@@ -96,10 +85,10 @@ impl Server {
         B::Error: Into<Box<dyn StdError + Send + Sync>>,
     {
         let (id, endpoint) = match request.uri().path().split('/').collect::<Vec<_>>()[..] {
-            ["", "v1", id, endpoint] => (parse_id(id), endpoint),
+            ["", "v1", id, endpoint] => (u16::parse(id), endpoint),
             _ => return text(StatusCode::NOT_FOUND, "the path doesn't exist"),
         };
-        let Some((id, key)) = id.and_then(|id| Some((id, self.keys.get(id)?))) else {
+        let Some((id, key)) = id.and_then(|id| Some((id, self.keys.get(&id)?))) else {
             return text(StatusCode::NOT_FOUND, "the key doesn't exist");
         };
         match (endpoint, request.method()) {
@@ -122,17 +111,9 @@ impl Server {
         let Some(pin) = bearer(request.headers()).map(str::to_owned) else {
             return unauthorized("the PIN must be provided in Authorization: Bearer PIN");
         };
-        let body = match Limited::new(request.into_body(), MAX_BODY).collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(error) if error.is::<LengthLimitError>() => {
-                return text(StatusCode::PAYLOAD_TOO_LARGE, "the request exceeds 16KB");
-            }
-            Err(error) => {
-                return text(
-                    StatusCode::BAD_REQUEST,
-                    format!("can't read the request: {error}"),
-                );
-            }
+        let body = match read_body(request.into_body(), MAX_BODY).await {
+            Ok(body) => body,
+            Err(response) => return *response,
         };
         let request: SignRequest = match serde_json::from_slice(&body) {
             Ok(request) => request,
@@ -214,33 +195,12 @@ impl Server {
         let message = values.message(chip_id);
 
         let _turn = self.signing.lock().await;
-        let Some(key) = self.keys.get(id).cloned() else {
+        let Some(key) = self.keys.get(&id).cloned() else {
             return text(StatusCode::NOT_FOUND, "the key doesn't exist");
         };
-        let signature = match tokio::task::spawn_blocking(move || key.sign(&pin, &message)).await {
-            Ok(Ok(signature)) => signature.to_bytes(),
-            Ok(Err(SignError::WrongPin)) => {
-                warn!("{peer}: incorrect PIN for key {id}");
-                return unauthorized("the PIN is incorrect");
-            }
-            Ok(Err(SignError::Mismatch)) => {
-                error!("key {id}: key.pem and public.pem are different keys");
-                return text(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the key's files don't match",
-                );
-            }
-            Ok(Err(SignError::BadSignature)) => {
-                error!("key {id}: a signature didn't verify");
-                return text(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the signature didn't verify",
-                );
-            }
-            Err(error) => {
-                error!("key {id}: signing failed: {error}");
-                return text(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-            }
+        let signature = match sign(key, id, pin, message, peer).await {
+            Ok(signature) => signature,
+            Err(response) => return *response,
         };
 
         let line = PrivateLine {
@@ -277,71 +237,14 @@ impl Server {
     }
 }
 
-/// Serves `server` over TLS on `listener`.
-pub async fn serve(listener: TcpListener, tls: TlsAcceptor, server: Arc<Server>) {
-    loop {
-        let (stream, peer) = match listener.accept().await {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                warn!("accept failed: {error}");
-                sleep(Duration::from_millis(100)).await;
-                continue;
-            }
-        };
-        let tls = tls.clone();
-        let server = server.clone();
-        tokio::spawn(async move {
-            let stream = match timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(error)) => return debug!("{peer}: TLS handshake failed: {error}"),
-                Err(_) => return debug!("{peer}: TLS handshake timed out"),
-            };
-            let service = service_fn(|request| {
-                let server = server.clone();
-                async move { Ok::<_, Infallible>(server.handle(request, peer).await) }
-            });
-            if let Err(error) = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-            {
-                debug!("{peer}: {error}");
-            }
-        });
+impl Handler for Server {
+    async fn response(
+        &self,
+        request: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Response<Full<Bytes>> {
+        self.handle(request, peer).await
     }
-}
-
-/// The PIN in `headers`' `Authorization: Bearer PIN`.
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let (scheme, pin) = headers.get(AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
-    (scheme.eq_ignore_ascii_case("Bearer") && !pin.is_empty()).then_some(pin)
-}
-
-fn response(
-    status: StatusCode,
-    content_type: &'static str,
-    body: Vec<u8>,
-) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::from(body)));
-    *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    response
-}
-
-fn bytes(body: Vec<u8>) -> Response<Full<Bytes>> {
-    response(StatusCode::OK, "application/octet-stream", body)
-}
-
-/// A response whose body is `message` on one line.
-fn text(status: StatusCode, message: impl Display) -> Response<Full<Bytes>> {
-    response(
-        status,
-        "text/plain; charset=utf-8",
-        format!("{message}\n").into_bytes(),
-    )
 }
 
 /// The response when key `id`'s line can't be added to a record. `record` is
@@ -352,23 +255,4 @@ fn unwritable(id: u16, record: &str, error: record::Error) -> Response<Full<Byte
         StatusCode::SERVICE_UNAVAILABLE,
         format!("the {record} record can't be written, so the signature isn't returned: {error}"),
     )
-}
-
-fn unauthorized(message: &str) -> Response<Full<Bytes>> {
-    let mut response = text(StatusCode::UNAUTHORIZED, message);
-    response
-        .headers_mut()
-        .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    response
-}
-
-fn method_not_allowed(allow: &'static str) -> Response<Full<Bytes>> {
-    let mut response = text(
-        StatusCode::METHOD_NOT_ALLOWED,
-        "the method isn't valid for the path",
-    );
-    response
-        .headers_mut()
-        .insert(ALLOW, HeaderValue::from_static(allow));
-    response
 }

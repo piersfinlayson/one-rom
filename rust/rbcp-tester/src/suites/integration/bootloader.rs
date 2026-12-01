@@ -60,6 +60,7 @@
 //! It skips there rather than degenerating into a patch of the active slot,
 //! which is the thing the specification warns against.
 
+use onerom_fw_emulator::{ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS, OraResult};
 use onerom_gen::ChipSetConfig;
 
 use crate::driver::{Bus, Hdr, Session, control, group, modify, read};
@@ -132,7 +133,7 @@ pub fn kernal_bootloader(bus: &mut Bus, ctx: &Ctx) -> Result<Outcome, String> {
 
     // Example steps 5 and 6: read the catalogue and build the menu.
     let menu = flash_slot_menu(bus, &s)?;
-    let chosen = match select_slot(&menu, served_type, ctx)? {
+    let chosen = match select_slot(bus, &menu, served_type, ctx)? {
         Ok(chosen) => chosen,
         Err(skip) => return Ok(skip),
     };
@@ -391,7 +392,12 @@ fn flash_slot_menu(bus: &mut Bus, s: &Session) -> Result<Vec<MenuEntry>, String>
 /// flow being tested the real one, at the cost of a choice a real host could not
 /// make.  Skipping instead would drop the whole scenario on every banked and
 /// multi configuration, which is where a slot switch matters most.
+///
+/// LOAD_SLOT also fails a slot whose chip selects, serving setup or firmware
+/// overrides differ from the booted slot's, which RBCP doesn't report either.
+/// The firmware's own check, `ORA_ID_CHECK_FLASH_SLOT`, decides that here.
 fn select_slot<'a>(
+    bus: &Bus,
     menu: &'a [MenuEntry],
     served_type: u8,
     ctx: &Ctx,
@@ -430,16 +436,21 @@ fn select_slot<'a>(
     // rfind, so the load is from the highest compatible slot rather than
     // whichever came first — on a device with several it is the one furthest
     // from the slot already being served.
-    let chosen = menu
-        .iter()
-        .rfind(|e| e.rom_type == served_type && shape(&sets[e.slot as usize]) == want);
+    let chosen = menu.iter().rfind(|e| {
+        e.rom_type == served_type
+            && shape(&sets[e.slot as usize]) == want
+            && bus
+                .emu()
+                .check_flash_slot(e.slot, ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS)
+                == OraResult::Ok
+    });
 
     match chosen {
         Some(e) => Ok(Ok(e)),
         None => Ok(Err(Outcome::Skip(format!(
             "no flash slot holds a {:?} set of {} ROM(s) of the type being served \
-             (0x{served_type:02X}), which is the shape of the slot the device is serving — the \
-             menu is {}",
+             (0x{served_type:02X}), which is the shape of the slot the device is serving, and \
+             is served as that slot is — the menu is {}",
             want.0,
             want.1.len(),
             menu.iter()

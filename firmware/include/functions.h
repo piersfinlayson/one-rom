@@ -256,9 +256,11 @@ uint8_t plugin_entry_flags(void);
 
 uint8_t plugin_boot_slot(uint8_t num_plugins, uint8_t *slot_out);
 uint8_t launch_usb_dpram(uint8_t entry_flags);
-const ora_entry_args_t *plugin_entry_args(
+void plugin_entry_args(
     ora_plugin_type_t plugin_type,
-    uint8_t entry_flags
+    uint8_t entry_flags,
+    uint8_t boot_slot,
+    ora_entry_args_t *args_out
 );
 const ora_plugin_header_t *system_plugin_to_launch(void);
 const ora_plugin_header_t *user_plugin_to_launch(uint8_t system_launched);

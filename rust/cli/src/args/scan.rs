@@ -31,10 +31,28 @@ pub struct ScanArgs {
     #[arg(long, visible_alias = "slot", conflicts_with = "list_boards")]
     pub slots: bool,
 
+    /// Scan USB.
+    ///
+    /// A scan without --network or --airfrog scans USB. Use with --network to
+    /// scan both USB and the network.
+    #[cfg(feature = "airfrog")]
+    #[arg(long, conflicts_with = "list_boards")]
+    pub usb: bool,
+
+    /// Scan the local network for One ROMs connected via Airfrog.
+    #[cfg(feature = "airfrog")]
+    #[arg(long, conflicts_with = "list_boards")]
+    pub network: bool,
+
     // Private argument to pass the serial from the parent command for
     // filtering in the scan command.
     #[arg(skip)]
     pub serial: Option<String>,
+
+    // Private argument to pass --airfrog-password for --network.
+    #[cfg(feature = "airfrog")]
+    #[arg(skip)]
+    pub airfrog_password: Option<String>,
 }
 
 impl CommandTrait for ScanArgs {

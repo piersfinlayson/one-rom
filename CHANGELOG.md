@@ -5,10 +5,65 @@ All notable changes between versions are documented in this file.
 ## v0.8.2 - unreleased
 
 Headline changes in this release:
+- One ROM supports management via I2C, including over WiFi using Airfrog.
+- One ROM can switch the slot it serves while it runs, over USB or Airfrog, with `onerom control select`.
 
 In detail:
+- Firmware:
+  - Fix: serving no longer slows while plugins use USB or I2C.
+- CLI:
+  - `control select` switches the slot One ROM serves while it runs, over USB or Airfrog. It requires firmware 0.8.2 and USB plugin 0.3.4.
+  - `--airfrog` manages One ROM over WiFi via Airfrog, with `--airfrog-password` for Airfrog's password. `scan --network` displays the One ROMs connected via Airfrog on the local network.
+  - `airfrog` manages an Airfrog, as the `airfrog` CLI does.
+  - `airfrog recovery` reinstalls Airfrog's firmware or erases its settings through the One ROM connected by USB, or starts One ROM as a USB serial adapter for commissioning Airfrog again.
+  - `console` and `monitor log` work over `--airfrog`. Serial port 2's input isn't sent. While one runs, other Airfrog clients can't use One ROM.
+  - `console` and `monitor log` over `--airfrog` wait while another Airfrog client or an Airfrog extension uses One ROM.
+  - `monitor log` over USB, where a plugin has exclusive use of the serial port, ends when another connection reads the log, for example a debug probe.
+  - `program --airfrog` fails for an image Airfrog can't reach while One ROM runs, unless `--force` is used. Airfrog requires USB plugin 0.3.4 or later, with SEL_A and SEL_B reserved.
+  - A command that uses One ROM while another program is using it over another connection, USB or Airfrog, fails with "One ROM is in use over another connection". `scan` ignores that One ROM with a warning.
+  - Fix: a failed read from a One ROM is an error. Previously `scan` and `inspect info` could display the One ROM as unknown, stopped or without a serial.
+- Studio:
+  - Flashing a One ROM that another program is using fails with "One ROM is in use over another connection".
+- Lab:
+  - REBOOT2's delay now starts when the command is received instead of after the host reads the reply, matching the RP2350 bootloader.
+  - `F` sends RBCP frames to a One ROM, in RBCP's command mode or command-response mode, and displays the responses.
+- Signing server:
+  - Its key, HTTPS and PIN handling moved to the new `piers-rocks-signing-server` crate, which Airfrog's signing server also uses. Its behaviour is unchanged.
+- Plugins:
+  - host-control 0.1.8
+    - Requires firmware 0.8.2.
+    - Implements RBCP 0.1.5, which adds `GET_SERVED_SLOT_INFO`.
+    - `LOAD_SLOT` and `LOAD_AND_EXIT` fail for a slot set up differently from the booted slot.
+    - Fix: host-control ran out of stack at the first `SET_AUX` and stopped responding.
+  - USB 0.3.4
+    - Requires firmware 0.8.1.
+    - An I2C host, for example Airfrog, can control and program One ROM over I2C using two One ROM header pins. Only ORICP's Normal bus mode is supported, not Knock mode.
+    - With firmware 0.8.2, picobootx's `ONEROM_CMD_SERVE_SLOT` switches the slot served. The picobootx extension is version 1.3.
+  - slot-colour 0.1.2
+    - The colour changes when the slot served is switched while One ROM runs. The RGB LED is off while no flash slot is selected.
+- Plugin APIs:
+  - New: `ORA_ID_CHECK_FLASH_SLOT` reports whether a flash slot can be switched to while One ROM runs.
+  - New: `ORA_ID_SET_ACTIVE_RAM_SLOT_EXT` switches the RAM slot served and sets the selected flash slot. `ORA_ID_SET_ROM_SLOT_INDEX` sets it without a switch.
+  - New: `ora_entry_args_t`'s `boot_slot` is the slot One ROM booted with, when `ORA_ENTRY_FLAG_BOOT_SLOT` is set.
+  - Changed: the LED timer interrupt runs on core 1.
+- Runtime info:
+  - `rom_slot_index` changes when the slot served is switched, and is 0xFF where the image served isn't a flash slot. New: `boot_slot_index` is the slot One ROM booted with. `current_rom_slot` is the slot providing the serving configuration, which doesn't change while One ROM runs. Runtime info is version 5 and 120 bytes.
+
+To test:
+- host-control on a C64 and an Amiga:
+  - LED tester: every LED mode.
+  - Aux I/O tester: drive a pin, then `R`.
+  - Reliability meter: no commands lost, with the display off on the C64.
 
 To publish:
+- Rust crates (in dependency order):
+  - onerom-metadata 0.4.1
+  - onerom-cli 0.7.0
+- CLI bin 0.7.0
+- One ROM Lab 0.4.2
+- USB plugin 0.3.4
+- host-control plugin 0.1.8
+- slot-colour plugin 0.1.2
 
 ## v0.8.1 - 2026-11-08
 

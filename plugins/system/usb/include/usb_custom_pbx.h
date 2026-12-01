@@ -25,7 +25,7 @@
 // space gated by a ONEROM_FEAT_* bit) and the major only for one that breaks an
 // existing host - which should not happen.
 #define ONEROM_PBX_EXT_MAJOR  1u
-#define ONEROM_PBX_EXT_MINOR  2u
+#define ONEROM_PBX_EXT_MINOR  3u
 
 // All One ROM custom commands carry all 16 argument bytes.
 #define ONEROM_CMD_ARGS_LEN  16u
@@ -44,8 +44,8 @@
 // ONEROM_CMD_GET_CAPS and ONEROM_CMD_GPIO_QUERY return data to the host, so
 // they are sent with picobootx's PICOBOOT_DIR_IN (0x80) bit set in cmd_id -
 // 0x82 and 0x84 as they appear on the wire.  ONEROM_CMD_SET_LED,
-// ONEROM_CMD_GPIO_SET and ONEROM_CMD_SET_STANDBY have no data phase and travel
-// with the bit clear.
+// ONEROM_CMD_GPIO_SET, ONEROM_CMD_SET_STANDBY and ONEROM_CMD_SERVE_SLOT have no
+// data phase and travel with the bit clear.
 typedef enum {
     ONEROM_CMD_SET_LED     = 0x01,
     ONEROM_CMD_GET_CAPS    = 0x02,
@@ -53,6 +53,7 @@ typedef enum {
     ONEROM_CMD_GPIO_QUERY  = 0x04,
     ONEROM_CMD_LED_QUERY   = 0x05,
     ONEROM_CMD_SET_STANDBY = 0x06,
+    ONEROM_CMD_SERVE_SLOT  = 0x07,
 } onerom_cmd_id_t;
 
 // Every reserved field below is zero on send and ignored on receive.  That is
@@ -213,7 +214,8 @@ _Static_assert(sizeof(onerom_caps_t) == ONEROM_CAPS_LEN, "onerom_caps_t size mis
                                             // period/hold are honoured
 #define ONEROM_FEAT_STANDBY     (1u << 4)   // ONEROM_CMD_SET_STANDBY is available
 #define ONEROM_FEAT_GPIO_USES   (1u << 5)   // onerom_gpio_entry_t's uses is filled in
-// Bits 6 upwards are reserved.
+#define ONEROM_FEAT_SERVE_SLOT  (1u << 6)   // ONEROM_CMD_SERVE_SLOT is available
+// Bits 7 upwards are reserved.
 
 // The longest hold SET_LED accepts is ORA_LED_MAX_HOLD_MS, from the ORA API.
 // A longer request is refused rather than clamped.
@@ -261,6 +263,40 @@ typedef struct __attribute__((packed)) {
     uint32_t reserved3;
 } onerom_set_standby_args_t;
 _Static_assert(sizeof(onerom_set_standby_args_t) == 16, "onerom_set_standby_args_t size mismatch");
+
+// ---------------------------------------------------------------------------
+// ONEROM_CMD_SERVE_SLOT - serve a flash slot while One ROM runs
+//
+// No data phase.  The slot is copied into whichever of RAM slots 0 and 1 isn't
+// being served, then served.  With one RAM slot it is copied over the image
+// being served, and the machine may read a mix of old and new bytes during the
+// copy.  After a reset One ROM serves the slot it boots with.
+//
+// | Outcome                                           | Status               |
+// | ------------------------------------------------- | -------------------- |
+// | Served                                            | OK                   |
+// | Not a ROM slot, or unknown flags                  | INVALID_ARG          |
+// | Served differently from the booted slot           | PRECONDITION_NOT_MET |
+// | Size differs from the booted slot's               | INVALID_DATA         |
+// | One RAM slot without ONEROM_SERVE_ALLOW_OVERWRITE | BUFFER_TOO_SMALL     |
+// | ONEROM_FEAT_SERVE_SLOT is clear                   | NOT_PERMITTED        |
+// | Any other failure                                 | UNKNOWN_ERROR        |
+// ---------------------------------------------------------------------------
+
+// Serve the slot even when its chip selects, serving setup or firmware
+// overrides differ from the booted slot's.  One ROM serves it as the booted
+// slot.
+#define ONEROM_SERVE_ALLOW_MISMATCH   (1u << 0)
+
+// With one RAM slot, copy the slot over the image being served.
+#define ONEROM_SERVE_ALLOW_OVERWRITE  (1u << 1)
+
+typedef struct __attribute__((packed)) {
+    uint8_t  flash_slot;   // As 'onerom inspect slots' numbers it, excluding plugins
+    uint8_t  flags;        // ONEROM_SERVE_*
+    uint8_t  reserved[14];
+} onerom_serve_slot_args_t;
+_Static_assert(sizeof(onerom_serve_slot_args_t) == 16, "onerom_serve_slot_args_t size mismatch");
 
 // ---------------------------------------------------------------------------
 // ONEROM_CMD_GPIO_QUERY - what One ROM is using a run of GPIOs for

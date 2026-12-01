@@ -111,8 +111,6 @@ pub struct UpdateFirmwareArgs {
     pub version: Option<String>,
 
     /// Local base firmware to build with instead of downloading a release.
-    ///
-    /// Must be built with EXCLUDE_METADATA=1 and ROM_CONFIGS=.
     #[arg(long, value_name = "FILE")]
     pub base_firmware: Option<String>,
 

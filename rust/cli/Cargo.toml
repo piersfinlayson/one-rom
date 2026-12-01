@@ -1,6 +1,6 @@
 [package]
 name = "onerom-cli"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 authors = ["Piers Finlayson <piers@piers.rocks>"]
 license = "MIT"
@@ -19,6 +19,11 @@ path = "src/lib/mod.rs"
 name = "onerom"
 path = "src/main.rs"
 
+[features]
+default = ["airfrog"]
+# --airfrog, scan --network and the airfrog commands.
+airfrog = ["dep:airfrog-cli", "dep:airfrog-client", "dep:picoboot-airfrog"]
+
 [dependencies]
 onerom-app = { workspace = true }
 onerom-config = { workspace = true }
@@ -28,7 +33,11 @@ onerom-fw-parser = { workspace = true, features = ["std"] }
 onerom-lab-parser = { workspace = true }
 onerom-metadata = { workspace = true }
 
-picoboot = { version = "0.3.0", features = ["reader", "tokio"] }
+picoboot = { version = "0.4.0", features = ["reader"] }
+picoboot-nusb = { version = "0.1.0", features = ["tokio"] }
+airfrog-cli = { version = "0.1.0", path = "../../../airfrog-v2/rust/airfrog-cli", features = ["recovery"], optional = true }
+airfrog-client = { version = "0.1.0", path = "../../../airfrog-v2/rust/airfrog-client", optional = true }
+picoboot-airfrog = { version = "0.1.0", path = "../../../airfrog-v2/rust/picoboot-airfrog", optional = true }
 
 base64 = { version = "0.22" }
 bytes = "1.10"
@@ -80,9 +89,12 @@ git2 = { version = "0.20", default-features = false }
 static_vcruntime = "3.0"
 
 [dev-dependencies]
+getrandom = "0.4"
 onerom-lab-metadata = { workspace = true }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
+# The fake Airfrog in the unit tests.
+airfrog-fake = { path = "../../../airfrog-v2/rust/airfrog-fake" }
 
 # Cargo deb metadata for building Linux deb packages
 [package.metadata.deb]

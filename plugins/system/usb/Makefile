@@ -9,7 +9,7 @@ OBJDUMP := $(if $(TOOLCHAIN),$(TOOLCHAIN)/arm-none-eabi-objdump,arm-none-eabi-ob
 
 MAJOR_VERSION := 0
 MINOR_VERSION := 3
-PATCH_VERSION := 3
+PATCH_VERSION := 4
 BUILD_VERSION := 0
 
 TINYUSB_DIR   := tinyusb
@@ -18,7 +18,7 @@ PICO_SDKLESS_DIR := pico-sdkless
 
 # Version of picobootx to build against.  Remove the picobootx/ directory after
 # changing this, so it is re-cloned.
-PICOBOOTX_VERSION ?= v0.7.0
+PICOBOOTX_VERSION ?= v0.8.0
 
 # Version of pico-sdkless to build against.  Remove the pico-sdkless/ directory
 # after changing this, so it is re-cloned.
@@ -89,7 +89,7 @@ PLUGIN_PREFIX := usb_system_plugin
 ELF := $(BUILD_DIR)/$(PLUGIN_PREFIX).elf
 BIN := $(BUILD_DIR)/$(PLUGIN_PREFIX).bin
 
-SRC := src/usb_descriptors.c src/usb_picobootx.c src/usb_rom.c src/usb_led.c src/usb_gpio.c src/usb_log.c src/usb_main.c
+SRC := src/usb_descriptors.c src/usb_picobootx.c src/usb_rom.c src/usb_led.c src/usb_gpio.c src/usb_log.c src/usb_i2c.c src/usb_main.c
 
 CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
           -O2 -Wall -Wextra -Werror \
@@ -114,6 +114,10 @@ PLUGIN_OBJ := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SRC))
 TINYUSB_OBJ := $(patsubst %.c,$(BUILD_DIR)/%.o,$(TINYUSB_SRC_C))
 PICOBOOTX_OBJ := $(patsubst %.c,$(BUILD_DIR)/%.o,$(PICOBOOTX_SRC_C))
 ALL_OBJ     := $(PLUGIN_OBJ) $(TINYUSB_OBJ) $(PICOBOOTX_OBJ)
+
+# The I2C instance's state is in USB DPRAM, where an unaligned access faults.
+# These two write it, and must not merge byte stores into unaligned wider ones.
+$(BUILD_DIR)/src/usb_i2c.o $(BUILD_DIR)/picobootx/src/picobootx.o: CFLAGS += -mno-unaligned-access
 
 .PHONY: all clean distclean
 

@@ -733,10 +733,33 @@ fn read_pin(key: &str, no_terminal: Error, prompt: &mut impl Write) -> Result<St
         .ok_or_else(|| Error::Aborted("The PIN wasn't entered".to_string()))
 }
 
+/// Asks the terminal for `host`'s password without echoing it. Fails where there isn't a terminal to ask. An empty password
+/// counts as not entered.
+#[cfg(feature = "airfrog")]
+pub(crate) fn read_airfrog_password(host: &str) -> Result<String, Error> {
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::AirfrogPasswordRequired(host.to_string()));
+    }
+    let mut prompt = std::io::stdout();
+    write!(prompt, "Password for {host}: ").map_err(|e| Error::io("stdout", e))?;
+    prompt.flush().map_err(|e| Error::io("stdout", e))?;
+
+    terminal::enable_raw_mode().map_err(|e| Error::io("terminal", e))?;
+    let password = read_hidden_line();
+    // The terminal is restored whatever happened.
+    let restored = terminal::disable_raw_mode();
+    let ended = writeln!(prompt).map_err(|e| Error::io("stdout", e));
+    restored.map_err(|e| Error::io("terminal", e))?;
+    ended?;
+    password?
+        .filter(|password| !password.is_empty())
+        .ok_or(Error::AirfrogNoPassword)
+}
+
 /// Reads a line from a terminal in raw mode. `None` where the user pressed
 /// Escape or Ctrl-C.
 #[allow(clippy::wildcard_enum_match_arm)]
-fn read_hidden_line() -> Result<Option<String>, Error> {
+pub(crate) fn read_hidden_line() -> Result<Option<String>, Error> {
     let mut line = String::new();
     loop {
         let Event::Key(key) = event::read().map_err(|e| Error::io("terminal", e))? else {
@@ -1823,6 +1846,8 @@ mod tests {
             unrecognised: false,
             device: None,
             vid_pid: Vec::new(),
+            #[cfg(feature = "airfrog")]
+            airfrog: None,
         }
     }
 

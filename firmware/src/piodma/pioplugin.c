@@ -306,7 +306,7 @@ static ora_pio_gpiobase_t monitor_gpiobase(uint8_t gpio_base) {
 }
 
 static ora_result_t pio_setup_address_monitor_pios(void) {
-    const onerom_rom_slot_t *slot = RUNTIME->current_rom_slot;
+    const onerom_rom_slot_t *slot = CURRENT_SLOT;
     const onerom_alg_cs_config_t *cs_alg = slot->alg->alg_cs;
     const onerom_alg_addr_config_t *addr_alg = slot->alg->alg_addr;
 
@@ -1757,9 +1757,10 @@ ora_result_t pio_reprogram_ram_rom_slot(
 #else
     uint8_t *sram = sram_to_host(addr);
 #endif
+    const onerom_rom_slot_t *slot_layout = CURRENT_SLOT;
     for (uint32_t i = 0; i < len; i++) {
-        uint32_t physical_addr = pio_map_addr_to_phys(CURRENT_SLOT, offset + i);
-        uint8_t  physical_data = pio_map_data_to_phys(CURRENT_SLOT, data[i]);
+        uint32_t physical_addr = pio_map_addr_to_phys(slot_layout, offset + i);
+        uint8_t  physical_data = pio_map_data_to_phys(slot_layout, data[i]);
         sram[physical_addr] = physical_data;
 #if !REAL_HARDWARE
         // Under the device address, as ORA_SRAM_WRITE8 reports a plugin's own

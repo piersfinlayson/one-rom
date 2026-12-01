@@ -92,7 +92,11 @@ typedef enum {
     // when X2 connects to only one GPIO.
     // @since firmware 0.7.2
     ORA_METADATA_KEY_GPIO_X2           = 0x00000012,
-    // Index of currently selected ROM slot. Initialised to 0xFF.
+    // Index of the currently selected flash ROM slot. At startup 0xFF is
+    // reported. Once booted, the booted flash ROM slot index is reported, which is
+    // inclusive of any plugin slots. If the ROM image being served is modified while
+    // One ROM is running this value can be wrong or out of date. After booting 0xFF is
+    // used when no flash slot is being served.
     // @since firmware 0.7.2
     ORA_METADATA_KEY_ROM_SLOT_INDEX    = 0x00000013,
     // The board's size from the total flash OTP configures, worked out at boot.

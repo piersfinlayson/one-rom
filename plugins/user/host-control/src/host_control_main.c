@@ -50,7 +50,7 @@ const ora_plugin_header_t ora_plugin_header = {
     .properties1 = 0,
     .min_fw_major_version = 0,
     .min_fw_minor_version = 8,
-    .min_fw_patch_version = 1,
+    .min_fw_patch_version = 2,
     .reserved = {0},
 };
 
@@ -104,7 +104,7 @@ static const uint32_t s_knock_seq[KNOCK_LEN] = {
 
 #define RBCP_PROTOCOL_VERSION_MAJOR 0u
 #define RBCP_PROTOCOL_VERSION_MINOR 1u
-#define RBCP_PROTOCOL_VERSION_PATCH 4u
+#define RBCP_PROTOCOL_VERSION_PATCH 5u
 const uint8_t protocol_version[4] = {
     RBCP_PROTOCOL_VERSION_MAJOR,
     RBCP_PROTOCOL_VERSION_MINOR,
@@ -168,6 +168,7 @@ const uint8_t protocol_version[4] = {
 #define CMD_GET_PROTOCOL_VERSION        0x06u
 #define CMD_SLOT_PEEK                   0x07u
 #define CMD_GET_BOOT_SLOT_INFO          0x08u
+#define CMD_GET_SERVED_SLOT_INFO        0x09u
 
 // Modify commands
 #define CMD_SLOT_POKE                   0x00u
@@ -402,8 +403,8 @@ typedef struct {
     uint8_t offset;  // NOSLOT: where in the window to write it
 } nv_deferred_t;
 
-static rbcp_state_t s_state;
 static nv_state_t s_nv_state;
+static rbcp_state_t s_state;
 static nv_deferred_t s_nv_deferred;
 
 // Number of low observed-address bits the device omits for the served ROM
@@ -415,13 +416,20 @@ static uint8_t s_unobserved_addr_bits;
 // came from and the RAM slot it went into.  0xFF in either means the plugin
 // does not know, which is what the protocol has a device report where it has
 // no answer.
-//
-// Two bytes, not a byte per RAM slot.  Nothing else needs recording. A host
-// that loads a slot itself already knows what it put there, so the boot is the
-// only load a host cannot account for.
-#define BOOT_SLOT_NONE      0xFFu
+#define SLOT_NONE           0xFFu
 static uint8_t s_boot_flash_slot;
 static uint8_t s_boot_ram_slot;
+
+// The RAM slot host-control's last LOAD_SLOT filled and the flash slot it
+// copied there, inclusive of any plugin slots as ROM_SLOT_INDEX is.  A switch
+// to that RAM slot records the flash slot.  s_loaded_ram_slot is SLOT_NONE
+// where host-control has no record.
+//
+// Another plugin can load or write a RAM slot too, and nothing here notices,
+// so the flash slot recorded on a switch can be out of date.  That is what
+// ROM_SLOT_INDEX's definition allows for.
+static uint8_t s_loaded_ram_slot;
+static uint8_t s_loaded_flash_slot;
 
 // ---------------------------------------------------------------------------
 // API function pointers (populated at plugin entry)
@@ -434,7 +442,6 @@ static ora_reprogram_ram_rom_slot_fn_t      s_reprogram;
 static ora_get_ram_slot_info_fn_t           s_get_ram_slot_info;
 static ora_get_ram_slot_count_fn_t          s_get_ram_slot_count;
 static ora_get_active_ram_slot_fn_t         s_get_active_ram_slot;
-static ora_set_active_ram_slot_fn_t         s_set_active_ram_slot;
 static ora_get_flash_slot_count_fn_t        s_get_flash_slot_count;
 static ora_get_flash_slot_info_fn_t         s_get_flash_slot_info;
 static ora_copy_flash_slot_to_ram_slot_fn_t s_copy_flash_to_ram;
@@ -671,56 +678,90 @@ static void zero_bytes(uint8_t *p, uint8_t n) {
     while (n--) *vp++ = 0u;
 }
 
-// Record what the device booted, for GET_BOOT_SLOT_INFO.
+static uint8_t plugin_slot_count(void) {
+    return (uint8_t)(s_get_flash_slot_count(0u) -
+                     s_get_flash_slot_count(ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS));
+}
+
+// The RBCP flash slot for a slot index counting plugin slots, or SLOT_NONE
+// where the index is SLOT_NONE or a plugin slot.
 //
-// The firmware reports the booted slot as an index into the whole slot table,
-// while every flash slot number crossing RBCP counts only the slots that are
-// not plugins.  The two differ by the number of plugin slots, which the flash
-// slot count gives up directly: asking with no filter counts every slot, and
-// asking with the plugins excluded counts the ones RBCP names, so the
+// The firmware's slot index, ROM_SLOT_INDEX's among them, counts the whole slot
+// table, while every flash slot number crossing RBCP counts only the slots that
+// are not plugins.  The two differ by the number of plugin slots, which the
+// flash slot count provides directly: asking with no filter counts every slot,
+// and asking with the plugins excluded counts the ones RBCP numbers, so the
 // difference is the plugins.  Taken from the same filter the numbering itself
 // is built from, so the two cannot disagree about what a plugin slot is.
+static uint8_t rbcp_flash_slot(uint8_t index) {
+    uint8_t plugin_slots = plugin_slot_count();
+    if ((index == SLOT_NONE) || (index < plugin_slots)) {
+        return SLOT_NONE;
+    }
+    return (uint8_t)(index - plugin_slots);
+}
+
+// ROM_SLOT_INDEX, or SLOT_NONE where the firmware doesn't report it.
+static uint8_t served_flash_slot(void) {
+    uint32_t index = SLOT_NONE;
+    if ((s_get_metadata_uint == NULL) ||
+        (s_get_metadata_uint(ORA_METADATA_KEY_ROM_SLOT_INDEX, &index) != ORA_RESULT_OK)) {
+        return SLOT_NONE;
+    }
+    return (uint8_t)index;
+}
+
+static uint8_t active_ram_slot(void) {
+    uint8_t slot = SLOT_NONE;
+    (void)s_get_active_ram_slot(&slot);
+    return slot;
+}
+
+// Record the slots the device booted with, for GET_BOOT_SLOT_INFO.
+//
+// Where the firmware sets ORA_ENTRY_FLAG_BOOT_SLOT, the boot slot is read from
+// the entry arguments, because another plugin may already have changed
+// ROM_SLOT_INDEX.  Firmware before 0.8.2 doesn't set the flag, and doesn't
+// change ROM_SLOT_INDEX after boot, so the boot slot is read from
+// ROM_SLOT_INDEX instead.
 //
 // The RAM slot is asked for rather than assumed: this runs at setup, before
 // the host can have switched anything, so the slot being served now is the one
-// the firmware preloaded into.  A firmware that does not report a boot slot,
-// or an active slot, leaves both bytes at 0xFF, which is what the protocol has
-// a device say where it does not know.
+// the firmware preloaded into.
 //
 // Called once at setup.  Nothing updates these afterwards. They describe the
 // boot, and RBCP_RESET does not change what the device booted any more than a
 // host's own LOAD_SLOT does.
-static void init_boot_slots(void) {
-    s_boot_flash_slot = BOOT_SLOT_NONE;
-    s_boot_ram_slot   = BOOT_SLOT_NONE;
-
-    uint32_t rom_slot_index = 0u;
-    if (s_get_metadata_uint == NULL) {
-        s_log("RBCP: no metadata getter; boot slots unknown");
-        return;
-    }
-    if (s_get_metadata_uint(ORA_METADATA_KEY_ROM_SLOT_INDEX,
-                            &rom_slot_index) != ORA_RESULT_OK) {
-        s_log("RBCP: firmware reports no boot slot");
-        return;
-    }
-    uint8_t plugin_slots = (uint8_t)(s_get_flash_slot_count(0u) -
-                                     s_get_flash_slot_count(ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS));
-    if (rom_slot_index < plugin_slots) {
-        s_log("RBCP: booted slot %u is a plugin slot", (unsigned)rom_slot_index);
-        return;
-    }
-
-    uint8_t ram_slot = 0u;
-    if (s_get_active_ram_slot(&ram_slot) != ORA_RESULT_OK) {
-        s_log("RBCP: no active RAM slot at setup; boot slots unknown");
-        return;
-    }
-
-    s_boot_flash_slot = (uint8_t)(rom_slot_index - plugin_slots);
-    s_boot_ram_slot   = ram_slot;
+static void init_boot_slots(const ora_entry_args_t *entry_args) {
+    uint8_t boot_slot = ((entry_args->flags & ORA_ENTRY_FLAG_BOOT_SLOT) != 0u)
+                      ? entry_args->boot_slot
+                      : served_flash_slot();
+    s_boot_flash_slot = rbcp_flash_slot(boot_slot);
+    s_boot_ram_slot   = (s_boot_flash_slot == SLOT_NONE) ? SLOT_NONE : active_ram_slot();
     s_log("RBCP: booted ram_slot=%u from flash_slot=%u",
           (unsigned)s_boot_ram_slot, (unsigned)s_boot_flash_slot);
+}
+
+// Clear host-control's record of the flash slot it loaded into a RAM slot.
+static void init_slot_record(void) {
+    s_loaded_ram_slot   = SLOT_NONE;
+    s_loaded_flash_slot = SLOT_NONE;
+}
+
+static void set_rom_slot_index(uint8_t flash_slot) {
+    ora_set_rom_slot_index_fn_t set_index = s_lookup(ORA_ID_SET_ROM_SLOT_INDEX);
+    (void)set_index(flash_slot);
+}
+
+// A RAM slot's image changed.  Where it is being served it is no longer a flash
+// slot, and where host-control loaded it the record goes.
+static void ram_slot_changed(uint8_t ram_slot) {
+    if (ram_slot == active_ram_slot()) {
+        set_rom_slot_index(SLOT_NONE);
+    }
+    if (ram_slot == s_loaded_ram_slot) {
+        s_loaded_ram_slot = SLOT_NONE;
+    }
 }
 
 static void init_nv_state(void) {
@@ -756,7 +797,7 @@ static void init_rbcp(bool reset_slot_info) {
 // Command handlers — Control group (0x00)
 // ---------------------------------------------------------------------------
 
-static bool exec_nop(void) {
+static bool __attribute__((noinline)) exec_nop(void) {
     return true;
 }
 
@@ -767,7 +808,7 @@ static bool exec_nop(void) {
 // ENTER_CMD_RESP is only valid in command mode, there is no back-channel for
 // the device to write a failure response to — both outcomes are invisible to
 // the host, which detects failure by the token not incrementing.
-static bool exec_enter_cmd_resp(void) {
+static bool __attribute__((noinline)) exec_enter_cmd_resp(void) {
     uint8_t cp_lo     = ring_read_byte();  // A0: command page LSB
     uint8_t cp_hi     = ring_read_byte();  // A1: command page MSB
     uint8_t bc_a0     = ring_read_byte();  // A2: back-channel start address byte 0
@@ -884,7 +925,7 @@ static bool exec_enter_cmd_resp(void) {
 // Command handlers — Read group (0x01)
 // ---------------------------------------------------------------------------
 
-static bool exec_get_flash_slot_count(void) {
+static bool __attribute__((noinline)) exec_get_flash_slot_count(void) {
     uint8_t count = s_get_flash_slot_count(ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS);
     uint8_t resp[1] = { count };
     data_write(s_state.active_slot, 0u, resp, 1u);
@@ -919,7 +960,7 @@ static bool get_flash_slot_info(
     return true;
 }
 
-static bool exec_get_flash_slot_info(uint8_t ram_slot) {
+static bool __attribute__((noinline)) exec_get_flash_slot_info(uint8_t ram_slot) {
     uint8_t flash_slot = ring_read_byte();
 
     s_log("GET_FLASH_SLOT_INFO: flash_slot=%u", (unsigned)flash_slot);
@@ -944,7 +985,7 @@ static bool exec_get_flash_slot_info(uint8_t ram_slot) {
     return true;
 }
 
-static bool exec_get_flash_slot_info_all(uint8_t slot) {
+static bool __attribute__((noinline)) exec_get_flash_slot_info_all(uint8_t slot) {
     uint8_t total = s_get_flash_slot_count(ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS);
 
     // If the data section can't hold even the 4-byte preamble, write what fits.
@@ -1001,7 +1042,7 @@ static bool exec_get_flash_slot_info_all(uint8_t slot) {
     return true;
 }
 
-static bool exec_get_ram_slot_info_all(uint8_t slot) {
+static bool __attribute__((noinline)) exec_get_ram_slot_info_all(uint8_t slot) {
     s_log("GET_RAM_SLOT_INFO_ALL: slot=%u", (unsigned)slot);
     uint8_t  total    = host_slot_count();
     uint32_t rom_type = 0xFFu;
@@ -1018,7 +1059,7 @@ static bool exec_get_ram_slot_info_all(uint8_t slot) {
 }
 
 static const char device_type_str[] = "One ROM";
-static bool exec_get_device_type(void) {
+static bool __attribute__((noinline)) exec_get_device_type(void) {
     uint8_t device_type[24];
     zero_bytes((uint8_t *)device_type, sizeof(device_type));
     for (size_t i = 0; i < sizeof(device_type_str) && i < sizeof(device_type); i++) {
@@ -1029,7 +1070,7 @@ static bool exec_get_device_type(void) {
     return true;
 }
 
-static bool exec_get_device_version(void) {
+static bool __attribute__((noinline)) exec_get_device_version(void) {
     uint8_t device_version[24];
     zero_bytes(device_version, sizeof(device_version));
     if (s_get_device_version(device_version, sizeof(device_version)) != ORA_RESULT_OK) {
@@ -1041,13 +1082,13 @@ static bool exec_get_device_version(void) {
     return true;
 }
 
-static bool exec_get_protocol_version(void) {
+static bool __attribute__((noinline)) exec_get_protocol_version(void) {
     data_write(s_state.active_slot, 0u, protocol_version, sizeof(protocol_version));
     s_log("GET_PROTOCOL_VERSION: ver=%u.%u.%u", (unsigned)protocol_version[0], (unsigned)protocol_version[1], (unsigned)protocol_version[2]);
     return true;
 }
 
-static bool exec_get_boot_slot_info(void) {
+static bool __attribute__((noinline)) exec_get_boot_slot_info(void) {
     uint8_t resp[4] = { s_boot_flash_slot, s_boot_ram_slot, 0u, 0u };
     data_write(s_state.active_slot, 0u, resp, sizeof(resp));
     s_log("GET_BOOT_SLOT_INFO: flash_slot=%u ram_slot=%u",
@@ -1055,7 +1096,15 @@ static bool exec_get_boot_slot_info(void) {
     return true;
 }
 
-static bool exec_slot_peek(void) {
+static bool __attribute__((noinline)) exec_get_served_slot_info(void) {
+    uint8_t resp[4] = { rbcp_flash_slot(served_flash_slot()), active_ram_slot(), 0u, 0u };
+    data_write(s_state.active_slot, 0u, resp, sizeof(resp));
+    s_log("GET_SERVED_SLOT_INFO: flash_slot=%u ram_slot=%u",
+          (unsigned)resp[0], (unsigned)resp[1]);
+    return true;
+}
+
+static bool __attribute__((noinline)) exec_slot_peek(void) {
     uint8_t count  = ring_read_byte();
     uint8_t a0     = ring_read_byte();
     uint8_t a1     = ring_read_byte();
@@ -1135,7 +1184,7 @@ static bool load_slot_impl(const char *name);
 // The exit happens whether or not the load did: the host is told not to poll
 // after this command, so a device that stayed in command-response mode on a
 // bad argument would be waiting for commands nobody is going to send.
-static bool exec_load_and_exit(void) {
+static bool __attribute__((noinline)) exec_load_and_exit(void) {
     bool ok = load_slot_impl("LOAD_AND_EXIT");
     s_state.active = false;
     return ok;
@@ -1148,7 +1197,7 @@ static bool exec_load_and_exit(void) {
 // Written through s_reprogram rather than hdr_write: these are the host's
 // bytes going back into its image, not header fields, and the region has
 // already stopped being a back-channel by the time anything reads them.
-static bool exec_exit_cmd_resp_restore(void) {
+static bool __attribute__((noinline)) exec_exit_cmd_resp_restore(void) {
     uint8_t bytes[RESTORE_MAX_BYTES];
     for (uint8_t i = 0u; i < RESTORE_MAX_BYTES; i++) {
         bytes[i] = ring_read_byte();
@@ -1182,7 +1231,7 @@ static bool exec_exit_cmd_resp_restore(void) {
     return true;
 }
 
-static bool exec_reboot(void) {
+static bool __attribute__((noinline)) exec_reboot(void) {
     uint8_t mode = ring_read_byte();
     uint8_t params = 0u;
     for (uint8_t i = 0u; i < REBOOT_PARAM_BYTES; i++) {
@@ -1237,7 +1286,7 @@ static bool exec_reboot(void) {
 // Command handlers — Modify group (0x02)
 // ---------------------------------------------------------------------------
 
-static bool exec_slot_poke(void) {
+static bool __attribute__((noinline)) exec_slot_poke(void) {
     uint8_t byte   = ring_read_byte();
     uint8_t a0     = ring_read_byte();
     uint8_t a1     = ring_read_byte();
@@ -1256,10 +1305,22 @@ static bool exec_slot_poke(void) {
     uint32_t addr = (uint32_t)a0
                   | ((uint32_t)a1 << 8u)
                   | ((uint32_t)a2 << 16u);
-    return (s_reprogram(target, addr, &byte, 1u, 1u) == ORA_RESULT_OK);
+    bool ok = (s_reprogram(target, addr, &byte, 1u, 1u) == ORA_RESULT_OK);
+    ram_slot_changed(target);
+    return ok;
 }
 
-static bool exec_switch_slot(void) {
+// Switch to a RAM slot.  The selected flash slot is set to the flash slot
+// host-control loaded into this RAM slot, or to 0xFF if host-control didn't
+// load this RAM slot.
+static bool switch_ram_slot(uint8_t ram_slot) {
+    uint8_t flash_slot = (ram_slot == s_loaded_ram_slot) ? s_loaded_flash_slot : SLOT_NONE;
+    ora_set_active_ram_slot_ext_fn_t set_active =
+        s_lookup(ORA_ID_SET_ACTIVE_RAM_SLOT_EXT);
+    return (set_active(ram_slot, flash_slot, 0u) == ORA_RESULT_OK);
+}
+
+static bool __attribute__((noinline)) exec_switch_slot(void) {
     uint8_t target = ring_read_byte();
 
     if (target == 0xAAu) {
@@ -1272,13 +1333,12 @@ static bool exec_switch_slot(void) {
     }
 
     s_log("SWITCH_SLOT: target=%u", (unsigned)target);
-    return (s_set_active_ram_slot(target) == ORA_RESULT_OK);
+    return switch_ram_slot(target);
 }
 
 // Copy a flash slot into a RAM slot, shared by LOAD_SLOT and LOAD_AND_EXIT.
 // Reads both argument bytes whatever the outcome, so a rejected command still
 // takes its frame off the wire.
-//
 static bool load_slot_impl(const char *name) {
     uint8_t ram_slot   = ring_read_byte();
     uint8_t flash_slot = ring_read_byte();
@@ -1294,25 +1354,34 @@ static bool load_slot_impl(const char *name) {
         return false;
     }
 
-    ora_result_t rc = s_copy_flash_to_ram(
-        flash_slot,
-        ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS,
-        ram_slot,
-        0u
-    );
+    ora_check_flash_slot_fn_t check_flash_slot = s_lookup(ORA_ID_CHECK_FLASH_SLOT);
+    ora_result_t rc = check_flash_slot(flash_slot, ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS);
+    if (rc == ORA_RESULT_OK) {
+        rc = s_copy_flash_to_ram(
+            flash_slot,
+            ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS,
+            ram_slot,
+            0u
+        );
+    }
     if (rc != ORA_RESULT_OK) {
-        s_log("%s failed: copy_flash_to_ram error %d", name, (int)rc);
+        s_log("%s failed: error %d", name, (int)rc);
         return false;
     }
 
+    s_loaded_ram_slot   = ram_slot;
+    s_loaded_flash_slot = (uint8_t)(flash_slot + plugin_slot_count());
+    if (ram_slot == active_ram_slot()) {
+        set_rom_slot_index(s_loaded_flash_slot);
+    }
     return true;
 }
 
-static bool exec_load_slot(void) {
+static bool __attribute__((noinline)) exec_load_slot(void) {
     return load_slot_impl("LOAD_SLOT");
 }
 
-static bool exec_slot_poke_all_byte(void) {
+static bool __attribute__((noinline)) exec_slot_poke_all_byte(void) {
     uint8_t byte     = ring_read_byte();
     uint8_t target = ring_read_byte();
 
@@ -1336,13 +1405,12 @@ static bool exec_slot_poke_all_byte(void) {
         return false;
     }
 
-    for (uint32_t i = 0u; i < chip_size; i++) {
-        if (s_reprogram(target, i, &byte, 1u, 1u) != ORA_RESULT_OK) {
-            s_log("SLOT_POKE failed: reprogram error at offset %u", (unsigned)i);
-            return false;
-        }
+    bool ok = true;
+    for (uint32_t i = 0u; ok && (i < chip_size); i++) {
+        ok = (s_reprogram(target, i, &byte, 1u, 1u) == ORA_RESULT_OK);
     }
-    return true;
+    ram_slot_changed(target);
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,7 +1441,7 @@ static bool nv_writable(void) {
     return NV_STORAGE_WRITEABLE;
 }
 
-static bool exec_get_nv_capability(void) {
+static bool __attribute__((noinline)) exec_get_nv_capability(void) {
     bool writable = nv_writable();
     uint8_t resp[4] = {
         (uint8_t)(NV_STORAGE_SIZE & 0xFFu),
@@ -1385,7 +1453,7 @@ static bool exec_get_nv_capability(void) {
     return true;
 }
 
-static bool exec_nv_peek(void) {
+static bool __attribute__((noinline)) exec_nv_peek(void) {
     uint8_t count   = ring_read_byte();
     uint8_t loc_lsb = ring_read_byte();
     uint8_t loc_msb = ring_read_byte();
@@ -1495,6 +1563,11 @@ static bool nv_poke_begin_impl(uint8_t slot) {
                   (unsigned)slot, (unsigned)slot_size, (unsigned)required);
             return false;
         }
+
+        // Staging overwrites the slot, so host-control's record of the flash
+        // slot loaded into this slot is cleared.  This slot isn't the one being
+        // served, checked above, so the selected flash slot doesn't change.
+        ram_slot_changed(slot);
     }
 
     // Copy NV flash contents into staging (linear SRAM write, no mangling)
@@ -1512,7 +1585,7 @@ static bool nv_poke_begin_impl(uint8_t slot) {
     return true;
 }
 
-static bool exec_nv_poke_begin(void) {
+static bool __attribute__((noinline)) exec_nv_poke_begin(void) {
     uint8_t slot = ring_read_byte();
     if (slot == 0xAAu) {
         s_log("NPB: slot 0xAA invalid");
@@ -1545,14 +1618,14 @@ static bool nv_poke_impl(uint8_t byte, uint8_t loc_lsb, uint8_t loc_msb) {
     return true;
 }
 
-static bool exec_nv_poke(void) {
+static bool __attribute__((noinline)) exec_nv_poke(void) {
     uint8_t byte    = ring_read_byte();
     uint8_t loc_lsb = ring_read_byte();
     uint8_t loc_msb = ring_read_byte();
     return nv_poke_impl(byte, loc_lsb, loc_msb);
 }
 
-static bool exec_nv_poke_discard(void) {
+static bool __attribute__((noinline)) exec_nv_poke_discard(void) {
     if (!s_nv_state.active) {
         s_log("NV_POKE_DISCARD: no transaction in progress");
         return false;
@@ -1703,7 +1776,7 @@ static bool __attribute__((noinline)) nv_flash_write(
     return true;
 }
 
-static bool exec_nv_poke_commit(void) {
+static bool __attribute__((noinline)) exec_nv_poke_commit(void) {
     if (!s_nv_state.active) {
         s_log("NPC: no transaction in progress");
         return false;
@@ -1713,7 +1786,7 @@ static bool exec_nv_poke_commit(void) {
     return true;
 }
 
-static bool exec_nv_poke_commit_byte(void) {
+static bool __attribute__((noinline)) exec_nv_poke_commit_byte(void) {
     uint8_t byte    = ring_read_byte();
     uint8_t loc_lsb = ring_read_byte();
     uint8_t loc_msb = ring_read_byte();
@@ -1860,7 +1933,7 @@ static uint8_t saturate(uint32_t n) {
     return (n > 0xFFu) ? 0xFFu : (uint8_t)n;
 }
 
-static bool exec_get_pipe_capability(void) {
+static bool __attribute__((noinline)) exec_get_pipe_capability(void) {
     if (s_state.cfg.data_size < 8u) {
         s_debug_log("GET_PIPE_CAPABILITY failed: data section too small");
         return false;
@@ -1875,7 +1948,7 @@ static bool exec_get_pipe_capability(void) {
     return true;
 }
 
-static bool exec_get_pipe_info(void) {
+static bool __attribute__((noinline)) exec_get_pipe_info(void) {
     uint8_t pipe = ring_read_byte();
 
     s_debug_log("GET_PIPE_INFO: pipe=%u", (unsigned)pipe);
@@ -1914,7 +1987,7 @@ static bool exec_get_pipe_info(void) {
     return true;
 }
 
-static bool exec_pipe_write(void) {
+static bool __attribute__((noinline)) exec_pipe_write(void) {
     uint8_t data[PIPE_WRITE_MAX_BYTES];
     for (uint8_t i = 0; i < PIPE_WRITE_MAX_BYTES; i++) {
         data[i] = ring_read_byte();
@@ -1965,7 +2038,7 @@ static bool exec_pipe_write(void) {
     return true;
 }
 
-static bool exec_pipe_read(void) {
+static bool __attribute__((noinline)) exec_pipe_read(void) {
     uint8_t count_arg = ring_read_byte();
     uint8_t pipe      = ring_read_byte();
 
@@ -2333,7 +2406,7 @@ static void aux_hold(
     (void)aux_pin_drive(pin, after);
 }
 
-static bool exec_get_aux_capability(void) {
+static bool __attribute__((noinline)) exec_get_aux_capability(void) {
     if (s_state.cfg.data_size < 8u) {
         s_log("GET_AUX_CAPABILITY failed: data section too small");
         return false;
@@ -2350,7 +2423,7 @@ static bool exec_get_aux_capability(void) {
     return true;
 }
 
-static bool exec_get_aux_group_info(void) {
+static bool __attribute__((noinline)) exec_get_aux_group_info(void) {
     uint8_t group = ring_read_byte();
 
     s_log("GET_AUX_GROUP_INFO: group=%u", (unsigned)group);
@@ -2378,7 +2451,7 @@ static bool exec_get_aux_group_info(void) {
     return true;
 }
 
-static bool exec_get_aux_pin_info(void) {
+static bool __attribute__((noinline)) exec_get_aux_pin_info(void) {
     uint8_t pin   = ring_read_byte();
     uint8_t group = ring_read_byte();
 
@@ -2411,7 +2484,7 @@ static bool exec_get_aux_pin_info(void) {
     return true;
 }
 
-static bool exec_set_aux(void) {
+static bool __attribute__((noinline)) exec_set_aux(void) {
     uint8_t state = ring_read_byte();
     uint8_t after = ring_read_byte();
     uint8_t hold  = ring_read_byte();
@@ -2436,13 +2509,13 @@ static bool exec_set_aux(void) {
     return true;
 }
 
-static bool exec_set_aux_and_exit(void) {
+static bool __attribute__((noinline)) exec_set_aux_and_exit(void) {
     bool ok = exec_set_aux();
     s_state.active = false;
     return ok;
 }
 
-static bool exec_set_aux_switch_exit(void) {
+static bool __attribute__((noinline)) exec_set_aux_switch_exit(void) {
     uint8_t state = ring_read_byte();
     uint8_t after = ring_read_byte();
     uint8_t hold  = ring_read_byte();
@@ -2481,7 +2554,7 @@ static bool exec_set_aux_switch_exit(void) {
     bool     slot_first = (flags & AUX_SWITCH_FLAG_SLOT_FIRST) != 0u;
     uint32_t start_ms   = 0u;
 
-    if (slot_first && (s_set_active_ram_slot(slot) != ORA_RESULT_OK)) {
+    if (slot_first && !switch_ram_slot(slot)) {
         return false;
     }
     if (hold != 0u) {
@@ -2490,7 +2563,7 @@ static bool exec_set_aux_switch_exit(void) {
     if (!aux_pin_drive(&target, state)) {
         return false;
     }
-    if (!slot_first && (s_set_active_ram_slot(slot) != ORA_RESULT_OK)) {
+    if (!slot_first && !switch_ram_slot(slot)) {
         return false;
     }
     if (hold != 0u) {
@@ -2617,7 +2690,7 @@ static uint8_t led_min_period_units(uint8_t ora_mode) {
     return (units > 1u) ? (uint8_t)units : 0u;
 }
 
-static bool exec_get_led_capability(void) {
+static bool __attribute__((noinline)) exec_get_led_capability(void) {
     if (s_state.cfg.data_size < 8u) {
         s_log("GET_LED_CAPABILITY failed: data section too small");
         return false;
@@ -2636,7 +2709,7 @@ static bool exec_get_led_capability(void) {
     return true;
 }
 
-static bool exec_get_led_info(void) {
+static bool __attribute__((noinline)) exec_get_led_info(void) {
     uint8_t led = ring_read_byte();
 
     if (s_state.cfg.data_size < 16u) {
@@ -2675,7 +2748,7 @@ static bool exec_get_led_info(void) {
     return true;
 }
 
-static bool exec_get_led_mode_info(void) {
+static bool __attribute__((noinline)) exec_get_led_mode_info(void) {
     uint8_t mode = ring_read_byte();
     uint8_t led  = ring_read_byte();
 
@@ -2719,7 +2792,7 @@ static bool exec_get_led_mode_info(void) {
 // SET_AUX, which spins.  The firmware's engine runs the hold from a timer and
 // puts back what the LED was doing when it ends, which is what lets the hold
 // outlive the session.
-static bool exec_set_led(void) {
+static bool __attribute__((noinline)) exec_set_led(void) {
     uint8_t mode       = ring_read_byte();
     uint8_t red        = ring_read_byte();
     uint8_t green      = ring_read_byte();
@@ -3139,6 +3212,8 @@ static bool cmd_is_silent(uint8_t group, uint8_t cmd) {
 // Dispatch one command.  Reads argument bytes from the ring buffer.
 // Uses s_state.active_slot for all back-channel writes.
 //
+// Handlers are noinline to save stack.
+//
 // Returns the ok/fail result for cmd_end.
 static bool dispatch(
     uint8_t group,
@@ -3230,6 +3305,9 @@ static bool dispatch(
                     break;
                 case CMD_GET_BOOT_SLOT_INFO:
                     ok = exec_get_boot_slot_info();
+                    break;
+                case CMD_GET_SERVED_SLOT_INFO:
+                    ok = exec_get_served_slot_info();
                     break;
                 default:
                     ok = false;
@@ -3531,7 +3609,7 @@ static bool run_command(uint8_t group, uint8_t cmd) {
 
 __attribute__((noinline)) static void rbcp_setup(
     ora_lookup_fn_t ora_lookup_fn,
-    ora_knock_t *knock
+    const ora_entry_args_t *entry_args
 ) {
     // Retrieve API function pointers
     s_lookup               = ora_lookup_fn;
@@ -3541,7 +3619,6 @@ __attribute__((noinline)) static void rbcp_setup(
     s_get_ram_slot_info    = ora_lookup_fn(ORA_ID_GET_RAM_SLOT_INFO);
     s_get_ram_slot_count   = ora_lookup_fn(ORA_ID_GET_RAM_SLOT_COUNT);
     s_get_active_ram_slot  = ora_lookup_fn(ORA_ID_GET_ACTIVE_RAM_SLOT);
-    s_set_active_ram_slot  = ora_lookup_fn(ORA_ID_SET_ACTIVE_RAM_SLOT);
     s_get_flash_slot_count = ora_lookup_fn(ORA_ID_GET_FLASH_SLOT_COUNT);
     s_get_flash_slot_info  = ora_lookup_fn(ORA_ID_GET_FLASH_SLOT_INFO);
     s_copy_flash_to_ram    = ora_lookup_fn(ORA_ID_COPY_FLASH_SLOT_TO_RAM_SLOT);
@@ -3564,18 +3641,11 @@ __attribute__((noinline)) static void rbcp_setup(
     s_get_metadata_uint_at = ora_lookup_fn(ORA_ID_GET_METADATA_UINT_AT);
     s_uptime_ms            = ora_lookup_fn(ORA_ID_GET_PLUGIN_UPTIME_MS);
 
-    ora_start_address_monitor_fn_t start_address_monitor =
-        ora_lookup_fn(ORA_ID_START_ADDRESS_MONITOR);
-    ora_init_knock_fn_t init_knock = ora_lookup_fn(ORA_ID_INIT_KNOCK);
-    ora_setup_address_monitor_fn_t              setup_address_monitor =
-        ora_lookup_fn(ORA_ID_SETUP_ADDRESS_MONITOR);
-    ora_get_address_monitor_ring_write_pos_fn_t get_write_pos =
-        ora_lookup_fn(ORA_ID_GET_ADDRESS_MONITOR_RING_WRITE_POS);
-
     s_log("RBCP plugin starting");
 
     init_rbcp(true);
-    init_boot_slots();
+    init_boot_slots(entry_args);
+    init_slot_record();
 
     // The observed-address geometry is fixed for the served ROM type, so read
     // the unobserved-LSB count once here and cache the value rather than the
@@ -3587,6 +3657,21 @@ __attribute__((noinline)) static void rbcp_setup(
         s_log("RBCP: get_unobserved_addr_bits failed; assuming 0 (fully observed)");
         s_unobserved_addr_bits = 0;
     }
+}
+
+// Called from rbcp_main so rbcp_setup's frame isn't on the stack while the
+// firmware sets up the address monitor.
+__attribute__((noinline)) static void rbcp_start_monitor(
+    ora_lookup_fn_t ora_lookup_fn,
+    ora_knock_t *knock
+) {
+    ora_start_address_monitor_fn_t start_address_monitor =
+        ora_lookup_fn(ORA_ID_START_ADDRESS_MONITOR);
+    ora_init_knock_fn_t init_knock = ora_lookup_fn(ORA_ID_INIT_KNOCK);
+    ora_setup_address_monitor_fn_t              setup_address_monitor =
+        ora_lookup_fn(ORA_ID_SETUP_ADDRESS_MONITOR);
+    ora_get_address_monitor_ring_write_pos_fn_t get_write_pos =
+        ora_lookup_fn(ORA_ID_GET_ADDRESS_MONITOR_RING_WRITE_POS);
 
     // Set up address monitor in control mode so the plugin can modify the
     // ROM image being served (required for back-channel writes).
@@ -3680,12 +3765,12 @@ void rbcp_main(
     init_data_bss();
 
     (void)plugin_type;
-    (void)entry_args;
 
     // Pre-compute knock sequence match values before starting the monitor.
     ORA_KNOCK_DECLARE(knock, KNOCK_LEN);
 
-    rbcp_setup(ora_lookup_fn, knock);
+    rbcp_setup(ora_lookup_fn, entry_args);
+    rbcp_start_monitor(ora_lookup_fn, knock);
 
     ora_wait_for_knock_fn_t wait_for_knock = ora_lookup_fn(ORA_ID_WAIT_FOR_KNOCK);
 
@@ -3735,6 +3820,11 @@ void rbcp_main(
         // this executes once.  In command-response mode (until it exits) it
         // returns true, so we loop, reading the next command directly from the
         // ring buffer without waiting for another knock.
+        //
+        // HOT LOOP.  Nothing may be added between a command's final response
+        // and collecting every byte of the next command: here, at the top of
+        // run_command(), or in a handler before its last ring_read_byte().
+        // Work there can lose command bytes from the ring.
         while (run_command(group, cmd)) {
             group = ring_read_byte();
             cmd   = ring_read_byte();

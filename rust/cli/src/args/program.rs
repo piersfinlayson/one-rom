@@ -232,9 +232,6 @@ pub struct ProgramArgs {
     /// --config-description, --save-config, --instance-name, --serial-override,
     /// --logging, --disable-swd, --turbo-boot, --reserve-pin or
     /// --addr-mon-min-cs-act-ns.
-    ///
-    /// Must be built with EXCLUDE_METADATA=1 and ROM_CONFIGS= in order to
-    /// be suitable.
     #[arg(
         long,
         value_name = "FILE",

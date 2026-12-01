@@ -4,6 +4,10 @@ set -e
 cd rust
 echo "Generating documentation for Rust crates..."
 
+# airfrog-cli brings in the published onerom-config, so the name alone is
+# ambiguous. This is the workspace's copy.
+ONEROM_CONFIG=$(cargo pkgid --manifest-path config/Cargo.toml)
+
 # A representative config/board for the crates that embed the firmware emulator
 # (its build.rs requires CONFIG/BOARD), mirroring ci/rust-lint.sh.  The choice is
 # arbitrary - rustdoc checks the documentation, not this configuration.
@@ -17,7 +21,7 @@ echo "Generating documentation for onerom-cli..."
 RUSTDOCFLAGS="-D warnings" cargo doc -p onerom-cli --no-deps
 
 echo "Generating documentation for onerom-config..."
-RUSTDOCFLAGS="-D warnings" cargo doc -p onerom-config --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc -p "$ONEROM_CONFIG" --no-deps
 
 echo "Generating documentation for onerom-database..."
 RUSTDOCFLAGS="-D warnings" cargo doc -p onerom-database --no-deps

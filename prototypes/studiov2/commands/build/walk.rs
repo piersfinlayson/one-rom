@@ -76,6 +76,10 @@ pub enum Kind {
 /// The struct clap's derive starts from, and the enum holding its subcommands.
 const ROOT: &str = "Cli";
 
+/// Top-level commands Studio v2 leaves out.  `onerom airfrog` runs Airfrog's
+/// commands, which airfrog-cli defines outside `rust/cli/src/args/`.
+const LEFT_OUT: &[&str] = &["airfrog"];
+
 /// Read the whole tree, starting from the top-level `Parser`.
 pub fn walk(index: &Index, values: &ValueSets) -> Description {
     let root = index.struct_def(ROOT);
@@ -133,6 +137,9 @@ impl Walker<'_> {
             let name = spec
                 .name
                 .unwrap_or_else(|| attrs::kebab_variant(&variant.ident.to_string()));
+            if prefix.is_empty() && LEFT_OUT.contains(&name.as_str()) {
+                continue;
+            }
             let mut path = prefix.to_vec();
             path.push(name);
 

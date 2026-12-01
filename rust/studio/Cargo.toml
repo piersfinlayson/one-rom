@@ -74,7 +74,8 @@ onerom-gen = { workspace = true }
 onerom-metadata = { workspace = true }
 
 dfu-rs = "0.2.1"
-picoboot = { version = "0.3.0", features = ["reader", "tokio"] }
+picoboot = { version = "0.4.0", features = ["reader"] }
+picoboot-nusb = { version = "0.1.0", features = ["tokio"] }
 
 airfrog-rpc = "0.1.2"
 arc-swap = "1.7"

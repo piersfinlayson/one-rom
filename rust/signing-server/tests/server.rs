@@ -3,26 +3,16 @@
 // Tests for the signing server, with local bare repositories standing in for
 // GitHub.
 //
-// The fixtures were generated with OpenSSL 3 as README.md describes:
-//
-//   openssl genpkey -algorithm ed25519 |
-//       openssl pkcs8 -topk8 -scrypt -passout 'pass:test PIN' -out key-1.pem
-//   openssl pkey -in key-1.pem -passin 'pass:test PIN' -pubout -out public-1.pem
-//
-// - key-2.pem was generated the same way. public-2.pem is another key's.
-// - unencrypted.pem is from `openssl genpkey -algorithm ed25519`.
-// - tls-cert.pem is a self-signed certificate for 127.0.0.1. tls-key.pem is its
-//   key.
-//
 // Copyright (C) 2026 Piers Finlayson <piers@piers.rocks>
 // MIT License
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::header::AUTHORIZATION;
@@ -33,7 +23,11 @@ use onerom_signing_server::http::{Server, serve};
 use onerom_signing_server::keys::{self, Keys};
 use onerom_signing_server::record::{PrivateRecord, PublicRecord};
 use onerom_signing_server::tls;
-use pkcs8::DecodePublicKey;
+use pkcs8::der::pem::PemLabel;
+use pkcs8::{
+    DecodePublicKey, EncodePrivateKey, EncodePublicKey, EncryptedPrivateKeyInfoRef, LineEnding,
+    PrivateKeyInfoRef,
+};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -51,15 +45,70 @@ const CHIP_ID: [u16; 4] = [0x5b6b, 0x2f65, 0x9c23, 0xde3f];
 /// A request to sign fire-24-f's values for [`CHIP_ID`].
 const REQUEST: &str = r#"{"chip_id": "DE3F9C232F655B6B", "board": "fire-24-f", "manufacturer": "piers.rocks", "date": "20260926"}"#;
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
+/// The test files, generated once per run:
+///
+/// - `key-1.pem`, a `PIN`-encrypted key, and `public-1.pem`, its public key
+/// - `key-2.pem`, another `PIN`-encrypted key, and `public-2.pem`, a third
+///   key's public key
+/// - `unencrypted.pem`, an unencrypted key
+/// - `tls-cert.pem`, a self-signed certificate for 127.0.0.1, and
+///   `tls-key.pem`, its key
+fn pem(name: &str) -> &'static str {
+    static FILES: OnceLock<BTreeMap<&'static str, String>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let (key_1, public_1) = ed25519();
+        let (key_2, _) = ed25519();
+        let (_, public_2) = ed25519();
+        let tls = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
+        BTreeMap::from([
+            ("key-1.pem", encrypted(&key_1)),
+            ("public-1.pem", public_1),
+            ("key-2.pem", encrypted(&key_2)),
+            ("public-2.pem", public_2),
+            (
+                "unencrypted.pem",
+                key_1.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
+            ),
+            ("tls-cert.pem", tls.cert.pem()),
+            ("tls-key.pem", tls.signing_key.serialize_pem()),
+        ])
+    });
+    &files[name]
+}
+
+/// A new Ed25519 key and its public key as PEM.
+fn ed25519() -> (SigningKey, String) {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).unwrap();
+    let key = SigningKey::from_bytes(&seed);
+    let public = key
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .unwrap();
+    (key, public)
+}
+
+/// `key` as `PIN`-encrypted PKCS#8 PEM.
+fn encrypted(key: &SigningKey) -> String {
+    let der = key.to_pkcs8_der().unwrap();
+    PrivateKeyInfoRef::try_from(der.as_bytes())
+        .unwrap()
+        .encrypt(PIN)
+        .unwrap()
+        .to_pem(EncryptedPrivateKeyInfoRef::PEM_LABEL, LineEnding::LF)
+        .unwrap()
+        .to_string()
+}
+
+/// Writes the test file `name` into `dir`.
+fn fixture(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, pem(name)).unwrap();
+    path
 }
 
 fn public_key(id: u16) -> VerifyingKey {
-    let pem = fs::read_to_string(fixture(&format!("public-{id}.pem"))).unwrap();
-    VerifyingKey::from_public_key_pem(&pem).unwrap()
+    VerifyingKey::from_public_key_pem(pem(&format!("public-{id}.pem"))).unwrap()
 }
 
 /// Runs git in `dir` and returns its stdout.
@@ -180,12 +229,12 @@ fn private_line(request: &str, signature: &[u8]) -> String {
     )
 }
 
-/// Copies `key` and `public` into `keys/name`.
+/// Writes the test files `key` and `public` into `keys/name`.
 fn add_key(keys: &Path, name: &str, key: &str, public: &str) {
     let dir = keys.join(name);
     fs::create_dir_all(&dir).unwrap();
-    fs::copy(fixture(key), dir.join("key.pem")).unwrap();
-    fs::copy(fixture(public), dir.join("public.pem")).unwrap();
+    fs::write(dir.join("key.pem"), pem(key)).unwrap();
+    fs::write(dir.join("public.pem"), pem(public)).unwrap();
 }
 
 /// A server with keys 1 and 2. Its public record's remote is `public.git` in
@@ -579,15 +628,16 @@ async fn a_key_whose_files_differ_is_refused() {
 /// The server serves the public key over TLS.
 #[tokio::test]
 async fn the_server_answers_over_tls() {
-    let Setup { dir: _dir, server } = Setup::new().await;
+    let Setup { dir, server } = Setup::new().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let acceptor = tls::acceptor(&fixture("tls-cert.pem"), &fixture("tls-key.pem")).unwrap();
+    let cert = fixture(dir.path(), "tls-cert.pem");
+    let acceptor = tls::acceptor(&cert, &fixture(dir.path(), "tls-key.pem")).unwrap();
     tokio::spawn(serve(listener, acceptor, Arc::new(server)));
 
     let mut roots = RootCertStore::empty();
     roots
-        .add(CertificateDer::from_pem_file(fixture("tls-cert.pem")).unwrap())
+        .add(CertificateDer::from_pem_file(&cert).unwrap())
         .unwrap();
     let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()

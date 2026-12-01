@@ -21,6 +21,7 @@ use onerom_metadata::{OverrideState, onerom_firmware_flag_t, onerom_override_sta
 use super::reprogram::{
     boots_in_standby, chip_config_at, force_16_bit_for, make_active, pio_verify, random_pattern,
 };
+use super::slot_record::{expect_record, record, record_boot_slot};
 use crate::setup::setup;
 
 const STANDBY: u8 = onerom_firmware_flag_t::FIRMWARE_FLAG_STANDBY;
@@ -414,4 +415,67 @@ pub fn test_standby_ram_slots(
     })();
     let result = leave_serving(emu, result);
     result.and(make_active(emu, boot_slot))
+}
+
+/// A switch with `ORA_ID_SET_ACTIVE_RAM_SLOT_EXT` in standby: the record
+/// changes, the data pins stay undriven and the slot switched to is served
+/// once standby is off.
+///
+/// The switch is to the scratch slot with a pattern in it, or with one RAM
+/// slot to the boot slot.  It records 0xFF, as the slot doesn't hold a flash
+/// slot.  The boot slot and the booted slot's record are put back.
+pub fn test_standby_ram_slot_ext(
+    emu: &Emulator,
+    config: &Config,
+    board: Board,
+    set_idx: usize,
+    boot_image: &[u8],
+    boot_slot: u8,
+    scratch_slot: u8,
+) -> Result<(), String> {
+    make_active(emu, boot_slot)?;
+    let boot = record(emu)?;
+    let chip_config = chip_config_at(config, set_idx)?;
+    let chip_type = chip_config.chip_type.resolved();
+    let (slot, image) = if emu.get_ram_slot_count() > scratch_slot {
+        (scratch_slot, random_pattern(oracle::served_size(chip_type)))
+    } else {
+        (boot_slot, boot_image.to_vec())
+    };
+
+    let result = (|| {
+        if slot != boot_slot {
+            let got = emu.reprogram_ram_rom_slot(slot, 0, &image, false);
+            if got != OraResult::Ok {
+                return Err(format!("reprogram of slot {slot} got {got:?}"));
+            }
+        }
+        set_standby(emu, 1, 0)?;
+        let got = emu.set_active_ram_slot_ext(slot, 0xFF, 0);
+        if got != OraResult::Ok {
+            return Err(format!(
+                "set_active_ram_slot_ext({slot}, 0xFF, 0) in standby got {got:?}"
+            ));
+        }
+        let when = "after set_active_ram_slot_ext in standby";
+        expect_standby(emu, true, when)?;
+        expect_record(emu, boot.after(0xFF).with_active(slot), when)?;
+        expect_undriven(emu, config, board, set_idx, when)?;
+
+        set_standby(emu, 0, 0)?;
+        let cache = PinCache::build(chip_type, chip_config, board);
+        let served = pio_verify(
+            emu,
+            &cache,
+            &image,
+            chip_type,
+            force_16_bit_for(config, set_idx),
+        )?;
+        println!("  RAM slot {slot} switched to in standby and {served} bytes of it served after");
+        Ok(())
+    })();
+    let result = leave_serving(emu, result);
+    result
+        .and(make_active(emu, boot_slot))
+        .and(record_boot_slot(emu, set_idx, boot))
 }

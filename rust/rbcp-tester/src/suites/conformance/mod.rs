@@ -32,6 +32,7 @@ pub mod read_group;
 pub mod reset;
 pub mod ring;
 pub mod rom_types;
+pub mod served_slot;
 pub mod slots;
 
 pub static SCENARIOS: &[Scenario] = &[
@@ -119,6 +120,106 @@ pub static SCENARIOS: &[Scenario] = &[
         name: "conformance.read_group.get_boot_slot_info_unchanged_by_a_load",
         spec_ref: "Group 0x01 — GET_BOOT_SLOT_INFO (the fields describe the boot)",
         run: read_group::get_boot_slot_info_unchanged_by_a_load,
+    },
+    Scenario {
+        name: "conformance.read_group.get_boot_slot_info_from_the_entry_arguments",
+        spec_ref: "Group 0x01 — GET_BOOT_SLOT_INFO (the boot slot in the entry arguments)",
+        run: read_group::get_boot_slot_info_from_the_entry_arguments,
+    },
+    Scenario {
+        name: "conformance.read_group.get_boot_slot_info_without_the_boot_slot_flag",
+        spec_ref: "Group 0x01 — GET_BOOT_SLOT_INFO (firmware without the boot slot flag)",
+        run: read_group::get_boot_slot_info_without_the_boot_slot_flag,
+    },
+    Scenario {
+        name: "conformance.read_group.get_boot_slot_info_none_booted",
+        spec_ref: "Group 0x01 — GET_BOOT_SLOT_INFO (0xFF where it loaded none)",
+        run: read_group::get_boot_slot_info_none_booted,
+    },
+    Scenario {
+        name: "conformance.read_group.get_boot_slot_info_plugin_booted",
+        spec_ref: "Group 0x01 — GET_BOOT_SLOT_INFO (0xFF where it does not know)",
+        run: read_group::get_boot_slot_info_plugin_booted,
+    },
+    Scenario {
+        name: "conformance.served_slot.a_session_keeps_the_slot_recorded",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (a session doesn't change the slot recorded)",
+        run: served_slot::a_session_keeps_the_slot_recorded,
+    },
+    Scenario {
+        name: "conformance.served_slot.switch_in_a_session_records_the_slot_loaded",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SWITCH_SLOT in a session)",
+        run: served_slot::switch_in_a_session_records_the_slot_loaded,
+    },
+    Scenario {
+        name: "conformance.served_slot.load_in_a_session_records_the_slot",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (LOAD_SLOT in a session)",
+        run: served_slot::load_in_a_session_records_the_slot,
+    },
+    Scenario {
+        name: "conformance.served_slot.poke_in_a_session_records_none",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SLOT_POKE in a session)",
+        run: served_slot::poke_in_a_session_records_none,
+    },
+    Scenario {
+        name: "conformance.served_slot.switch_without_a_record_records_none",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SWITCH_SLOT to a RAM slot never loaded)",
+        run: served_slot::switch_without_a_record_records_none,
+    },
+    Scenario {
+        name: "conformance.served_slot.load_and_exit_records_the_slot",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (LOAD_AND_EXIT into the RAM slot served)",
+        run: served_slot::load_and_exit_records_the_slot,
+    },
+    Scenario {
+        name: "conformance.served_slot.switch_and_exit_records_the_slot_loaded",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SWITCH_AND_EXIT to the RAM slot loaded)",
+        run: served_slot::switch_and_exit_records_the_slot_loaded,
+    },
+    Scenario {
+        name: "conformance.served_slot.load_fails_a_mismatched_slot",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (LOAD_SLOT of a slot served differently)",
+        run: served_slot::load_fails_a_mismatched_slot,
+    },
+    Scenario {
+        name: "conformance.served_slot.load_and_exit_fails_a_mismatched_slot",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (LOAD_AND_EXIT of a slot served differently)",
+        run: served_slot::load_and_exit_fails_a_mismatched_slot,
+    },
+    Scenario {
+        name: "conformance.served_slot.poke_records_none",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SLOT_POKE to the RAM slot served)",
+        run: served_slot::poke_records_none,
+    },
+    Scenario {
+        name: "conformance.served_slot.poke_all_byte_records_none",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SLOT_POKE_ALL_BYTE to the RAM slot served)",
+        run: served_slot::poke_all_byte_records_none,
+    },
+    Scenario {
+        name: "conformance.served_slot.poke_clears_the_record",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SLOT_POKE to the RAM slot loaded)",
+        run: served_slot::poke_clears_the_record,
+    },
+    Scenario {
+        name: "conformance.served_slot.poke_all_byte_clears_the_record",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (SLOT_POKE_ALL_BYTE to the RAM slot loaded)",
+        run: served_slot::poke_all_byte_clears_the_record,
+    },
+    Scenario {
+        name: "conformance.served_slot.an_outside_change_keeps_the_record",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (another plugin records a slot)",
+        run: served_slot::an_outside_change_keeps_the_record,
+    },
+    Scenario {
+        name: "conformance.served_slot.an_outside_change_on_the_slot_served_keeps_the_record",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (another plugin records a slot for the RAM slot served)",
+        run: served_slot::an_outside_change_on_the_slot_served_keeps_the_record,
+    },
+    Scenario {
+        name: "conformance.served_slot.nv_staging_clears_the_record",
+        spec_ref: "Group 0x01 — GET_SERVED_SLOT_INFO (NV_POKE_BEGIN staging in the RAM slot loaded)",
+        run: served_slot::nv_staging_clears_the_record,
     },
     Scenario {
         name: "conformance.control.load_and_exit_slot_aa_loads_nothing_but_exits",
@@ -769,6 +870,11 @@ pub static SCENARIOS: &[Scenario] = &[
         name: "conformance.aux.set_aux_switch_exit_switches_and_exits",
         spec_ref: "Group 0x05 — SET_AUX_SWITCH_EXIT; SET_AUX_SWITCH_EXIT Ordering",
         run: aux::set_aux_switch_exit_switches_and_exits,
+    },
+    Scenario {
+        name: "conformance.aux.set_aux_switch_exit_records_the_slot_loaded",
+        spec_ref: "Group 0x05 — SET_AUX_SWITCH_EXIT; Group 0x01 — GET_SERVED_SLOT_INFO",
+        run: aux::set_aux_switch_exit_records_the_slot_loaded,
     },
     Scenario {
         name: "conformance.aux.set_aux_switch_exit_rejects_reserved_flags",

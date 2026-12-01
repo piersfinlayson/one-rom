@@ -82,6 +82,14 @@ pub enum Error {
     UartRunning,
     /// `U` with `u` not running
     UartNotRunning,
+    /// An RBCP frame that doesn't parse
+    RbcpFrame,
+    /// `/<n>`, `!` or `restore` in command mode
+    RbcpResponseOnly,
+    /// A frame after `restore`
+    RbcpRestoreLast,
+    /// The back-channel runs past the end of the ROM
+    RbcpBackChannel,
 }
 
 impl From<crate::usb::Error> for Error {
@@ -147,6 +155,10 @@ impl fmt::Display for Error {
             ),
             Self::UartRunning => write!(f, "u is already running - use U to stop it"),
             Self::UartNotRunning => write!(f, "u isn't running"),
+            Self::RbcpFrame => write!(f, "invalid RBCP frame - see ? for the syntax"),
+            Self::RbcpResponseOnly => write!(f, "/<n>, ! and restore are for response mode"),
+            Self::RbcpRestoreLast => write!(f, "restore must be the last frame"),
+            Self::RbcpBackChannel => write!(f, "the response data doesn't fit in the ROM"),
         }
     }
 }

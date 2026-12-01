@@ -43,7 +43,7 @@ fn scan_no_devices_output() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     // Handle both no devices (CI) and at least one device (local dev)
     assert!(
-        stdout.contains("No matching One ROM devices found") || stdout.contains("connected device"),
+        stdout.contains("No matching devices found") || stdout.contains("found "),
         "unexpected output: {stdout}"
     );
 }

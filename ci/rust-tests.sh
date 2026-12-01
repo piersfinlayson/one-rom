@@ -50,6 +50,11 @@ for rel in "${SNAPSHOT_CANDIDATES[@]}"; do
 done
 
 cd rust
+
+# airfrog-cli brings in the published onerom-config, so the name alone is
+# ambiguous. This is the workspace's copy.
+ONEROM_CONFIG=$(cargo pkgid --manifest-path config/Cargo.toml)
+
 echo "Running tests for Rust crates..."
 
 echo "Testing onerom-app..."
@@ -60,7 +65,7 @@ echo "Testing onerom-cli..."
 cargo test -p onerom-cli
 
 echo "Testing onerom-config..."
-cargo test -p onerom-config
+cargo test -p "$ONEROM_CONFIG"
 
 echo "Testing onerom-database..."
 cargo test -p onerom-database

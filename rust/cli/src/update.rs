@@ -542,6 +542,8 @@ pub(crate) async fn build_failure(
         unrecognised: false,
         device: None,
         vid_pid: Vec::new(),
+        #[cfg(feature = "airfrog")]
+        airfrog: None,
     };
     let json = config_json(config).unwrap();
     let result = build_rom_image(
@@ -591,6 +593,8 @@ mod tests {
             unrecognised: false,
             device: None,
             vid_pid: Vec::new(),
+            #[cfg(feature = "airfrog")]
+            airfrog: None,
         }
     }
 

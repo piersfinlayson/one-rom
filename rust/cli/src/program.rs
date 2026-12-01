@@ -521,6 +521,24 @@ pub async fn cmd_program(
         }
     }
 
+    // Airfrog reaches a running One ROM over I2C, which the image may leave off.
+    #[cfg(feature = "airfrog")]
+    let unmanageable = options.airfrog.is_some()
+        && !image
+            .get_board()
+            .is_some_and(|board| onerom_cli::airfrog::manageable(&image, &data, &board));
+    #[cfg(feature = "airfrog")]
+    if unmanageable && !args.force {
+        return Err(Error::AirfrogUnmanageable);
+    }
+    #[cfg_attr(not(feature = "airfrog"), allow(unused_mut))]
+    let mut reboot_args: RebootArgs = args.into();
+    // Airfrog won't see One ROM running, so the reboot isn't waited for.
+    #[cfg(feature = "airfrog")]
+    {
+        reboot_args.fast |= unmanageable;
+    }
+
     loop {
         if let Some(out) = &args.output {
             write_firmware_file(out, &data)?;
@@ -528,7 +546,7 @@ pub async fn cmd_program(
 
         flash_device(options, &data, image.get_board(), args.force, args.verify).await?;
 
-        reboot_and_rescan(options, &args.into()).await?;
+        reboot_and_rescan(options, &reboot_args).await?;
         println!("Programming complete");
 
         if args.scan_slots {

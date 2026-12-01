@@ -52,7 +52,7 @@ pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(2);
 const BAUD: u32 = 115_200;
 
 /// How long a read waits before returning so the silence check can run.
-const READ_TIMEOUT: Duration = Duration::from_millis(100);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Bytes read per pass.
 const READ_CHUNK: usize = 256;
@@ -71,6 +71,8 @@ pub const STALL_NOTICE: Duration = Duration::from_secs(1);
 /// which is what a One ROM running a USB plugin that predates the CDC
 /// interface looks like from here, and [`Error::SerialPort2NotFound`] if it has
 /// no serial port 2.
+///
+/// Over Airfrog a port is read in One ROM's RAM. See [`crate::ram_log`].
 pub fn find_port(device: &Device, port: u8) -> Result<String, Error> {
     let ports = serialport::available_ports()
         .map_err(|e| Error::SerialPort(format!("Failed to list serial ports: {e}")))?;
@@ -219,13 +221,16 @@ pub fn open(port_name: &str) -> Result<Box<dyn SerialPort>, Error> {
 
 /// Write all of `bytes` to the device, waiting while the channel is full.
 ///
+/// `port` is a serial port opened by [`open`], or a
+/// [`RingWriter`](crate::ram_log::RingWriter).
+///
 /// After [`STALL_NOTICE`] without progress, calls `notify(true)` once.  The
 /// next successful write calls `notify(false)`.  `stalled` carries that state
 /// between calls, so a caller sending line by line is told once per stall.
 ///
 /// Returns early, with bytes unsent, only when `stop` is set.
-pub fn send(
-    port: &mut dyn SerialPort,
+pub fn send<W: Write + ?Sized>(
+    port: &mut W,
     mut bytes: &[u8],
     stop: &AtomicBool,
     stalled: &mut bool,
@@ -262,9 +267,11 @@ pub fn send(
     Ok(())
 }
 
-/// [`stream`], on a port already opened by [`open`].
+/// [`stream`], on a port already opened by [`open`] or a
+/// [`RingReader`](crate::ram_log::RingReader). A read returns 0 or an error
+/// other than [`ErrorKind::TimedOut`] when the port goes away.
 pub fn stream_port(
-    mut port: Box<dyn SerialPort>,
+    mut port: impl Read,
     capture: Option<&Path>,
     silence: Duration,
     stop: &AtomicBool,

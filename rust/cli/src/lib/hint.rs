@@ -47,6 +47,9 @@ pub const CONTROL_REBOOT_STOPPED: &str = "onerom control reboot --stopped";
 /// Program a One ROM with a USB system plugin, so it has its own USB stack.
 pub const PROGRAM_WITH_USB: &str = "onerom program --config <CONFIG> --plugin usb";
 
+/// List the slots on the connected One ROM.
+pub const INSPECT_SLOTS: &str = "onerom inspect slots";
+
 /// Every hint that takes no argument, for the test that parses them all.
 pub const ALL_HINTS: &[&str] = &[
     SCAN,
@@ -57,7 +60,13 @@ pub const ALL_HINTS: &[&str] = &[
     CONTROL_REBOOT_RUNNING,
     CONTROL_REBOOT_STOPPED,
     PROGRAM_WITH_USB,
+    INSPECT_SLOTS,
 ];
+
+/// Reset the One ROM fitted to the Airfrog at `host` into its bootloader.
+pub fn airfrog_reboot_stopped(host: &str) -> String {
+    format!("onerom control reboot --stopped --airfrog {host}")
+}
 
 /// Draw a board's pin header or ROM socket by name, with no One ROM connected.
 pub fn board_view(view: &str) -> String {
@@ -67,6 +76,11 @@ pub fn board_view(view: &str) -> String {
 /// List the firmware releases for `board`.
 pub fn firmware_releases(board: &str) -> String {
     format!("onerom firmware releases --board {board}")
+}
+
+/// Serve `slot` with `option`, one of `control select`'s `--allow-` options.
+pub fn select_slot_allowing(slot: u8, option: &str) -> String {
+    format!("onerom control select --slot {slot} {option}")
 }
 
 /// Latch `pin` low and leave it there.

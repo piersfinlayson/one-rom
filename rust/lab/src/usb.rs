@@ -304,7 +304,8 @@ impl Usb {
             LabOps::new(),
             NoCustom,
             // Lab refuses a flash write, so there is nothing for a page buffer
-            // to accumulate.
+            // to accumulate, and it serves PICOBOOT over USB alone, so there is
+            // no other instance to share a lock with.
             None,
             Endpoints {
                 out: picoboot_out.info().addr.into(),

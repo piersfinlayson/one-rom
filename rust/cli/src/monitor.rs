@@ -12,7 +12,7 @@ use crate::args;
 use crate::utils::check_device_running;
 use onerom_cli::cdc::{SILENCE_TIMEOUT, find_port, stream};
 use onerom_cli::device::Device;
-use onerom_cli::ram_log;
+use onerom_cli::ram_log::{self, Port};
 use onerom_cli::{Error, Options};
 
 pub async fn cmd_log(options: &Options, args: &args::monitor::MonitorLogArgs) -> Result<(), Error> {
@@ -24,7 +24,10 @@ pub async fn cmd_log(options: &Options, args: &args::monitor::MonitorLogArgs) ->
 
 pub(crate) enum Source {
     Serial(String),
+    /// One ROM's log in RAM, in exclusive serial IN mode.
     Ram,
+    /// Serial port 1's output in RAM, over Airfrog.
+    SerialRam,
 }
 
 /// Print what a One ROM logs until it disconnects.
@@ -36,6 +39,8 @@ pub(crate) enum Source {
 pub async fn follow(device: &Device, capture: Option<PathBuf>, verbose: bool) -> Result<(), Error> {
     let source = if ram_log::read_log_from_ram(device) {
         Source::Ram
+    } else if ram_log::over_airfrog(device) {
+        Source::SerialRam
     } else {
         Source::Serial(find_port(device, 1)?)
     };
@@ -65,7 +70,11 @@ pub async fn follow(device: &Device, capture: Option<PathBuf>, verbose: bool) ->
             .await
             .map_err(|e| Error::Other(format!("Failed to read the log: {e}")))??
         }
-        Source::Ram => ram_log::stream(device, capture.as_deref(), &stop).await?,
+        Source::Ram | Source::SerialRam => {
+            let in_up1 = matches!(source, Source::Ram);
+            let port = Port::Log { in_up1 };
+            ram_log::stream(device, port, capture.as_deref(), &stop).await?
+        }
     };
 
     eprintln!("{}", ended_line(stop.load(Ordering::Relaxed)));
@@ -82,6 +91,7 @@ pub(crate) fn source_line(source: &Source) -> String {
         Source::Ram => {
             "Reading logs from RAM as a plugin has exclusive use of the serial port".to_string()
         }
+        Source::SerialRam => "Reading serial port 1 via Airfrog".to_string(),
     }
 }
 

@@ -9,6 +9,7 @@
 
 #[allow(unused_imports)]
 use log::{Level, debug, log, warn};
+use nusb::DeviceInfo;
 use onerom_app::{FlashPlan, FlashStep, LocalOtpAccess};
 use onerom_config::mcu::{Rp235xChipId, RpVariant};
 use onerom_fw_parser::{ParsedDevice, Parser};
@@ -18,28 +19,40 @@ use onerom_metadata::{
     MaybeKnown, OTP_NUM_GPIOS_ROW, OneromBoardSize, USB_BOOTLOADER_PID, USB_BOOTLOADER_VID,
     USB_DPRAM_BASE_ADDR, USB_DPRAM_SIZE, USB_PLUGIN_PID, USB_PLUGIN_VID,
 };
-use picoboot::cmd::PicobootStatus;
+use picoboot::cmd::{PicobootStatus, PicobootStatusCmd};
 use picoboot::{
     PAGE_SIZE, Picoboot, PicobootCmd, PicobootCmdId, PicobootXCmd, Reader as PicobootReader,
-    SECTOR_SIZE, Target, usb::Timeouts,
+    SECTOR_SIZE, Target, Timeouts, TransportErrorKind,
 };
+#[cfg(feature = "airfrog")]
+use picoboot::{PICOBOOT_PID_RP2350, PICOBOOT_VID};
+use picoboot_nusb::{UsbDevice, UsbError};
 use std::time::Duration;
 
 use crate::Error;
-use crate::device::{board_size, matches_serial, select_device_by_chip_id};
+#[cfg(feature = "airfrog")]
+use crate::airfrog::{Reached, airfrog_error, reached, transport_failure};
+use crate::device::{Link, board_size, matches_serial, select_device_by_chip_id};
 use crate::otp::{Commissioning, PicobootOtp, read_otp_board_size};
 use crate::picobootx::LedQueryArgs;
 pub use crate::picobootx::{
-    Caps, GpioEntry, GpioSetArgs, GpioState, GpioUse, LedId, LedState, LedSubCmd, SetLedArgs,
+    Caps, GpioEntry, GpioSetArgs, GpioState, GpioUse, LedId, LedState, LedSubCmd, ServeSlotArgs,
+    SetLedArgs,
 };
 use crate::picobootx::{
     GpioQueryArgs, ONEROM_CAPS_LEN, ONEROM_CMD_ARGS_LEN, ONEROM_CMD_GET_CAPS,
-    ONEROM_CMD_GPIO_QUERY, ONEROM_CMD_GPIO_SET, ONEROM_CMD_LED_QUERY, ONEROM_CMD_SET_LED,
-    ONEROM_CMD_SET_STANDBY, ONEROM_FEAT_GPIO_HOLD, ONEROM_FEAT_GPIO_QUERY, ONEROM_FEAT_GPIO_SET,
-    ONEROM_FEAT_GPIO_USES, ONEROM_FEAT_LED_ARGS, ONEROM_FEAT_STANDBY, ONEROM_LED_STATE_LEN,
-    ONEROM_MAGIC, PICOBOOT_DIR_IN, SetStandbyArgs,
+    ONEROM_CMD_GPIO_QUERY, ONEROM_CMD_GPIO_SET, ONEROM_CMD_LED_QUERY, ONEROM_CMD_SERVE_SLOT,
+    ONEROM_CMD_SET_LED, ONEROM_CMD_SET_STANDBY, ONEROM_FEAT_GPIO_HOLD, ONEROM_FEAT_GPIO_QUERY,
+    ONEROM_FEAT_GPIO_SET, ONEROM_FEAT_GPIO_USES, ONEROM_FEAT_LED_ARGS, ONEROM_FEAT_SERVE_SLOT,
+    ONEROM_FEAT_STANDBY, ONEROM_LED_STATE_LEN, ONEROM_MAGIC, PICOBOOT_DIR_IN, SetStandbyArgs,
 };
 use crate::{Device, DeviceState, Firmware, LIVE_ROM_BASE, LIVE_ROM_MAX_OFFSET, Options};
+#[cfg(feature = "airfrog")]
+use airfrog_client::Airfrog;
+#[cfg(feature = "airfrog")]
+use picoboot::Transport;
+#[cfg(feature = "airfrog")]
+use picoboot_airfrog::AirfrogTarget;
 
 /// Flash start address on RP2350.
 pub const FLASH_BASE: u32 = onerom_metadata::FLASH_CS0_BASE_ADDR;
@@ -83,6 +96,10 @@ pub enum AccessFailure {
     /// or the host never got the request onto the wire, so naming the device
     /// as the culprit would be a guess dressed up as a finding.
     Unreadable,
+
+    /// One ROM failed a command because another of its PICOBOOT interfaces
+    /// had one in progress.
+    InUse,
 }
 
 impl std::fmt::Display for AccessFailure {
@@ -92,6 +109,7 @@ impl std::fmt::Display for AccessFailure {
         match self {
             Self::NotOpened => write!(f, "could not be opened"),
             Self::Unreadable => write!(f, "could not be read"),
+            Self::InUse => write!(f, "is in use over another connection"),
         }
     }
 }
@@ -117,10 +135,14 @@ impl AccessError {
     #[allow(clippy::wildcard_enum_match_arm)]
     pub(crate) fn classify(e: &picoboot::Error) -> AccessFailure {
         match e {
-            // Neither of these got as far as speaking PICOBOOT, and neither
-            // can tell a rival program from a permissions problem.
-            picoboot::Error::UsbOpenError(..) | picoboot::Error::UsbClaimInterfaceFailure(..) => {
+            // The transport couldn't open or claim the device.  It didn't get
+            // as far as speaking PICOBOOT, and can't tell a rival program from
+            // a permissions problem.
+            picoboot::Error::Transport(t) if t.kind() == TransportErrorKind::Access => {
                 AccessFailure::NotOpened
+            }
+            picoboot::Error::PicobootCmdFailure(_, status) if in_use(Some(status)) => {
+                AccessFailure::InUse
             }
             _ => AccessFailure::Unreadable,
         }
@@ -159,14 +181,14 @@ pub(crate) struct SkippedDevice {
 }
 
 impl SkippedDevice {
-    fn new(device: &Device, error: AccessError) -> Self {
+    fn new(device: &Device, info: &DeviceInfo, error: AccessError) -> Self {
         Self {
             error,
             serial: device.serial.clone(),
             vid: device.vid,
             pid: device.pid,
-            bus_id: device.bus_id.clone(),
-            address: device.address,
+            bus_id: info.bus_id().to_owned(),
+            address: info.device_address(),
         }
     }
 
@@ -256,6 +278,11 @@ pub async fn enumerate_devices(options: &Options) -> Result<Vec<Device>, Error> 
 pub(crate) async fn enumerate_devices_and_skipped(
     options: &Options,
 ) -> Result<(Vec<Device>, Vec<SkippedDevice>), Error> {
+    #[cfg(feature = "airfrog")]
+    if let Some(airfrog) = &options.airfrog {
+        return Ok((enumerate_airfrog(airfrog, options).await?, Vec::new()));
+    }
+
     // Create the list of targets to use Picoboot to scan for.  We only use
     // the default RP2350 if no custom VID/PID pairs were provided.
     let targets: Vec<Target> = options
@@ -269,7 +296,7 @@ pub(crate) async fn enumerate_devices_and_skipped(
         targets
     };
 
-    let device_infos = Picoboot::list_devices(Some(&targets))
+    let device_infos = UsbDevice::list(Some(&targets))
         .await
         .map_err(|e| Error::Usb(e.to_string()))?;
 
@@ -284,28 +311,18 @@ pub(crate) async fn enumerate_devices_and_skipped(
             info.device_address(),
         );
 
-        let mut device = Device {
-            vid: info.vendor_id(),
-            pid: info.product_id(),
-            bus_id: info.bus_id().to_owned(),
-            address: info.device_address(),
-            serial: info.serial_number().map(str::to_owned),
-            device_info: info,
-            firmware: None,
-            state: DeviceState::Unknown,
-            usb_can_run: false,
-            chip_id: None,
-            rp_variant: None,
-            commissioning: Commissioning::NotRead,
-            board_size: None,
-            unrecognised_firmware_reasons: Vec::new(),
-        };
+        let mut device = Device::new(
+            info.vendor_id(),
+            info.product_id(),
+            info.serial_number().map(str::to_owned),
+            Link::Usb(info.clone()),
+        );
 
         let answered = match read_device_info(&mut device).await {
             Ok(()) => true,
             Err(error) => {
                 debug!("Failed to read device info on {device:?}: {error}");
-                skipped.push(SkippedDevice::new(&device, error));
+                skipped.push(SkippedDevice::new(&device, &info, error));
                 false
             }
         };
@@ -328,6 +345,79 @@ pub(crate) async fn enumerate_devices_and_skipped(
     Ok((devices, skipped))
 }
 
+/// The One ROM reached through `airfrog`'s session. It's left out where
+/// `include_device()` leaves it out.
+#[cfg(feature = "airfrog")]
+pub async fn enumerate_airfrog(airfrog: &Airfrog, options: &Options) -> Result<Vec<Device>, Error> {
+    let mut target = crate::airfrog::identified(airfrog).await?;
+    // Airfrog finds a One ROM built with SWD disabled only through an
+    // IDENTIFY that lists it.
+    if target.identified() && reached(&target).is_none() {
+        debug!("One ROM not found, asking Airfrog to identify it");
+        match airfrog
+            .identify(
+                airfrog_client::IdentifyFlag(0),
+                &[airfrog_client::Firmware::ONE_ROM],
+            )
+            .await
+        {
+            Ok(results) => debug!("IDENTIFY results {results:?}"),
+            Err(e) => debug!("IDENTIFY failed: {e}"),
+        }
+        target = airfrog.target();
+    }
+    let (vid, pid) = match reached(&target) {
+        Some(Reached::Firmware) => (USB_PLUGIN_VID, USB_PLUGIN_PID),
+        Some(Reached::BootRom) => (PICOBOOT_VID, PICOBOOT_PID_RP2350),
+        None => return Err(Error::AirfrogNoOneRom(airfrog.host().to_string())),
+    };
+    let mut device = Device::new(vid, pid, None, Link::Airfrog(airfrog.clone()));
+    read_device_info(&mut device)
+        .await
+        .map_err(|e| Error::Airfrog {
+            host: airfrog.host().to_string(),
+            reason: match e.failure {
+                AccessFailure::InUse => IN_USE.to_string(),
+                AccessFailure::NotOpened | AccessFailure::Unreadable => e.detail,
+            },
+        })?;
+    device.serial = Some(match device.serial_override() {
+        Some(serial) => serial,
+        None => chip_id_serial(&device).await?,
+    });
+
+    if include_device(true, device.is_recognised(), options.unrecognised) {
+        Ok(vec![device])
+    } else {
+        debug!("Excluding device: {device:?}");
+        Ok(Vec::new())
+    }
+}
+
+/// The chip ID serial `device` presents over USB without a serial override.
+/// It's read from OTP as the USB plugin reads it, and the bootloader presents
+/// the same.
+#[cfg_attr(not(feature = "airfrog"), allow(dead_code))]
+async fn chip_id_serial(device: &Device) -> Result<String, Error> {
+    let mut picoboot = get_picoboot(device, false).await?;
+    let error = |e| device_error(device, e);
+    let conn = picoboot.connect().await.map_err(error)?;
+    conn.reset_interface().await.map_err(error)?;
+    let rows = conn.otp_read_ecc(0, CHIP_ID_ROWS).await.map_err(error)?;
+    Ok(chip_id_text(&rows))
+}
+
+/// The OTP rows holding the chip ID, from row 0.
+#[cfg_attr(not(feature = "airfrog"), allow(dead_code))]
+const CHIP_ID_ROWS: u16 = 4;
+
+/// The chip ID in OTP `rows` as the USB plugin presents it: each row as 4
+/// upper-case hex digits, the last row first.
+#[cfg_attr(not(feature = "airfrog"), allow(dead_code))]
+fn chip_id_text(rows: &[u16]) -> String {
+    rows.iter().rev().map(|row| format!("{row:04X}")).collect()
+}
+
 /// The error for `--serial` `pattern` where it matches no device that was read.
 pub(crate) fn serial_not_found(pattern: &str, skipped: &[SkippedDevice]) -> Error {
     skipped
@@ -345,7 +435,11 @@ pub(crate) fn serial_not_found(pattern: &str, skipped: &[SkippedDevice]) -> Erro
 pub(crate) async fn get_picoboot(device: &Device, long: bool) -> Result<Picoboot, Error> {
     open_picoboot(device, long)
         .await
-        .map_err(|e| Error::Usb(e.to_string()))
+        .map_err(|e| match &device.link {
+            Link::Usb(_) => Error::Usb(e.to_string()),
+            #[cfg(feature = "airfrog")]
+            Link::Airfrog(airfrog) => transport_failure(airfrog.host(), e),
+        })
 }
 
 /// Longer than an `onerom monitor log` poll holds the device.
@@ -362,20 +456,49 @@ async fn open_picoboot(device: &Device, long: bool) -> Result<Picoboot, picoboot
         Duration::from_millis(2500)
     };
     debug!("Setting PICOBOOT timeouts to {timeout:?} (long={long})");
+    let timeouts = Timeouts {
+        endpoint: timeout,
+        ..Timeouts::default()
+    };
 
-    retry_not_opened(
-        || async {
-            let mut picoboot = Picoboot::new(device.device_info.clone()).await?;
-            picoboot.set_timeouts(Timeouts {
-                endpoint: timeout,
-                ..Timeouts::default()
-            });
-            picoboot.connect().await?;
-            Ok(picoboot)
-        },
-        AccessError::classify,
-    )
-    .await
+    match &device.link {
+        Link::Usb(info) => {
+            retry_not_opened(
+                || async {
+                    let mut picoboot = Picoboot::new(UsbDevice::new(info.clone()).await?)?;
+                    picoboot.set_timeouts(timeouts.clone());
+                    picoboot.connect().await?;
+                    Ok(picoboot)
+                },
+                AccessError::classify,
+            )
+            .await
+        }
+        // A claim held elsewhere is tried again on the same session.
+        #[cfg(feature = "airfrog")]
+        Link::Airfrog(airfrog) => {
+            // Firmware's PICOBOOT answers as it does over USB, with the USB
+            // plugin's VID and PID.
+            let firmware = Target::Custom {
+                vid: device.vid,
+                pid: device.pid,
+            };
+            retry_not_opened(
+                || async {
+                    let transport = AirfrogTarget::new(airfrog)?;
+                    let mut picoboot = match transport.target() {
+                        Some(_) => Picoboot::new(transport)?,
+                        None => Picoboot::with_target(transport, firmware.clone()),
+                    };
+                    picoboot.set_timeouts(timeouts.clone());
+                    picoboot.connect().await?;
+                    Ok(picoboot)
+                },
+                AccessError::classify,
+            )
+            .await
+        }
+    }
 }
 
 async fn retry_not_opened<T, E, F>(
@@ -451,20 +574,26 @@ pub async fn read_chip_info(pb: &mut Picoboot) -> Result<ChipInfo, Error> {
     const CHIP_INFO_FLAG: u32 = 0x0000_0001;
     const RESP_BYTES: u32 = 32;
 
-    let conn = pb.connect().await.map_err(|e| Error::Usb(e.to_string()))?;
-    conn.reset_interface()
-        .await
-        .map_err(|e| Error::Usb(e.to_string()))?;
+    let error = transport_error(pb);
+    let conn = pb.connect().await.map_err(&error)?;
+    conn.reset_interface().await.map_err(&error)?;
 
     let mut args = [0u8; 16];
     args[0] = PB_INFO_SYS;
     args[4..8].copy_from_slice(&CHIP_INFO_FLAG.to_le_bytes());
     let cmd = PicobootCmd::new(PicobootCmdId::GetInfo, 0x10, RESP_BYTES, args);
 
-    let resp = conn
-        .send_cmd(cmd, None)
-        .await
-        .map_err(|e| Error::Usb(e.to_string()))?;
+    let resp = match conn.send_cmd(cmd, None).await {
+        Ok(resp) => resp,
+        Err(e) => {
+            let status = conn.get_command_status().await.ok();
+            return Err(if usb_in_use(&e, status.as_ref()) {
+                Error::Usb(IN_USE.to_string())
+            } else {
+                error(e)
+            });
+        }
+    };
 
     let word = |i: usize| u32::from_le_bytes([resp[i], resp[i + 1], resp[i + 2], resp[i + 3]]);
 
@@ -531,12 +660,23 @@ pub async fn read_device_info(device: &mut Device) -> Result<(), AccessError> {
         .map_err(AccessError::from_picoboot)?;
 
     let firmware = {
-        let mut reader = PicobootReader::new(picoboot)
-            .await
-            .map_err(AccessError::unreadable)?;
+        let mut reader = CheckedReader {
+            inner: PicobootReader::new(picoboot)
+                .await
+                .map_err(AccessError::unreadable)?,
+            failed: None,
+        };
         let parsed = Parser::with_base_flash_address(&mut reader, FLASH_BASE, RAM_BASE)
             .parse_device()
             .await;
+        if let Some(detail) = reader.failed {
+            let failure = if in_use(reader.inner.last_status()) {
+                AccessFailure::InUse
+            } else {
+                AccessFailure::Unreadable
+            };
+            return Err(AccessError { failure, detail });
+        }
         if matches!(parsed, ParsedDevice::Lab) {
             let lab = LabParser::new(&mut reader)
                 .parse()
@@ -571,6 +711,87 @@ pub async fn read_device_info(device: &mut Device) -> Result<(), AccessError> {
     device.rp_variant = rp_variant;
 
     Ok(())
+}
+
+/// Reads for the firmware parser, keeping the first read that failed inside
+/// One ROM's flash or SRAM. The parser takes any failed read as firmware it
+/// can't parse. A read there fails only when the connection does, and a read
+/// elsewhere follows a bad pointer in the firmware.
+struct CheckedReader<R> {
+    inner: R,
+    failed: Option<String>,
+}
+
+impl<R: onerom_fw_parser::Reader<Error = String> + Send> onerom_fw_parser::Reader
+    for CheckedReader<R>
+{
+    type Error = String;
+
+    async fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<(), String> {
+        let result = self.inner.read(addr, buf).await;
+        if let Err(e) = &result
+            && in_memory(addr, buf.len())
+        {
+            self.failed.get_or_insert_with(|| e.clone());
+        }
+        result
+    }
+
+    fn update_base_address(&mut self, new_base: u32) {
+        self.inner.update_base_address(new_base);
+    }
+}
+
+/// The RP2350's flash window and SRAM.
+const MEMORY: [(u32, u32); 2] = [
+    (FLASH_BASE, FLASH_BASE + 0x0100_0000),
+    (RAM_BASE, RAM_BASE + 0x0008_2000),
+];
+
+/// Whether `len` bytes from `addr` lie in one of [`MEMORY`]'s regions.
+fn in_memory(addr: u32, len: usize) -> bool {
+    let end = u64::from(addr) + len as u64;
+    MEMORY
+        .iter()
+        .any(|&(start, stop)| addr >= start && end <= u64::from(stop))
+}
+
+/// Whether `status` is One ROM failing a command because another of its
+/// PICOBOOT interfaces had one in progress. On One ROM, INVALID_STATE has no
+/// other source.
+pub(crate) fn in_use(status: Option<&PicobootStatusCmd>) -> bool {
+    status.and_then(PicobootStatusCmd::try_status_code) == Some(PicobootStatus::InvalidState)
+}
+
+/// The text for One ROM failing a command because another of its PICOBOOT
+/// interfaces had one in progress.
+pub(crate) const IN_USE: &str = "One ROM is in use over another connection";
+
+/// Whether `e` is One ROM failing a USB command because another of its
+/// PICOBOOT interfaces had one in progress. One ROM stalls the transfer, and
+/// `status`, read after the failure, says why.
+pub(crate) fn usb_in_use(e: &picoboot::Error, status: Option<&PicobootStatusCmd>) -> bool {
+    let picoboot::Error::Transport(t) = e else {
+        return false;
+    };
+    let stalled = std::error::Error::source(t)
+        .and_then(|source| source.downcast_ref::<UsbError>())
+        .is_some_and(|e| matches!(e, UsbError::ReadBulk(..) | UsbError::WriteBulk(..)));
+    stalled && in_use(status)
+}
+
+/// The CLI's error for `e`, a command on `picoboot` that failed. `other` makes
+/// it where One ROM wasn't in use.
+pub(crate) fn command_error(
+    picoboot: &Picoboot,
+    e: picoboot::Error,
+    other: impl FnOnce(picoboot::Error) -> Error,
+) -> Error {
+    if usb_in_use(&e, picoboot.last_status()) {
+        Error::Usb(IN_USE.to_string())
+    } else {
+        other(e)
+    }
 }
 
 /// Reads the board size of the One ROM on `picoboot` by [`board_size`]'s rule.
@@ -723,6 +944,17 @@ impl RebootArgs {
 
 /// Reboot the chosen One ROM
 pub async fn reboot(device: &Device, args: &RebootArgs, options: &Options) -> Result<(), Error> {
+    reboot_within(device, args, options, REBOOT_STATE_WAIT).await
+}
+
+/// [`reboot`], waiting up to `wait` for Airfrog to report the new state.
+#[cfg_attr(not(feature = "airfrog"), allow(unused_variables))]
+async fn reboot_within(
+    device: &Device,
+    args: &RebootArgs,
+    options: &Options,
+    wait: Duration,
+) -> Result<(), Error> {
     // Check we can actually reboot into running mode if requested
     if args.mode == RebootMode::Running && args.check_usb_can_run && !device.usb_can_run() {
         return Err(Error::NoRebootIntoRunning(device.to_string()));
@@ -740,37 +972,133 @@ pub async fn reboot(device: &Device, args: &RebootArgs, options: &Options) -> Re
 
     const REBOOT_TIMER: Duration = Duration::from_millis(10);
     debug!("Rebooting device {device} with type {reboot_type:?} and timer {REBOOT_TIMER:?}");
-    match picoboot.reboot(reboot_type, REBOOT_TIMER).await {
+    let result = picoboot.reboot(reboot_type, REBOOT_TIMER).await;
+    let status = picoboot.last_status().cloned();
+    // The reboot's claim is released before waiting for One ROM.
+    drop(picoboot);
+    match result {
         Ok(()) => {
             if !args.fast {
-                pause_reenumeration().await;
+                match &device.link {
+                    Link::Usb(_) => pause_reenumeration().await,
+                    #[cfg(feature = "airfrog")]
+                    Link::Airfrog(airfrog) => rebooted(airfrog, args.mode, wait).await?,
+                }
             }
             Ok(())
         }
+        Err(e) if usb_in_use(&e, status.as_ref()) => Err(Error::Usb(IN_USE.to_string())),
         // One ROM can reset before the host reads its acknowledgement, so the
         // device is rescanned to check it reached the requested mode.
-        // Once the device has gone, macOS fails either the read or the claim
-        // of its endpoint.
-        Err(
-            e @ (picoboot::Error::UsbReadBulkFailure(..)
-            | picoboot::Error::UsbInEndpointClaimFailure(..)),
-        ) => {
+        Err(picoboot::Error::Transport(t)) if t.kind() == TransportErrorKind::AfterSend => {
+            let e = picoboot::Error::Transport(t);
             debug!("Reboot acknowledgement not read, rescanning: {e}");
+            #[cfg(feature = "airfrog")]
+            if let Link::Airfrog(airfrog) = &device.link {
+                return match wait_for_reboot(airfrog, args.mode, wait).await {
+                    Ok(true) => Ok(()),
+                    _ => Err(device_error(device, e)),
+                };
+            }
             pause_reenumeration().await;
             match select_device_by_chip_id(device.chip_id, options).await {
                 Ok(found) if rebooted_into(args.mode, found.state) => Ok(()),
                 Ok(found) => {
                     debug!("Device is {} after reboot", found.state);
-                    Err(Error::Usb(e.to_string()))
+                    Err(device_error(device, e))
                 }
                 Err(rescan) => {
                     debug!("Device not found after reboot: {rescan}");
-                    Err(Error::Usb(e.to_string()))
+                    Err(device_error(device, e))
                 }
             }
         }
-        Err(e) => Err(Error::Usb(e.to_string())),
+        Err(e) => Err(device_error(device, e)),
     }
+}
+
+/// How long the CLI waits for Airfrog to report a rebooted One ROM's new
+/// TARGET, which follows the boot window and identification.
+const REBOOT_STATE_WAIT: Duration = Duration::from_secs(5);
+
+/// What Airfrog reaches on a One ROM rebooted into `mode`.
+#[cfg(feature = "airfrog")]
+fn rebooted_reached(mode: RebootMode) -> Option<Reached> {
+    match mode {
+        RebootMode::Stopped { .. } => Some(Reached::BootRom),
+        RebootMode::Running => Some(Reached::Firmware),
+        RebootMode::None => None,
+    }
+}
+
+/// Waits up to `timeout` on `airfrog`'s session for the state of a One ROM
+/// rebooted into `mode`. Returns whether it arrived.
+#[cfg(feature = "airfrog")]
+pub(crate) async fn wait_for_reboot(
+    airfrog: &Airfrog,
+    mode: RebootMode,
+    timeout: Duration,
+) -> Result<bool, Error> {
+    let Some(want) = rebooted_reached(mode) else {
+        return Ok(true);
+    };
+    let error = |e| airfrog_error(airfrog.host(), e);
+    let wait = async || {
+        airfrog
+            .wait_for_target(timeout, |t| reached(t) == Some(want))
+            .await
+            .map_err(error)
+    };
+    let mut found = wait().await?;
+    // Airfrog finds a One ROM built with SWD disabled only through an
+    // IDENTIFY that lists it.
+    if found.is_none() && want == Reached::Firmware {
+        debug!("One ROM not found running, asking Airfrog to identify it");
+        let results = airfrog
+            .identify(
+                airfrog_client::IdentifyFlag(0),
+                &[airfrog_client::Firmware::ONE_ROM],
+            )
+            .await
+            .map_err(error)?;
+        debug!("IDENTIFY results {results:?}");
+        found = wait().await?;
+    }
+    debug!("Airfrog reports {:?} after the reboot", airfrog.target());
+    Ok(found.is_some())
+}
+
+/// Resets the One ROM `airfrog` reaches into its bootloader with RESET, for a
+/// One ROM that isn't responding, and waits for Airfrog to report it there.
+#[cfg(feature = "airfrog")]
+pub async fn bootsel(airfrog: &Airfrog) -> Result<(), Error> {
+    bootsel_within(airfrog, REBOOT_STATE_WAIT).await
+}
+
+/// [`bootsel`], waiting up to `timeout`.
+#[cfg(feature = "airfrog")]
+async fn bootsel_within(airfrog: &Airfrog, timeout: Duration) -> Result<(), Error> {
+    crate::airfrog::reset_boot(airfrog)
+        .await
+        .map_err(|e| airfrog_error(airfrog.host(), e))?;
+    rebooted(airfrog, RebootMode::Stopped { msd: false }, timeout).await
+}
+
+/// Waits up to `timeout` for Airfrog to report One ROM rebooted into `mode`,
+/// and fails where it doesn't.
+#[cfg(feature = "airfrog")]
+async fn rebooted(airfrog: &Airfrog, mode: RebootMode, timeout: Duration) -> Result<(), Error> {
+    if wait_for_reboot(airfrog, mode, timeout).await? {
+        return Ok(());
+    }
+    let reason = match mode {
+        RebootMode::Running => "One ROM didn't start running",
+        RebootMode::Stopped { .. } | RebootMode::None => "One ROM didn't enter its bootloader",
+    };
+    Err(Error::Airfrog {
+        host: airfrog.host().to_string(),
+        reason: reason.to_string(),
+    })
 }
 
 /// Whether a device found in `state` has rebooted into `mode`.
@@ -842,7 +1170,7 @@ const OTHER_REGIONS: &[MemoryRegion] = &[
     ),
 ];
 
-fn check_memory_range(
+pub(crate) fn check_memory_range(
     device: &Device,
     address: u32,
     length: u32,
@@ -923,7 +1251,7 @@ pub async fn read_memory(device: &Device, address: u32, length: u32) -> Result<V
         let chunk = picoboot
             .read(address + offset, size)
             .await
-            .map_err(|e| Error::Usb(e.to_string()))?;
+            .map_err(|e| command_error(&picoboot, e, |e| device_error(device, e)))?;
 
         if chunk.len() != size as usize {
             return Err(Error::Usb(format!(
@@ -939,35 +1267,6 @@ pub async fn read_memory(device: &Device, address: u32, length: u32) -> Result<V
     Ok(data)
 }
 
-/// Reads `length` bytes in one PICOBOOT transfer.
-pub(crate) async fn read_memory_on(
-    picoboot: &mut Picoboot,
-    device: &Device,
-    address: u32,
-    length: u32,
-) -> Result<Vec<u8>, Error> {
-    check_memory_range(device, address, length, false, false)?;
-
-    let data = picoboot.read(address, length).await.map_err(usb_error)?;
-    if data.len() != length as usize {
-        return Err(Error::Usb(format!(
-            "read {} of {length} bytes at {address:#010x}",
-            data.len()
-        )));
-    }
-    Ok(data)
-}
-
-pub(crate) async fn write_memory_on(
-    picoboot: &mut Picoboot,
-    device: &Device,
-    address: u32,
-    data: &[u8],
-) -> Result<(), Error> {
-    check_memory_range(device, address, data.len() as u32, true, false)?;
-    picoboot.write(address, data).await.map_err(usb_error)
-}
-
 /// Write bytes to device memory.
 ///
 /// Flash writes are not permitted via this path — use the update subcommands
@@ -978,10 +1277,22 @@ pub async fn write_memory(device: &Device, address: u32, data: &[u8]) -> Result<
 
     let mut picoboot = get_picoboot(device, false).await?;
 
-    picoboot
-        .write(address, data)
-        .await
-        .map_err(|e| Error::Usb(e.to_string()))
+    let result = picoboot.write(address, data).await;
+    result.map_err(|e| command_error(&picoboot, e, |e| device_error(device, e)))
+}
+
+/// Writes `image` to RAM at `address` and reboots `device` into it, as a RAM
+/// UF2 does: REBOOT2 REBOOT_TYPE_RAM_IMAGE, which searches the image's region
+/// of RAM for the image.  `device` must be in its bootloader.
+pub async fn run_ram_image(device: &Device, address: u32, image: &[u8]) -> Result<(), Error> {
+    write_memory(device, address, image).await?;
+    let mut picoboot = get_picoboot(device, false).await?;
+    let ram_image = picoboot::RebootType::RamImage {
+        start: address,
+        size: image.len() as u32,
+    };
+    let result = picoboot.reboot(ram_image, Duration::from_millis(10)).await;
+    result.map_err(|e| command_error(&picoboot, e, |e| device_error(device, e)))
 }
 
 /// Runs `plan`'s steps on `device` in order.
@@ -1010,12 +1321,14 @@ pub async fn run_flash_plan(picoboot: &mut Picoboot, plan: &FlashPlan<'_>) -> Re
     }
 
     // One connection for every step.
-    picoboot.connect().await.map_err(usb_error)?;
+    let error = transport_error(picoboot);
+    picoboot.connect().await.map_err(&error)?;
     for step in plan.steps() {
         match *step {
             FlashStep::Erase { addr, len } => erase(picoboot, addr, len).await?,
             FlashStep::Write { addr, data } => {
-                picoboot.flash_write(addr, data).await.map_err(usb_error)?
+                let result = picoboot.flash_write(addr, data).await;
+                result.map_err(|e| command_error(picoboot, e, &error))?
             }
             _ => return Err(Error::UnknownFlashStep),
         }
@@ -1046,11 +1359,17 @@ pub async fn flash_read(device: &Device, addr: u32, len: u32) -> Result<Vec<u8>,
 
     let mut picoboot = get_picoboot(device, false).await?;
     // One connection for every chunk.
-    picoboot.connect().await.map_err(usb_error)?;
+    picoboot
+        .connect()
+        .await
+        .map_err(|e| device_error(device, e))?;
     let mut data = Vec::with_capacity((end - start) as usize);
     for chunk in (start..end).step_by(READ_CHUNK_BYTES as usize) {
         let size = (end - chunk).min(READ_CHUNK_BYTES);
-        let read = picoboot.flash_read(chunk, size).await.map_err(usb_error)?;
+        let read = picoboot
+            .flash_read(chunk, size)
+            .await
+            .map_err(|e| command_error(&picoboot, e, |e| device_error(device, e)))?;
         if read.len() != size as usize {
             return Err(Error::Usb(format!(
                 "read {} bytes at {chunk:#010x}, asked for {size}",
@@ -1085,30 +1404,44 @@ pub async fn flash_erase(device: &Device, offset: u32, size: u32) -> Result<(), 
     check_memory_range(device, address, size, true, true)?;
 
     let mut picoboot = get_picoboot(device, true).await?;
-    picoboot.connect().await.map_err(usb_error)?;
+    picoboot
+        .connect()
+        .await
+        .map_err(|e| device_error(device, e))?;
     erase(&mut picoboot, address, size).await
 }
 
-/// Bytes each FLASH_ERASE command erases.
-///
-/// The endpoint timeout covers a whole command, and erasing a whole 2MB chip
-/// can take longer than that. A 64KB chunk still lets the bootloader erase a
-/// 64KB block at a time where the chip supports it.
-const ERASE_CHUNK_BYTES: u32 = 64 * 1024;
-
 /// Erases `len` bytes of flash from `addr`. Both are whole sectors.
 async fn erase(picoboot: &mut Picoboot, addr: u32, len: u32) -> Result<(), Error> {
-    let end = addr + len;
-    for chunk in (addr..end).step_by(ERASE_CHUNK_BYTES as usize) {
-        let size = (end - chunk).min(ERASE_CHUNK_BYTES);
-        picoboot.flash_erase(chunk, size).await.map_err(usb_error)?;
-    }
-    Ok(())
+    let error = transport_error(picoboot);
+    let result = picoboot.flash_erase(addr, len).await;
+    result.map_err(|e| command_error(picoboot, e, &error))
 }
 
-/// The error for a failed picoboot operation.
-fn usb_error(e: picoboot::Error) -> Error {
-    Error::Usb(e.to_string())
+/// The CLI's error for `e`, a failure reaching `device`.
+pub(crate) fn device_error(device: &Device, e: picoboot::Error) -> Error {
+    match &device.link {
+        Link::Usb(_) => Error::Usb(e.to_string()),
+        #[cfg(feature = "airfrog")]
+        Link::Airfrog(airfrog) => transport_failure(airfrog.host(), e),
+    }
+}
+
+/// The CLI's error for a failure reaching a device through `picoboot`.
+/// picoboot's `info()` is `airfrog HOST` for a device behind an Airfrog.
+#[cfg(feature = "airfrog")]
+pub(crate) fn transport_error(picoboot: &Picoboot) -> impl Fn(picoboot::Error) -> Error + use<> {
+    let host = picoboot.info().strip_prefix("airfrog ").map(str::to_string);
+    move |e| match &host {
+        Some(host) => transport_failure(host, e),
+        None => Error::Usb(e.to_string()),
+    }
+}
+
+/// The CLI's error for a failure reaching a device through `picoboot`.
+#[cfg(not(feature = "airfrog"))]
+pub(crate) fn transport_error(_picoboot: &Picoboot) -> impl Fn(picoboot::Error) -> Error + use<> {
+    |e| Error::Usb(e.to_string())
 }
 
 /// Sleep for a short time to allow the device to disconnect and reappear
@@ -1136,7 +1469,7 @@ pub async fn set_led(device: &Device, args: SetLedArgs) -> Result<(), Error> {
         // No "too old" arm here, unlike the GPIO commands: SET_LED is the
         // oldest One ROM command there is, so a plugin that does not know it
         // does not know any of them, and blaming GPIO control would mislead.
-        .map_err(|failure| cmd_error("SET_LED", failure))
+        .map_err(|failure| cmd_error(device, "SET_LED", failure))
 }
 
 /// Set the RGB LED on a One ROM device.
@@ -1157,7 +1490,7 @@ pub async fn set_rgb(device: &Device, caps: &Caps, args: SetLedArgs) -> Result<(
             // The device has the engine but this board has no RGB LED.
             CmdFailure::NotFound => Error::RgbAbsent(device.to_string()),
             failure if failure.means_too_old() => Error::RgbUnsupported(device.to_string()),
-            failure => cmd_error("SET_LED", failure),
+            failure => cmd_error(device, "SET_LED", failure),
         })
 }
 
@@ -1212,7 +1545,7 @@ pub async fn led_query(device: &Device, led_id: LedId) -> Result<LedState, Error
     .await
     .map_err(|failure| match failure {
         failure if failure.means_too_old() => Error::LedQueryUnsupported(device.to_string()),
-        failure => cmd_error("LED_QUERY", failure),
+        failure => cmd_error(device, "LED_QUERY", failure),
     })?;
 
     LedState::decode(&data).map_err(|e| Error::Other(e.to_string()))
@@ -1262,6 +1595,18 @@ enum CmdFailure {
     /// but this board does not have the LED asked for.
     NotFound,
 
+    /// `PB_STATUS_INVALID_DATA` - for `SERVE_SLOT`, the slot's size differs
+    /// from the booted slot's.
+    InvalidData,
+
+    /// `PB_STATUS_BUFFER_TOO_SMALL` - for `SERVE_SLOT`, One ROM has one RAM
+    /// slot and overwriting the image served wasn't allowed.
+    BufferTooSmall,
+
+    /// `PB_STATUS_INVALID_STATE` - another of One ROM's PICOBOOT interfaces
+    /// had a command in progress.
+    InUse,
+
     /// A USB-level failure, or a status this layer has no specific handling
     /// for. Carries the detail to show the user.
     Transport(String),
@@ -1279,6 +1624,9 @@ impl std::fmt::Display for CmdFailure {
                 "the device is already timing as many GPIO holds as it can"
             ),
             Self::NotFound => write!(f, "the device does not have what was asked for"),
+            Self::InvalidData => write!(f, "the device rejected the command's data"),
+            Self::BufferTooSmall => write!(f, "the device doesn't have room for the command"),
+            Self::InUse => write!(f, "{IN_USE}"),
             Self::Transport(detail) => write!(f, "{detail}"),
         }
     }
@@ -1295,6 +1643,9 @@ impl CmdFailure {
             Some(PicobootStatus::InvalidArg) => Self::InvalidArg,
             Some(PicobootStatus::PreconditionNotMet) => Self::PreconditionNotMet,
             Some(PicobootStatus::NotFound) => Self::NotFound,
+            Some(PicobootStatus::InvalidData) => Self::InvalidData,
+            Some(PicobootStatus::BufferTooSmall) => Self::BufferTooSmall,
+            Some(PicobootStatus::InvalidState) => Self::InUse,
             Some(other) => Self::Transport(format!("{detail}\n  Device status: {other:?}")),
             None => Self::Transport(detail),
         }
@@ -1318,8 +1669,20 @@ impl CmdFailure {
 }
 
 /// Render a failure this layer has no more specific error for.
-fn cmd_error(label: &str, failure: CmdFailure) -> Error {
-    Error::Usb(format!("One ROM {label} command failed:\n  {failure}"))
+fn cmd_error(device: &Device, label: &str, failure: CmdFailure) -> Error {
+    let reason = if failure == CmdFailure::InUse {
+        IN_USE.to_string()
+    } else {
+        format!("One ROM {label} command failed:\n  {failure}")
+    };
+    match &device.link {
+        Link::Usb(_) => Error::Usb(reason),
+        #[cfg(feature = "airfrog")]
+        Link::Airfrog(airfrog) => Error::Airfrog {
+            host: airfrog.host().to_string(),
+            reason,
+        },
+    }
 }
 
 /// Send a One ROM custom picoboot command, preserving the device's command
@@ -1412,7 +1775,7 @@ async fn read_caps(device: &Device, too_old: fn(String) -> Error) -> Result<Caps
         if failure.means_too_old() {
             too_old(device.to_string())
         } else {
-            cmd_error("GET_CAPS", failure)
+            cmd_error(device, "GET_CAPS", failure)
         }
     })?;
 
@@ -1456,7 +1819,44 @@ pub async fn set_standby(device: &Device, standby: bool) -> Result<(), Error> {
     .map(|_| ())
     .map_err(|failure| match failure {
         failure if failure.means_too_old() => Error::PluginTooOldForStandby(device.to_string()),
-        failure => cmd_error("SET_STANDBY", failure),
+        failure => cmd_error(device, "SET_STANDBY", failure),
+    })
+}
+
+/// The picobootx extension minor version [`ONEROM_CMD_SERVE_SLOT`] arrived in.
+const SERVE_SLOT_EXT_MINOR: u8 = 3;
+
+/// Serve a flash slot while One ROM runs. `args.flash_slot` is the slot as
+/// `onerom inspect slots` numbers it.
+#[allow(clippy::wildcard_enum_match_arm)]
+pub async fn serve_slot(device: &Device, args: ServeSlotArgs) -> Result<(), Error> {
+    let name = device.to_string();
+    let caps = read_caps(device, Error::PluginTooOldForSlotSwitch).await?;
+    if caps.ext_minor < SERVE_SLOT_EXT_MINOR {
+        return Err(Error::PluginTooOldForSlotSwitch(name));
+    }
+    if !caps.has_feature(ONEROM_FEAT_SERVE_SLOT) {
+        return Err(Error::FirmwareTooOldForSlotSwitch(name));
+    }
+
+    let slot = args.flash_slot;
+    send_onerom_cmd(
+        device,
+        "SERVE_SLOT",
+        ONEROM_CMD_SERVE_SLOT,
+        0,
+        args.encode(),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|failure| match failure {
+        failure if failure.means_too_old() => Error::PluginTooOldForSlotSwitch(name),
+        CmdFailure::NotPermitted => Error::FirmwareTooOldForSlotSwitch(name),
+        CmdFailure::InvalidArg => Error::SlotNotServable(slot),
+        CmdFailure::PreconditionNotMet => Error::SlotServedDifferently(slot),
+        CmdFailure::InvalidData => Error::SlotSizeDiffers(slot),
+        CmdFailure::BufferTooSmall => Error::OneRamSlot(slot),
+        failure => cmd_error(device, "SERVE_SLOT", failure),
     })
 }
 
@@ -1526,7 +1926,7 @@ pub async fn gpio_set(device: &Device, caps: &Caps, args: GpioSetArgs) -> Result
             // Every bounded-hold entry is held by a different GPIO.
             CmdFailure::PreconditionNotMet => Error::GpioHoldLimit,
             failure if failure.means_too_old() => Error::PluginTooOldForGpio(device.to_string()),
-            failure => cmd_error("GPIO_SET", failure),
+            failure => cmd_error(device, "GPIO_SET", failure),
         })
 }
 
@@ -1560,7 +1960,7 @@ pub async fn gpio_query(
     .map_err(|failure| match failure {
         CmdFailure::InvalidArg => Error::GpioRejected(first_gpio),
         failure if failure.means_too_old() => Error::PluginTooOldForGpio(device.to_string()),
-        failure => cmd_error("GPIO_QUERY", failure),
+        failure => cmd_error(device, "GPIO_QUERY", failure),
     })?;
 
     let entries = GpioEntry::decode_all(&data, caps.has_feature(ONEROM_FEAT_GPIO_USES))?;
@@ -1585,6 +1985,449 @@ pub async fn gpio_query_all(device: &Device, caps: &Caps) -> Result<Vec<GpioEntr
 mod tests {
     use super::*;
     use nusb::transfer::TransferError;
+    use picoboot::TransportError;
+    use picoboot_nusb::UsbError;
+
+    fn transport(kind: TransportErrorKind, e: UsbError) -> picoboot::Error {
+        picoboot::Error::Transport(TransportError::new(kind, e))
+    }
+
+    /// Fails every read.
+    struct Failing;
+
+    impl onerom_fw_parser::Reader for Failing {
+        type Error = String;
+
+        async fn read(&mut self, _addr: u32, _buf: &mut [u8]) -> Result<(), String> {
+            Err("Connection timed out".to_string())
+        }
+
+        fn update_base_address(&mut self, _new_base: u32) {}
+    }
+
+    /// A read that fails in flash or SRAM is the connection's failure, and is
+    /// kept.
+    #[tokio::test]
+    async fn a_failed_read_of_memory_is_kept() {
+        use onerom_fw_parser::Reader;
+        for addr in [FLASH_BASE, RAM_BASE + 0x0008_1FFC] {
+            let mut reader = CheckedReader {
+                inner: Failing,
+                failed: None,
+            };
+            let mut buf = [0u8; 4];
+            assert!(reader.read(addr, &mut buf).await.is_err());
+            assert_eq!(reader.failed.as_deref(), Some("Connection timed out"));
+        }
+    }
+
+    /// A read that fails outside flash and SRAM follows a bad pointer, so the
+    /// firmware is left to be reported as unrecognised.
+    #[tokio::test]
+    async fn a_failed_read_outside_memory_is_not_kept() {
+        use onerom_fw_parser::Reader;
+        for addr in [
+            0,
+            0xFFFF_FFF0,
+            RAM_BASE + 0x0008_1FFE,
+            FLASH_BASE + 0x0100_0000,
+        ] {
+            let mut reader = CheckedReader {
+                inner: Failing,
+                failed: None,
+            };
+            let mut buf = [0u8; 4];
+            assert!(reader.read(addr, &mut buf).await.is_err());
+            assert_eq!(reader.failed, None, "{addr:#010x}");
+        }
+    }
+
+    fn status(code: PicobootStatus) -> PicobootStatusCmd {
+        let mut bytes = [0u8; 16];
+        bytes[4..8].copy_from_slice(&(code as u32).to_le_bytes());
+        PicobootStatusCmd::from(bytes)
+    }
+
+    /// A stalled USB transfer is One ROM in use only where its status says so.
+    #[test]
+    fn a_stall_with_the_lock_status_is_in_use() {
+        let stall = transport(
+            TransportErrorKind::AfterSend,
+            UsbError::ReadBulk(TARGET, TransferError::Stall),
+        );
+        let lock = status(PicobootStatus::InvalidState);
+        assert!(usb_in_use(&stall, Some(&lock)));
+        assert!(!usb_in_use(
+            &stall,
+            Some(&status(PicobootStatus::NotPermitted))
+        ));
+        assert!(!usb_in_use(&stall, None));
+        let other = transport(
+            TransportErrorKind::Other,
+            UsbError::Reset(TARGET, TransferError::Stall),
+        );
+        assert!(!usb_in_use(&other, Some(&lock)));
+    }
+
+    /// Over Airfrog, a failed One ROM command identifies the Airfrog, and One
+    /// ROM in use is the whole reason.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn a_one_rom_command_failure_over_airfrog_names_the_airfrog() {
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config::default());
+        let host = fake.host().to_string();
+        let airfrog = Airfrog::connect(&host, None).await.unwrap();
+        let device = Device::new(0, 0, None, Link::Airfrog(airfrog));
+
+        let failure = CmdFailure::classify(Some(PicobootStatus::InvalidState), "stall".into());
+        assert_eq!(failure, CmdFailure::InUse);
+        assert_eq!(
+            cmd_error(&device, "GPIO_SET", failure).to_string(),
+            format!(
+                "Hit an error accessing Airfrog {host}:\n  One ROM is in use over another connection"
+            )
+        );
+        assert_eq!(
+            cmd_error(&device, "GPIO_SET", CmdFailure::NotPermitted).to_string(),
+            format!(
+                "Hit an error accessing Airfrog {host}:\n  One ROM GPIO_SET command failed:\n  the device refused the command"
+            )
+        );
+    }
+
+    /// INVALID_STATE is One ROM's lock, and no other status is.
+    #[test]
+    fn only_invalid_state_is_in_use() {
+        assert!(in_use(Some(&status(PicobootStatus::InvalidState))));
+        assert!(!in_use(Some(&status(PicobootStatus::NotPermitted))));
+        assert!(!in_use(None));
+    }
+
+    #[test]
+    fn a_lock_failure_over_airfrog_is_in_use() {
+        let e = picoboot::Error::PicobootCmdFailure(
+            Target::Rp2350,
+            status(PicobootStatus::InvalidState),
+        );
+        assert_eq!(AccessError::classify(&e), AccessFailure::InUse);
+    }
+
+    #[test]
+    fn a_one_rom_in_use_is_named_by_its_serial() {
+        assert_eq!(
+            skipped(AccessFailure::InUse, Some("C76B3B8CEA1352A5")).message(),
+            "Device with serial C76B3B8CEA1352A5 is in use over another connection - ignored"
+        );
+        let e = Error::DeviceInaccessible {
+            serial: "C76B3B8CEA1352A5".to_string(),
+            failure: AccessFailure::InUse,
+        };
+        assert_eq!(
+            e.to_string(),
+            "One ROM is in use over another connection: C76B3B8CEA1352A5"
+        );
+    }
+
+    /// Over Airfrog the rescan after a reboot waits for the TARGET that
+    /// reaches the rebooted One ROM.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn the_rescan_after_a_reboot_waits_for_the_new_state() {
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config::default());
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        let stopped = RebootMode::Stopped { msd: false };
+        let wait = Duration::from_secs(5);
+        assert!(wait_for_reboot(&airfrog, stopped, wait).await.unwrap());
+        // The boot ROM is still running, so the firmware doesn't arrive in
+        // time, before or after IDENTIFY.
+        let wait = Duration::from_millis(300);
+        assert!(
+            !wait_for_reboot(&airfrog, RebootMode::Running, wait)
+                .await
+                .unwrap()
+        );
+        drop(airfrog);
+        use airfrog_fake::awp::MessageType;
+        assert_eq!(
+            fake.finish().kinds(),
+            [
+                MessageType::CLAIM.0,
+                MessageType::IDENTIFY.0,
+                MessageType::RELEASE.0
+            ]
+        );
+    }
+
+    /// A reboot over Airfrog that Airfrog acknowledges fails where Airfrog
+    /// doesn't then report the new state, and succeeds where it does.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn an_acknowledged_reboot_waits_for_the_new_state() {
+        for reboots in [false, true] {
+            // One ROM is in the bootloader, and stays there or starts running
+            // after the reboot.
+            let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+                reboots,
+                ..airfrog_fake::Config::default()
+            });
+            let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+            let device = Device::new(
+                PICOBOOT_VID,
+                PICOBOOT_PID_RP2350,
+                None,
+                Link::Airfrog(airfrog.clone()),
+            );
+            let options = Options {
+                verbose: false,
+                log_level: crate::LogLevel::Warn,
+                yes: false,
+                unrecognised: false,
+                device: None,
+                vid_pid: Vec::new(),
+                airfrog: Some(airfrog),
+            };
+            let args = RebootArgs::running(false, false);
+            let result = reboot_within(&device, &args, &options, Duration::from_millis(300)).await;
+            assert_eq!(result.is_ok(), reboots, "{result:?}");
+            if let Err(e) = result {
+                assert!(matches!(e, Error::Airfrog { .. }), "{e:?}");
+            }
+            drop((device, options));
+            let record = fake.finish();
+            assert!(record.closes.is_empty(), "{:?}", record.closes);
+            assert!(
+                record
+                    .kinds()
+                    .contains(&airfrog_fake::awp::MessageType::TARGET_CMD.0)
+            );
+        }
+    }
+
+    /// A scan through Airfrog reads the One ROM in its boot ROM through
+    /// PICOBOOT_RP2350_SWD and releases the claim afterwards.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn an_airfrog_scan_reads_the_one_rom() {
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config::default());
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        let options = Options {
+            verbose: false,
+            log_level: crate::LogLevel::Warn,
+            yes: false,
+            unrecognised: true,
+            device: None,
+            vid_pid: Vec::new(),
+            airfrog: Some(airfrog.clone()),
+        };
+        let devices = enumerate_airfrog(&airfrog, &options).await.unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].state, DeviceState::Stopped);
+        drop((devices, options, airfrog));
+        let record = fake.finish();
+        assert!(record.closes.is_empty(), "{:?}", record.closes);
+        let kinds = record.kinds();
+        use airfrog_fake::awp::{MessageType, Service};
+        assert_eq!(kinds.first(), Some(&MessageType::CLAIM.0));
+        assert_eq!(kinds.last(), Some(&MessageType::RELEASE.0));
+        assert!(
+            record
+                .received
+                .iter()
+                .all(|r| r.kind != MessageType::TARGET_CMD.0
+                    || r.service == Service::PICOBOOT_RP2350_SWD.0)
+        );
+    }
+
+    /// A scan through Airfrog finds a One ROM built with SWD disabled through
+    /// IDENTIFY. Found on hardware, where a One ROM that Airfrog identified
+    /// over SWD as firmware none failed with "One ROM not responding".
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn an_airfrog_scan_finds_a_one_rom_without_swd_by_identify() {
+        use airfrog_fake::Target;
+        use airfrog_fake::awp::MessageType;
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+            target: Target::nothing(),
+            identify_finds: Some(Target::one_rom_running()),
+            ..airfrog_fake::Config::default()
+        });
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        let options = Options {
+            verbose: false,
+            log_level: crate::LogLevel::Warn,
+            yes: false,
+            unrecognised: true,
+            device: None,
+            vid_pid: Vec::new(),
+            airfrog: Some(airfrog.clone()),
+        };
+        let result = enumerate_airfrog(&airfrog, &options).await;
+        assert!(
+            !matches!(result, Err(Error::AirfrogNoOneRom(_))),
+            "{result:?}"
+        );
+        drop((result, options, airfrog));
+        let record = fake.finish();
+        let identify = record
+            .received
+            .iter()
+            .find(|r| r.kind == MessageType::IDENTIFY.0)
+            .expect("an IDENTIFY");
+        assert_eq!(identify.fields, [0, 0, 1, 0, 1, 0, 0, 0]);
+    }
+
+    /// A scan through Airfrog of a One ROM in use over USB fails with the
+    /// in-use message. Found on hardware, where it displayed "PICOBOOT
+    /// command failed on 1209:f542: INVALID_STATE".
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn an_airfrog_scan_of_a_one_rom_in_use_says_so() {
+        use picoboot::cmd::PicobootStatus;
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+            target: airfrog_fake::Target::one_rom_running(),
+            faults: vec![(
+                0,
+                airfrog_fake::Fault::Status(PicobootStatus::InvalidState as u32),
+            )],
+            ..airfrog_fake::Config::default()
+        });
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        let options = Options {
+            verbose: false,
+            log_level: crate::LogLevel::Warn,
+            yes: false,
+            unrecognised: true,
+            device: None,
+            vid_pid: Vec::new(),
+            airfrog: Some(airfrog.clone()),
+        };
+        let error = enumerate_airfrog(&airfrog, &options).await.unwrap_err();
+        assert!(error.to_string().ends_with(IN_USE), "{error}");
+        drop((options, airfrog));
+        fake.finish();
+    }
+
+    /// A One ROM built with SWD disabled is found after a reboot through
+    /// IDENTIFY, once the wait for it would time out.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn a_one_rom_without_swd_is_found_by_identify_after_a_reboot() {
+        use airfrog_fake::Target;
+        use airfrog_fake::awp::MessageType;
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+            running_target: Target::nothing(),
+            identify_finds: Some(Target::one_rom_running()),
+            ..airfrog_fake::Config::default()
+        });
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        let device = Device::new(
+            PICOBOOT_VID,
+            PICOBOOT_PID_RP2350,
+            None,
+            Link::Airfrog(airfrog.clone()),
+        );
+        let options = Options {
+            verbose: false,
+            log_level: crate::LogLevel::Warn,
+            yes: false,
+            unrecognised: false,
+            device: None,
+            vid_pid: Vec::new(),
+            airfrog: Some(airfrog),
+        };
+        let args = RebootArgs::running(false, false);
+        reboot_within(&device, &args, &options, Duration::from_millis(300))
+            .await
+            .unwrap();
+        drop((device, options));
+        let record = fake.finish();
+        assert!(record.closes.is_empty(), "{:?}", record.closes);
+        let identify = record
+            .received
+            .iter()
+            .find(|r| r.kind == MessageType::IDENTIFY.0)
+            .expect("an IDENTIFY");
+        // Flags 0, and One ROM listed.
+        assert_eq!(identify.fields, [0, 0, 1, 0, 1, 0, 0, 0]);
+    }
+
+    /// `control reboot --stopped` resets a One ROM that isn't responding with
+    /// RESET_BOOT and waits for it to reach the bootloader.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn a_one_rom_that_isnt_responding_is_reset_into_the_bootloader() {
+        use airfrog_fake::awp::{MessageType, Operation, Service};
+        // One ROM's firmware is in flash and isn't running.
+        let target = airfrog_fake::Target {
+            fw_flags: 0,
+            services: vec![
+                (Service::RESET.0, Operation::ALL.0),
+                (Service::GPIO.0, Operation::ALL.0),
+            ],
+            ..airfrog_fake::Target::one_rom_running()
+        };
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+            target,
+            ..airfrog_fake::Config::default()
+        });
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        bootsel_within(&airfrog, Duration::from_secs(1))
+            .await
+            .unwrap();
+        drop(airfrog);
+        let record = fake.finish();
+        assert_eq!(
+            record.kinds(),
+            [
+                MessageType::CLAIM.0,
+                MessageType::TARGET_CMD.0,
+                MessageType::RELEASE.0
+            ]
+        );
+        assert_eq!(record.received[1].operation, Operation::RESET_RESET_BOOT.0);
+    }
+
+    /// Without a pin map, so without RESET_BOOT, `control reboot --stopped`
+    /// resets One ROM with RESET_PINS on One ROM's pins.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn without_a_pin_map_one_roms_pins_reset_it_into_the_bootloader() {
+        use airfrog_fake::awp::{MessageType, Operation};
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+            target: airfrog_fake::Target::nothing(),
+            ..airfrog_fake::Config::default()
+        });
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        bootsel_within(&airfrog, Duration::from_secs(1))
+            .await
+            .unwrap();
+        drop(airfrog);
+        let record = fake.finish();
+        assert_eq!(
+            record.kinds(),
+            [
+                MessageType::CLAIM.0,
+                MessageType::TARGET_CMD.0,
+                MessageType::RELEASE.0
+            ]
+        );
+        let cmd = &record.received[1];
+        assert_eq!(cmd.operation, Operation::RESET_RESET_PINS.0);
+        let mut expected = b"J1-4\0\0\0\0".to_vec();
+        expected.extend_from_slice(&[1, 0, 20, 0]);
+        expected.extend_from_slice(b"J1-6\0\0\0\0");
+        expected.extend_from_slice(&[1, 0, 10, 0, 100, 0, 0, 0]);
+        assert_eq!(cmd.fields, expected);
+    }
+
+    /// The USB plugin formats OTP rows 0 to 3 last row first, in upper case.
+    #[test]
+    fn the_chip_id_reads_as_the_usb_plugin_presents_it() {
+        assert_eq!(
+            chip_id_text(&[0x5b6b, 0x2f65, 0x9c23, 0xde3f]),
+            "DE3F9C232F655B6B"
+        );
+    }
 
     /// The package comes from NUM_GPIOS where it holds one, so an A2 QFN60
     /// whose bootrom reports the QFN80 is an RP235xA. Otherwise it's the
@@ -1643,11 +2486,15 @@ mod tests {
         // every one of these reads as "could not be read". This host reports
         // the same status for a silent device and for a request that never
         // reached the wire.
+        use TransportErrorKind::{AfterSend, Other};
         for e in [
-            picoboot::Error::PicobootResetInterfaceFailure(TARGET, TransferError::Stall),
-            picoboot::Error::PicobootGetCommandStatusFailure(TARGET, TransferError::Cancelled),
-            picoboot::Error::UsbReadBulkFailure(TARGET, TransferError::Stall),
-            picoboot::Error::UsbWriteBulkFailure(TARGET, TransferError::Stall),
+            transport(Other, UsbError::Reset(TARGET, TransferError::Stall)),
+            transport(
+                Other,
+                UsbError::CommandStatus(TARGET, TransferError::Cancelled),
+            ),
+            transport(AfterSend, UsbError::ReadBulk(TARGET, TransferError::Stall)),
+            transport(Other, UsbError::WriteBulk(TARGET, TransferError::Stall)),
         ] {
             assert_eq!(AccessError::classify(&e), AccessFailure::Unreadable, "{e}");
         }
@@ -1656,9 +2503,12 @@ mod tests {
     #[test]
     fn anything_else_is_reported_as_unreadable() {
         for e in [
-            picoboot::Error::PicobootInterfaceNotFound(TARGET),
-            picoboot::Error::UsbEndpointsNotFound(TARGET),
-            picoboot::Error::UsbReadBulkMismatch(TARGET, 4, 8),
+            transport(
+                TransportErrorKind::Other,
+                UsbError::InterfaceNotFound(TARGET),
+            ),
+            transport(TransportErrorKind::Closed, UsbError::Closed(TARGET)),
+            picoboot::Error::PicobootInDataLength(TARGET, 8, 4),
         ] {
             assert_eq!(AccessError::classify(&e), AccessFailure::Unreadable, "{e}");
         }
@@ -1717,12 +2567,18 @@ mod tests {
         assert_eq!(elapsed, Duration::ZERO);
     }
 
+    /// A transport that couldn't open or claim the device reports `Access`.
+    #[test]
+    fn a_device_the_transport_could_not_get_was_not_opened() {
+        let e = transport(
+            TransportErrorKind::Access,
+            UsbError::InterfaceNotFound(TARGET),
+        );
+        assert_eq!(AccessError::classify(&e), AccessFailure::NotOpened);
+    }
+
     #[test]
     fn a_device_that_would_not_open_does_not_say_why() {
-        // `picoboot::Error::UsbOpenError` and `UsbClaimInterfaceFailure` both
-        // carry an `nusb::Error`, which nusb gives no way to build outside its
-        // own crate, so the classify arm cannot be driven from a test. What the
-        // arm produces is checked here instead.
         assert_eq!(AccessFailure::NotOpened.to_string(), "could not be opened");
         assert_ne!(AccessFailure::NotOpened, AccessFailure::Unreadable);
 
@@ -1873,11 +2729,11 @@ mod tests {
 
         // A status with no specific handling keeps both the transport detail
         // and the status, rather than being reported as a refusal.
-        let failure = CmdFailure::classify(Some(PicobootStatus::InvalidState), "stalled".into());
+        let failure = CmdFailure::classify(Some(PicobootStatus::InvalidAddress), "stalled".into());
         assert!(!failure.means_too_old());
         let msg = failure.to_string();
         assert!(msg.contains("stalled"), "{msg}");
-        assert!(msg.contains("InvalidState"), "{msg}");
+        assert!(msg.contains("InvalidAddress"), "{msg}");
     }
 
     #[test]

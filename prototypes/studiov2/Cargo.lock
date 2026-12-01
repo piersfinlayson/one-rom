@@ -93,6 +93,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "airfrog-cli"
+version = "0.1.0"
+dependencies = [
+ "airfrog-client",
+ "base64",
+ "clap",
+ "crossterm",
+ "ed25519-dalek",
+ "flate2",
+ "hex",
+ "libc",
+ "log",
+ "md-5",
+ "onerom-config 0.7.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "picoboot",
+ "picoboot-airfrog",
+ "picoboot-nusb",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "serialport",
+ "sha2 0.11.0",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "zip 8.6.0",
+]
+
+[[package]]
+name = "airfrog-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "log",
+ "mdns-sd",
+ "pbkdf2 0.13.0",
+ "sha2 0.11.0",
+ "thiserror 2.0.20",
+ "tungstenite",
+]
+
+[[package]]
 name = "airfrog-rpc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1192,6 +1237,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-encoding"
+version = "2.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
+
+[[package]]
 name = "deflate64"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1632,6 +1683,17 @@ name = "float_next_after"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8bf7cc16383c4b8d58b9905a8509f02926ce3058053c056376248d958c9df1e8"
+
+[[package]]
+name = "flume"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "spin",
+]
 
 [[package]]
 name = "fnv"
@@ -2527,6 +2589,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2961,6 +3033,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62bb907fe88d54d8d9ce32a3cceab4218ed2f6b7d35617cafe9adf84e43919cb"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
+]
+
+[[package]]
+name = "mdns-sd"
+version = "0.21.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6743ed743ff2bada2b8651ef298d3f98addb0b74844f19cdd57137d8bd0219e"
+dependencies = [
+ "fastrand",
+ "flume",
+ "if-addrs",
+ "log",
+ "mio",
+ "socket-pktinfo",
+ "socket2",
 ]
 
 [[package]]
@@ -3579,7 +3676,7 @@ version = "0.5.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-fw-parser",
  "onerom-gen",
  "onerom-metadata",
@@ -3592,8 +3689,10 @@ dependencies = [
 
 [[package]]
 name = "onerom-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
+ "airfrog-cli",
+ "airfrog-client",
  "base64",
  "built",
  "bytes",
@@ -3609,7 +3708,7 @@ dependencies = [
  "log",
  "nusb",
  "onerom-app",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-fw",
  "onerom-fw-parser",
  "onerom-gen",
@@ -3617,6 +3716,8 @@ dependencies = [
  "onerom-metadata",
  "percent-encoding",
  "picoboot",
+ "picoboot-airfrog",
+ "picoboot-nusb",
  "pkcs8",
  "reqwest",
  "semver",
@@ -3641,6 +3742,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "onerom-config"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "028843132466e1255f4ea2cba3274e23a6988d18f3b540eb764ee04d86d2dc70"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "onerom-fw"
 version = "0.5.0"
 dependencies = [
@@ -3648,7 +3759,7 @@ dependencies = [
  "bytes",
  "hex",
  "log",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-gen",
  "reqwest",
  "serde",
@@ -3664,7 +3775,7 @@ dependencies = [
  "airfrog-rpc",
  "deku 0.19.1",
  "log",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-gen",
  "onerom-metadata",
  "serde",
@@ -3675,7 +3786,7 @@ dependencies = [
 name = "onerom-gen"
 version = "0.10.0"
 dependencies = [
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-metadata",
  "serde",
  "serde_json",
@@ -3686,7 +3797,7 @@ name = "onerom-lab-metadata"
 version = "0.2.0"
 dependencies = [
  "hashbrown 0.17.1",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-metadata",
  "onerom-metadata-gen",
  "serde",
@@ -3699,17 +3810,17 @@ version = "0.2.0"
 dependencies = [
  "airfrog-rpc",
  "log",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-lab-metadata",
  "onerom-metadata",
 ]
 
 [[package]]
 name = "onerom-metadata"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hashbrown 0.17.1",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-metadata-gen",
  "pico-otp",
  "serde",
@@ -3721,7 +3832,7 @@ dependencies = [
 name = "onerom-metadata-gen"
 version = "0.2.0"
 dependencies = [
- "onerom-config",
+ "onerom-config 0.7.2",
  "serde",
  "toml",
 ]
@@ -3852,16 +3963,36 @@ dependencies = [
 
 [[package]]
 name = "picoboot"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "240340b0caefa4d6e19fda063c5a0181223d263aac3653448513d3cf4945b21e"
+checksum = "6591432232001a31ed2f82821a89bb3966dfd7c2e18958513aec0b48db9e99fd"
 dependencies = [
  "airfrog-rpc",
  "deku 0.20.3",
  "log",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "picoboot-airfrog"
+version = "0.1.0"
+dependencies = [
+ "airfrog-client",
+ "log",
+ "picoboot",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "picoboot-nusb"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0079293179d2fdeb3458439dad46a70d2a78efda4338728ee7c6c9624ec966df"
+dependencies = [
+ "log",
  "nusb",
+ "picoboot",
  "rustix 1.1.4",
- "serde",
  "thiserror 2.0.20",
 ]
 
@@ -4935,6 +5066,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "socket-pktinfo"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "612942246d0cc239cfd83af1dfd39be47f649208a3524e5e9da651910128e0ac"
+dependencies = [
+ "libc",
+ "socket2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4973,6 +5115,15 @@ dependencies = [
  "web-sys",
  "windows-sys 0.61.2",
  "x11rb",
+]
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]
@@ -5040,7 +5191,7 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "onerom-cli",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-gen",
  "png",
  "studiov2-commands",
@@ -5086,7 +5237,7 @@ name = "studiov2-slot-builder"
 version = "0.1.0"
 dependencies = [
  "iced",
- "onerom-config",
+ "onerom-config 0.7.2",
  "onerom-gen",
  "png",
  "rfd",
@@ -5510,6 +5661,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.10.2",
+ "sha1 0.11.0",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

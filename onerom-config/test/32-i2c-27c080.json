@@ -1,0 +1,24 @@
+{
+    "$schema": "https://images.onerom.org/configs/schema.json",
+    "version": 1,
+    "name": "32-i2c-27c080",
+    "description": "27C080 test with SEL_A and SEL_B reserved, for I2C",
+    "categories": [],
+    "reserved_pins": [
+        "sel_a",
+        "sel_b"
+    ],
+    "rom_sets": [
+        {
+            "type": "single",
+            "roms": [
+                {
+                    "description": "27C080",
+                    "file": "images/test/rand_512KB.rom",
+                    "type": "27C080",
+                    "cs1": "active_low"
+                }
+            ]
+        }
+    ]
+}

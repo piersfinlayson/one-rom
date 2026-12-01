@@ -9,12 +9,14 @@ use crate::Suite;
 pub mod descriptors;
 pub mod exclusive;
 pub mod gpio;
+pub mod i2c;
 pub mod input;
 pub mod irq;
 pub mod led;
 pub mod log;
 pub mod picobootx;
 pub mod serial_port_2;
+pub mod serve_slot;
 pub mod standby;
 
 /// Every suite, in the order they run.
@@ -33,6 +35,11 @@ pub static SUITES: &[Suite] = &[
         name: "led",
         blurb: "do the device's LEDs do as they are told?",
         scenarios: led::SCENARIOS,
+    },
+    Suite {
+        name: "serve_slot",
+        blurb: "does One ROM serve the slot asked for?",
+        scenarios: serve_slot::SCENARIOS,
     },
     Suite {
         name: "standby",
@@ -63,6 +70,11 @@ pub static SUITES: &[Suite] = &[
         name: "irq",
         blurb: "does the reserved USB interrupt reach tinyusb's handler?",
         scenarios: irq::SCENARIOS,
+    },
+    Suite {
+        name: "i2c",
+        blurb: "does One ROM answer ORICP over I2C?",
+        scenarios: i2c::SCENARIOS,
     },
     Suite {
         name: "descriptors",

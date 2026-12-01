@@ -9,16 +9,27 @@ OBJDUMP := $(if $(TOOLCHAIN),$(TOOLCHAIN)/arm-none-eabi-objdump,arm-none-eabi-ob
 
 MAJOR_VERSION := 0
 MINOR_VERSION := 1
-PATCH_VERSION := 7
+PATCH_VERSION := 8
 BUILD_VERSION := 0
 
 # Maximum size of the flash erase routine.  This is copied onto the stack at
 # NV commit time.  Used to size the buffer and checked at link time.
 NV_ERASE_FN_MAX := 80
 
-# Maximum bytes of static data (ring buffer, .ramfunc, .data, .bss). The
-# remainder of a user plugin's static RAM is stack.
-# Increasing this required explicit sign off.
+# Static data limit. Core 0's 1KB is split:
+# - 48 bytes of firmware frames under the plugin entry
+# - up to 420 bytes of static data
+# - 556 bytes of stack
+#
+# Stack use, measured:
+# - boot: 528
+# - SET_AUX_SWITCH_EXIT, the deepest command: 488
+#
+# To measure, read core 0's stack with 'onerom inspect peek memory' after a
+# command. It is filled with 0x33 before host-control starts, so the lowest
+# byte that isn't 0x33 is the deepest point reached.
+#
+# Increasing this requires explicit sign off.
 PLUGIN_STATIC_MAX := 420
 
 ORA_DIR := ../../../firmware/ora

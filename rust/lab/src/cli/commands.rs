@@ -27,6 +27,7 @@ use onerom_app::{
 use onerom_lab_bus::{C64, HostProfile};
 use onerom_metadata::otp::parse_chip_id;
 use onerom_metadata::{MaybeKnown, OneromBoardSize};
+use onerom_rbcp_host as rbcp_host;
 use sha1::{Digest, Sha1};
 
 use crate::commissioning::Check;
@@ -35,7 +36,7 @@ use crate::drive::Driver;
 use crate::error::Error;
 use crate::fast_read::{self, FastReader};
 use crate::host;
-use crate::rbcp::Commissioning;
+use crate::rbcp::{Commissioning, Frame, FrameMode, Outcome};
 use crate::rom::RomReader;
 use crate::uart;
 use crate::usb;
@@ -91,6 +92,7 @@ pub async fn dispatch(line: &str, state: &mut SessionState) -> Result<(), Error>
         'B' => cmd_set_board(&mut args, state).await,
         'T' => cmd_list_board_types(state).await,
         'R' => cmd_rbcp(state).await,
+        'F' => cmd_frames(&mut args, state).await,
         'H' => cmd_set_host(&mut args, state).await,
         'z' => cmd_reset_to_bootloader().await,
         '?' | 'h' => super::show_help(state).await,
@@ -988,6 +990,110 @@ async fn cmd_rbcp(state: &SessionState) -> Result<(), Error> {
     .await?;
     send_line("").await?;
     do_rbcp(board, chip, state.cs, true, state.host).await
+}
+
+/// The smallest back-channel `F` asks for, as large as `R`'s.
+const MIN_BCH_SIZE: usize = 32;
+
+/// Send RBCP frames to the One ROM in the socket, in one bus session, using
+/// the session's chip type, control line polarities and host bus timing.
+async fn cmd_frames(args: &mut Args<'_>, state: &mut SessionState) -> Result<(), Error> {
+    let board = state.board.ok_or(Error::BoardNotSet)?;
+    let chip = state.chip.ok_or(Error::ChipNotSet)?;
+    require_cs(chip, state.cs)?;
+    let mode =
+        parser::get_frame_mode(args.next_token(), FrameMode::Response, &mut state.editor).await?;
+    let frames = parser::get_frames(args, mode, &mut state.editor).await?;
+
+    let data = frames
+        .iter()
+        .map(|f| match f {
+            Frame::Bytes { data, .. } => *data,
+            Frame::Restore => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let bch_size = (rbcp_host::HDR_SIZE as usize + data).max(MIN_BCH_SIZE);
+    let bch_start = crate::rbcp::bch_start(board) as usize;
+    if bch_start + bch_size > chip.size_bytes() {
+        return Err(Error::RbcpBackChannel);
+    }
+
+    let mode_name = match mode {
+        FrameMode::Command => "command",
+        FrameMode::Response => "command-response",
+    };
+    send_line(&format!(
+        "Sending RBCP frames to a {chip} in {mode_name} mode{}",
+        host_suffix(state.host)
+    ))
+    .await?;
+
+    let bit_mode = chip.bit_modes()[0];
+    let mut reader = RomReader::new(board, chip, state.cs.to_polarities(), false)?;
+    reader.init();
+    reader.set_host(state.host)?;
+    reader.begin_read(bit_mode);
+    let exchange = core1::run(|| {
+        crate::rbcp::send_frames(&mut reader, board, bit_mode, mode, &frames, bch_size as u16)
+    })
+    .await;
+    reader.end_read();
+    reader.host_fault()?;
+
+    if let Some(e) = exchange.enter {
+        send_line(&format!("Error: ENTER_CMD_RESP: {e}")).await?;
+        return Ok(());
+    }
+    if let Some(version) = exchange.version {
+        send_line(&format!(
+            "Back-channel 0x{bch_start:X}, {bch_size} bytes, RBCP {version}"
+        ))
+        .await?;
+    }
+    send_line("").await?;
+
+    let labels: Vec<String> = frames
+        .iter()
+        .map(|f| match f {
+            Frame::Bytes { bytes, .. } => hex_bytes(bytes),
+            Frame::Restore => String::from("restore"),
+        })
+        .collect();
+    let width = labels.iter().map(String::len).max().unwrap_or(0).max(11) + 3;
+    for (label, sent) in labels.iter().zip(&exchange.outcomes) {
+        let line = match sent {
+            Outcome::Ok(data) => format!("{label:<width$}{:<8}{}", "OK", hex_bytes(data)),
+            Outcome::Failed => format!("{label:<width$}failed"),
+            Outcome::Sent => format!("{label:<width$}sent"),
+            Outcome::Lost(e) => format!("{label:<width$}Error: {e}"),
+        };
+        send_line(line.trim_end()).await?;
+    }
+    // A frame read back leaves One ROM in command-response mode, apart from
+    // EXIT_CMD_RESP_ACK, which completes and then leaves it.
+    let ack = |f: &Frame| {
+        matches!(f, Frame::Bytes { bytes, .. }
+            if bytes[..2] == [rbcp_host::group::CONTROL, rbcp_host::control::EXIT_CMD_RESP_ACK])
+    };
+    let last = exchange.outcomes.len().checked_sub(1);
+    if let Some(i) = last
+        && matches!(exchange.outcomes[i], Outcome::Ok(_) | Outcome::Failed)
+        && !ack(&frames[i])
+    {
+        send_line("").await?;
+        send_line("One ROM is still in command-response mode.").await?;
+    }
+    Ok(())
+}
+
+/// Bytes as two hex digits each, separated by spaces.
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Set the host bus timing, or turn it off.

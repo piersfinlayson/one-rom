@@ -114,10 +114,6 @@ STATIC_ASSERT(
 // The RGB LED's PIO program length, in instructions.
 #define LED_PIO_INSTRS          4u
 
-// TIMER0_IRQ_1, this firmware's interrupt for the frame timer.  Alarm 0 is
-// left to plugins, which reach it through ORA_IRQ_TIMER0_IRQ_0.
-#define LED_TIMER_IRQ           1u
-
 // The flame's flicker, as on and off times in milliseconds.
 //
 // Written through a macro so the table and the assertions below it come from
@@ -716,9 +712,8 @@ static uint8_t  led_have_deadline;
 
 // Arm or disarm TIMER0 alarm 1 for the earliest deadline any channel has.
 //
-// The core that arms the alarm is the core that services it, since the NVIC is
-// per core.  Neither core serves ROM bytes, so it does not matter which, but it
-// is worth knowing which one an animation runs on.
+// Either core can arm the alarm.  Frames run on core 1, which enables the
+// interrupt in core1_main().
 //
 // now_ms is passed in rather than read here.  Both callers have just read it,
 // so reading it again costs a call out of a frame this reaches from a timer
@@ -789,7 +784,6 @@ static void led_rearm(uint32_t now_ms) {
         // so it reaches here and returns without touching the timer at all.
         if (LED_FLAG_IS_SET(LED_FLAG_TIMER_ARMED)) {
             TIMER0_INTE &= ~TIMER0_INT_ALARM1;
-            NVIC_ICER0 = (1u << LED_TIMER_IRQ);
             LED_FLAG_CLEAR(LED_FLAG_TIMER_ARMED);
         }
         return;
@@ -801,7 +795,6 @@ static void led_rearm(uint32_t now_ms) {
     TIMER0_INTR = TIMER0_INT_ALARM1;
     TIMER0_ALARM1 = TIMER0_TIMERAWL + wait_us;
     TIMER0_INTE |= TIMER0_INT_ALARM1;
-    NVIC_ISER0 = (1u << LED_TIMER_IRQ);
     LED_FLAG_SET(LED_FLAG_TIMER_ARMED);
 #else // TEST_BUILD
     (void)wait_us;

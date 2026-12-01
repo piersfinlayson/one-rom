@@ -32,6 +32,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::args::hardware::{HardwareCommissionArgs, today};
+use crate::test_keys;
 
 /// CHIPID from rows 0x000–0x003 of an RP2350 A4.
 pub const CHIP_ID: [u16; 4] = [0x5b6b, 0x2f65, 0x9c23, 0xde3f];
@@ -71,22 +72,12 @@ const ACME_ID: u16 = 256;
 /// The PIN [`acme_key_file`] is encrypted with.
 pub const ACME_PIN: &str = "1234";
 
-/// [`acme_key`] in a PKCS#8 PEM file encrypted as docs/COMMISSIONING.md makes
-/// one. From `openssl pkcs8 -topk8 -scrypt -passout pass:1234` given the key
-/// unencrypted.
-const ACME_PEM: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MIGbMFcGCSqGSIb3DQEFDTBKMCkGCSsGAQQB2kcECzAcBBBe88c+n4GnMVi0qGYs
-l3MbAgJAAAIBCAIBATAdBglghkgBZQMEASoEEHU9MAx6R73um/Jzd18ugsAEQJ1L
-Nt5hgzjFa46Bpq4GGvBCWEmg10zfTCHoVRuwMQRMtC28Qiu8lKNVX6mOlppKAY5W
-qx9HGrusGew4/buAwfA=
------END ENCRYPTED PRIVATE KEY-----
-";
-
-/// [`acme_key`] in the file `acme.pem`, encrypted with [`ACME_PIN`].
+/// [`acme_key`] in the file `acme.pem`, encrypted with [`ACME_PIN`] as
+/// docs/COMMISSIONING.md makes one.
 pub fn acme_key_file() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("acme.pem");
-    std::fs::write(&path, ACME_PEM).unwrap();
+    std::fs::write(&path, test_keys::scrypt(&acme_key(), ACME_PIN)).unwrap();
     (dir, path)
 }
 

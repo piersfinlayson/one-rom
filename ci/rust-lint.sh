@@ -4,6 +4,10 @@ set -e
 cd rust
 echo "Linting Rust crates (rustfmt + clippy)..."
 
+# airfrog-cli brings in the published onerom-config, so the name alone is
+# ambiguous. This is the workspace's copy.
+ONEROM_CONFIG=$(cargo pkgid --manifest-path config/Cargo.toml)
+
 # A representative config/board so the crates that embed the firmware emulator
 # (its build.rs requires CONFIG/BOARD) can be built for linting.  The choice is
 # arbitrary - clippy checks the code, not this specific configuration.
@@ -15,7 +19,7 @@ EMU_BOARD=fire-24-a
 # and are rustfmt-formatted at generation time, keeping the fmt check below
 # honest.
 echo "Building onerom-config (generates formatted source)..."
-cargo build -p onerom-config
+cargo build -p "$ONEROM_CONFIG"
 
 echo "Checking formatting (cargo fmt)..."
 cargo fmt --all -- --check
@@ -26,7 +30,7 @@ echo "Running clippy (host crates)..."
 cargo clippy \
     -p onerom-app \
     -p onerom-cli \
-    -p onerom-config \
+    -p "$ONEROM_CONFIG" \
     -p onerom-database \
     -p doc-gen \
     -p onerom-fw \
@@ -46,6 +50,10 @@ cargo clippy \
     -p onerom-studio \
     -p schema-gen \
     --all-targets -- -D warnings
+
+# The host pass builds onerom-cli with its default features, Airfrog included.
+echo "Running clippy (onerom-cli without Airfrog)..."
+cargo clippy -p onerom-cli --no-default-features --all-targets -- -D warnings
 
 # onerom-fw-tester embeds the firmware emulator, so it needs CONFIG/BOARD, and
 # onerom-rbcp-tester links against onerom-fw-tester's library.  onerom-plugin-tester

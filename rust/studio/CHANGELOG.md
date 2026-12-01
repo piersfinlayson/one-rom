@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.6 - unreleased
+
+- Flashing a One ROM that another program is using over another connection fails with "One ROM is in use over another connection".
+
 ## v0.2.5 - 2026-11-08
 
 - Moves to logic shared with the CLI to combine and verify built firmware.

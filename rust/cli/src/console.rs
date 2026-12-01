@@ -10,7 +10,8 @@
 //! them to the retro system.
 //!
 //! Reading and writing use separate threads on two handles to the port, so a
-//! blocked write never blocks the display.
+//! blocked write never blocks the display. Over Airfrog the port is read and
+//! written in One ROM's RAM, by [`ram_log`].
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -24,15 +25,30 @@ use crossterm::terminal;
 use crate::args::console::{ConsoleArgs, LineEnding};
 use crate::utils::check_device_running;
 use onerom_cli::cdc::{SILENCE_TIMEOUT, find_port, open, send, stream_port};
+use onerom_cli::ram_log::{self, Port, RingPoller, RingPort, busy_line};
 use onerom_cli::{Error, Options};
 
 /// How often the raw-mode key loop checks whether the session has ended.
 const KEY_POLL: Duration = Duration::from_millis(100);
 
+/// Displayed when serial port 2 opens over Airfrog.
+pub(crate) const PORT_2_INPUT: &str = "Typed input isn't sent to serial port 2 via Airfrog";
+
+type Reader = Box<dyn Read + Send>;
+type Writer = Box<dyn Write + Send>;
+
 pub async fn cmd_console(options: &Options, args: &ConsoleArgs) -> Result<(), Error> {
     check_device_running(options, args)?;
     let device = options.device.as_ref().unwrap();
-    let capture = args.output.as_ref().map(PathBuf::from);
+
+    if ram_log::over_airfrog(device) {
+        let RingPort {
+            reader,
+            writer,
+            poller,
+        } = ram_log::open(device, Port::Serial(args.serial_port)).await?;
+        return session(args, Box::new(reader), Box::new(writer), Some(poller)).await;
+    }
 
     let port_name = find_port(device, args.serial_port)?;
     if options.verbose {
@@ -42,13 +58,27 @@ pub async fn cmd_console(options: &Options, args: &ConsoleArgs) -> Result<(), Er
     let writer = port
         .try_clone()
         .map_err(|e| Error::SerialPort(format!("Failed to open the port for writing: {e}")))?;
+    session(args, Box::new(port), Box::new(writer), None).await
+}
 
+/// Runs the console on an open port until it ends. `poller` moves the bytes
+/// of a port read in RAM.
+async fn session(
+    args: &ConsoleArgs,
+    reader: Reader,
+    writer: Writer,
+    poller: Option<RingPoller<'_>>,
+) -> Result<(), Error> {
+    let capture = args.output.as_ref().map(PathBuf::from);
     match capture.as_deref() {
         Some(path) => eprintln!(
             "Console open, writing to {} - press Ctrl-C to stop",
             path.display()
         ),
         None => eprintln!("Console open - press Ctrl-C to stop"),
+    }
+    if poller.is_some() && args.serial_port == 2 {
+        eprintln!("{PORT_2_INPUT}");
     }
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -86,24 +116,42 @@ pub async fn cmd_console(options: &Options, args: &ConsoleArgs) -> Result<(), Er
         })
     };
 
+    // A port read in RAM confirms itself when it opens, so the silence check
+    // doesn't apply.
+    let silence = match poller {
+        Some(_) => Duration::MAX,
+        None => SILENCE_TIMEOUT,
+    };
     let reported = capture.clone();
-    let reader = stop.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        stream_port(port, capture.as_deref(), SILENCE_TIMEOUT, &reader)
-    })
-    .await
-    .map_err(|e| Error::Other(format!("Failed to read from One ROM: {e}")))?;
+    let reading = stop.clone();
+    let streamed = async {
+        let result = tokio::task::spawn_blocking(move || {
+            stream_port(reader, capture.as_deref(), silence, &reading)
+        })
+        .await;
+        (result, stop.swap(true, Ordering::Relaxed))
+    };
+    let polled = async {
+        match poller {
+            Some(poller) => {
+                let busy = |extension: &str| eprintln!("{}", busy_line(extension));
+                poller.run(&stop, busy).await
+            }
+            None => Ok(()),
+        }
+    };
+    let (polled, (result, interrupted)) = tokio::join!(polled, streamed);
 
     // The session is over.  Wait for the input thread only in raw mode, where
     // it polls the stop flag and must restore the terminal first.  In line
     // mode it is blocked reading stdin and ends with the process.
-    let interrupted = stop.load(Ordering::Relaxed);
-    stop.store(true, Ordering::Relaxed);
     if interactive && args.raw {
         let _ = input.join();
     }
 
-    let copied = result?;
+    polled?;
+    let copied =
+        result.map_err(|e| Error::Other(format!("Failed to read from One ROM: {e}")))??;
     if interrupted {
         eprintln!("Console closed");
     } else {
@@ -126,7 +174,7 @@ fn stall_notice(stalled: bool) {
 }
 
 /// Send stdin unchanged.  Used when stdin is not a terminal.
-fn send_piped(port: &mut dyn serialport::SerialPort, stop: &AtomicBool) -> Result<(), Error> {
+fn send_piped(port: &mut dyn Write, stop: &AtomicBool) -> Result<(), Error> {
     let mut bytes = Vec::new();
     std::io::stdin()
         .read_to_end(&mut bytes)
@@ -136,11 +184,7 @@ fn send_piped(port: &mut dyn serialport::SerialPort, stop: &AtomicBool) -> Resul
 }
 
 /// Send stdin line by line, replacing each newline with `ending`.
-fn send_lines(
-    port: &mut dyn serialport::SerialPort,
-    ending: LineEnding,
-    stop: &AtomicBool,
-) -> Result<(), Error> {
+fn send_lines(port: &mut dyn Write, ending: LineEnding, stop: &AtomicBool) -> Result<(), Error> {
     let stdin = std::io::stdin();
     let mut stalled = false;
     let mut line = String::new();
@@ -210,7 +254,7 @@ fn key_action(key: &KeyEvent, ending: LineEnding) -> KeyAction {
 
 /// Send each key as it is pressed, with the terminal in raw mode.
 fn send_keys(
-    port: &mut dyn serialport::SerialPort,
+    port: &mut dyn Write,
     ending: LineEnding,
     echo: bool,
     stop: &AtomicBool,
@@ -223,7 +267,7 @@ fn send_keys(
 }
 
 fn key_loop(
-    port: &mut dyn serialport::SerialPort,
+    port: &mut dyn Write,
     ending: LineEnding,
     echo: bool,
     stop: &AtomicBool,
