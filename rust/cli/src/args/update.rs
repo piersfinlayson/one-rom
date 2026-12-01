@@ -65,6 +65,19 @@ pub enum UpdateCommands {
     ///   onerom update slot --slot 3 --chip 1 --image char.bin
     Slot(UpdateSlotArgs),
 
+    /// Add ROM slots after the existing slots.
+    ///
+    /// Every One ROM is built from a combination of configuration and ROM
+    /// images. This command retrieves the config and ROM images used to build
+    /// a One ROM's firmware, adds the new slots and reprograms One ROM.
+    ///
+    /// Examples:
+    ///
+    ///   onerom update add-slot --slot file=basic.bin,type=2364,cs1=active-low
+    ///
+    ///   onerom update add-slot --slot file=basic.bin,type=2364,cs1=active-low --slot file=char.bin,type=2332,cs1=active-low,cs2=active-high
+    AddSlot(UpdateAddSlotArgs),
+
     /// Add or replace a plugin keeping the rest of the configuration.
     ///
     /// Every One ROM is built from a combination of configuration and ROM
@@ -81,6 +94,17 @@ pub enum UpdateCommands {
     ///
     ///   onerom update plugin --plugin host-control
     Plugin(UpdatePluginArgs),
+
+    /// Set a ROM slot to boot from instead of using the image select jumpers.
+    ///
+    /// Requires firmware v0.8.2 or later.
+    ///
+    /// Examples:
+    ///
+    ///   onerom update boot-slot --slot 2
+    ///
+    ///   onerom update boot-slot --clear
+    BootSlot(UpdateBootSlotArgs),
 
     /// Commit the live ROM image to flash (not yet supported).
     ///
@@ -151,6 +175,24 @@ impl CommandTrait for UpdateSlotArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct UpdateAddSlotArgs {
+    /// ROM slot specification. May be repeated for multiple slots.
+    ///
+    /// For the format see '--slot' in 'onerom program --help'.
+    #[arg(long, value_name = "SPEC", required = true)]
+    pub slot: Vec<String>,
+
+    #[command(flatten)]
+    pub rebuild: RebuildArgs,
+}
+
+impl CommandTrait for UpdateAddSlotArgs {
+    fn requires_device(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Args)]
 pub struct UpdatePluginArgs {
     /// Plugin to add.
     ///
@@ -173,6 +215,24 @@ pub struct UpdatePluginArgs {
 }
 
 impl CommandTrait for UpdatePluginArgs {
+    fn requires_device(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct UpdateBootSlotArgs {
+    /// Slot to boot. For slot numbering see 'onerom inspect slots'.
+    #[arg(long, value_name = "INDEX", value_parser = parse_u8)]
+    pub slot: Option<u8>,
+
+    /// Clear the boot slot so it is selected by the image select jumpers.
+    #[arg(long)]
+    pub clear: bool,
+}
+
+impl CommandTrait for UpdateBootSlotArgs {
     fn requires_device(&self) -> bool {
         true
     }

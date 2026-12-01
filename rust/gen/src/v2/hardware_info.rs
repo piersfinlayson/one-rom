@@ -180,13 +180,7 @@ mod tests {
                 "phys pin {phys_pin} (non-signal)"
             );
         }
-        for (idx, gpios) in hw
-            .gpio_from_phys_pin
-            .iter()
-            .enumerate()
-            .take(MAX_PHYS_PINS)
-            .skip(24)
-        {
+        for (idx, gpios) in hw.gpio_from_phys_pin.iter().enumerate().skip(24) {
             assert_eq!(*gpios, [GPIO_NONE, GPIO_NONE], "phys pin {}", idx + 1);
         }
     }

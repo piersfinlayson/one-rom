@@ -9,6 +9,7 @@ Headline changes in this release:
 - One ROM can switch the slot it serves while it runs, over USB or Airfrog, with `onerom control select`.
 
 In detail:
+- A ROM slot can be set to boot from instead of using the image select jumpers. Use `onerom update boot-slot`, `--boot-slot` on `onerom program` and `onerom firmware build`, or `boot_slot` in a config.
 - Firmware:
   - Fix: serving no longer slows while plugins use USB or I2C.
 - CLI:
@@ -21,6 +22,8 @@ In detail:
   - `monitor log` over USB, where a plugin has exclusive use of the serial port, ends when another connection reads the log, for example a debug probe.
   - `program --airfrog` fails for an image Airfrog can't reach while One ROM runs, unless `--force` is used. Airfrog requires USB plugin 0.3.4 or later, with SEL_A and SEL_B reserved.
   - A command that uses One ROM while another program is using it over another connection, USB or Airfrog, fails with "One ROM is in use over another connection". `scan` ignores that One ROM with a warning.
+  - `hardware commission` includes existing commissioning instances in "Already present".
+  - Add `onerom update add-slot` which adds ROM slots to a One ROM.
   - Fix: a failed read from a One ROM is an error. Previously `scan` and `inspect info` could display the One ROM as unknown, stopped or without a serial.
 - Studio:
   - Flashing a One ROM that another program is using fails with "One ROM is in use over another connection".
@@ -41,6 +44,8 @@ In detail:
     - With firmware 0.8.2, picobootx's `ONEROM_CMD_SERVE_SLOT` switches the slot served. The picobootx extension is version 1.3.
   - slot-colour 0.1.2
     - The colour changes when the slot served is switched while One ROM runs. The RGB LED is off while no flash slot is selected.
+  - ext-flash 0.1.2
+    - Displays how long the test took.
 - Plugin APIs:
   - New: `ORA_ID_CHECK_FLASH_SLOT` reports whether a flash slot can be switched to while One ROM runs.
   - New: `ORA_ID_SET_ACTIVE_RAM_SLOT_EXT` switches the RAM slot served and sets the selected flash slot. `ORA_ID_SET_ROM_SLOT_INDEX` sets it without a switch.
@@ -58,12 +63,29 @@ To test:
 To publish:
 - Rust crates (in dependency order):
   - onerom-metadata 0.4.1
+  - onerom-gen 0.10.1
+  - onerom-app 0.5.1
   - onerom-cli 0.7.0
 - CLI bin 0.7.0
+- Studio 0.2.7
 - One ROM Lab 0.4.2
 - USB plugin 0.3.4
 - host-control plugin 0.1.8
 - slot-colour plugin 0.1.2
+
+## 2026-11-21
+
+In detail:
+- CLI:
+  - Published for 32-bit ARM Linux, including 32-bit Raspberry Pi OS.
+- Studio:
+  - Published for 32-bit ARM Linux, including 32-bit Raspberry Pi OS.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.6.1
+- CLI bin 0.6.1
+- Studio 0.2.6
 
 ## v0.8.1 - 2026-11-08
 

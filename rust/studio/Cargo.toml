@@ -1,6 +1,6 @@
 [package]
 name = "onerom-studio"
-version = "0.2.5"
+version = "0.2.7"
 edition = "2024"
 default-run = "onerom-studio"
 # Released as installers via studio-* tags, never to crates.io.
@@ -106,7 +106,9 @@ iced_runtime = "0.13"
 built = { version = "0.8", features = ["git2"] }
 embed-resource = "3"
 git2 = { version = "0.20", default-features = false }
-static_vcruntime = "2.0"
+
+[target.'cfg(all(windows, target_env = "msvc"))'.build-dependencies]
+static_vcruntime = "3.0"
 
 [lints]
 workspace = true

@@ -11,7 +11,14 @@
 - `monitor log` over USB, where a plugin has exclusive use of the serial port, ends when another connection reads the log, for example a debug probe.
 - `program --airfrog` fails for an image Airfrog can't reach while One ROM runs, unless `--force` is used. Airfrog requires USB plugin 0.3.4 or later, with SEL_A and SEL_B reserved.
 - A command that uses One ROM while another program is using it over another connection, USB or Airfrog, fails with "One ROM is in use over another connection". `scan` ignores that One ROM with a warning.
+- `hardware commission` includes existing commissioning instances in "Already present".
+- Add `update boot-slot`, and `--boot-slot` on `program` and `firmware build`, which set a ROM slot to boot from instead of using the image select jumpers.
+- Add `update add-slot` which adds ROM slots to a One ROM.
 - Fix: a failed read from a One ROM is an error. Previously `scan` and `inspect info` could display the One ROM as unknown, stopped or without a serial.
+
+## v0.6.1 - 2026-11-21
+
+- Published for 32-bit ARM Linux, including 32-bit Raspberry Pi OS.
 
 ## v0.6.0 - 2026-11-08
 

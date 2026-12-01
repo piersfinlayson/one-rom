@@ -284,7 +284,7 @@ Download the CLI from **<https://onerom.org/cli>**. Builds are provided for:
 
 - Windows — x86 64-bit and ARM 64-bit
 - macOS - a single universal build for Intel and Apple Silicon
-- Ubuntu/Debian — x86 64-bit, and ARM 64-bit (also for Raspberry Pi)
+- Ubuntu/Debian/Raspberry Pi OS — x86 64-bit, ARM 64-bit and ARM 32-bit
 
 The Windows and macOS builds are digitally signed. A sha256 checksum is published
 alongside every download so you can verify what you fetched.
@@ -295,11 +295,11 @@ executable in a folder on your `PATH`.
 **Linux** — install the `.deb` as usual, which places `onerom` on your `PATH`:
 
 ```
-sudo dpkg -i onerom-cli-x.y.z-1_amd64.deb
+sudo dpkg -i onerom-cli_x.y.z-1_amd64.deb
 ```
 
-(replace `x.y.z` with the version, e.g. `0.1.10`, and `amd64` with `arm64` for
-the ARM/Pi build).
+(replace `x.y.z` with the version, e.g. `0.1.10`, and `amd64` with `arm64` or
+`armhf` for the 64-bit or 32-bit ARM build).
 
 **Windows SmartScreen** — as a relatively new publisher, the first run may raise
 a *"Windows protected your PC"* dialog. Click **More info**, confirm the
@@ -902,9 +902,10 @@ These are rejected when used with `--no-config` or `--firmware`. When used with 
 | `--serial-override <SERIAL>` | Override the device's reported serial number. |
 | `--logging [BOOL]` (aliases `--boot-logging`) | Enable boot logging. Takes an optional boolean; bare flag means `true`. |
 | `--disable-swd [BOOL]` (aliases `--swd-disable`) | Shut SWD down before ROM serving starts, so debug port accesses to SRAM don't steal cycles from the serving DMAs. SWD is available for the whole of boot — including boot logging — and goes off until the next reset. Nothing is logged past that point, and plugins get no logging. This is not a debug lockout: the boot ROM runs before the One ROM firmware does, and BOOTSEL/PICOBOOT are unaffected. Optional boolean; bare flag means `true`. |
-| `--turbo-boot [BOOL]` | Enable turbo boot — starts serving faster by not reading the image select jumpers, so the first non-plugin slot is always the one served. More than one non-plugin slot is refused unless `--force` is provided. Optional boolean; bare flag means `true`. |
+| `--turbo-boot [BOOL]` | Enable turbo boot — starts serving faster by not reading the image select jumpers, so the first non-plugin slot is always the one served unless `--boot-slot` is provided. More than one non-plugin slot is refused unless `--boot-slot` or `--force` is provided. Optional boolean; bare flag means `true`. |
 | `--reserve-pin <PIN>` (aliases `--reserved-pin`, `--reserved_pins`) | Reserve a pin for another use, for example a pin connected to a host's reset line. Repeat for each reserved pin. Requires firmware v0.8.0 or later. See [Reserve a pin for another use](#reserve-a-pin-for-another-use). |
 | `--addr-mon-min-cs-act-ns <NS>` (alias `--addr_mon_min_cs_act_ns`) | Set the minimum time in nanoseconds chip select has to stay active for the address monitor to capture an access. A pulse slightly longer than this may also not be captured. Unset, a pulse of <!--[const:ADDR_MON_UNSET_MIN_CS_ACT_NS]-->40<!--[/]-->ns or less isn't captured, or <!--[const:ADDR_MON_UNSET_MIN_CS_ACT_NS_ALG_CS_2]-->20<!--[/]-->ns or less for a 23QL384, at the default CPU frequency of <!--[const:TARGET_FREQ_MHZ]-->150<!--[/]-->MHz. With a lower value, shorter pulses can be captured. The value may need tuning for a particular host. A per-slot value overrides it. The range is 0 to <!--[gen:MAX_ADDR_MON_MIN_CS_ACT_NS]-->2540<!--[/]-->. Requires firmware v0.8.1 or later. |
+| `--boot-slot <INDEX>` | Set a ROM slot to boot from instead of using the image select jumpers. For slot numbering see [`onerom inspect slots`](#inspect-slots). Requires firmware v0.8.2 or later. |
 
 ### Board, version and output
 
@@ -2021,7 +2022,9 @@ onerom update <COMMAND>
 |---|---|---|
 | [`firmware`](#update-firmware) | Change a One ROM's firmware version, keeping its configuration and ROM images | Yes |
 | [`slot`](#update-slot) | Replace a ROM image in a slot, keeping the configuration and the other ROM images | Yes |
+| [`add-slot`](#update-add-slot) | Add ROM slots after the existing slots | Yes |
 | [`plugin`](#update-plugin) | Add or replace a plugin keeping the rest of the configuration | Yes |
+| [`boot-slot`](#update-boot-slot) | Set a ROM slot to boot from | Yes |
 | [`commit`](#update-commit) | Commit the live ROM image to flash **(not yet supported)** | Yes |
 
 ### update firmware
@@ -2074,6 +2077,21 @@ onerom update slot --slot 3 --chip 1 --image char.bin
 | `--image <FILE>` | ROM image file or http(s) URL. Required. |
 | `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
 
+### update add-slot
+
+Add ROM slots after the existing slots. The existing slots are unchanged.
+
+```
+onerom update add-slot --slot file=basic.bin,type=2364,cs1=active-low
+onerom update add-slot --slot file=basic.bin,type=2364,cs1=active-low \
+    --slot file=char.bin,type=2332,cs1=active-low,cs2=active-high
+```
+
+| Option | Description |
+|---|---|
+| `--slot <SPEC>` | ROM slot specification. May be repeated for multiple slots. See [ROM slot specification](#rom-slot-specification). Required. |
+| `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
+
 ### update plugin
 
 Add or replace a plugin keeping the rest of the configuration.
@@ -2091,6 +2109,24 @@ onerom update plugin --plugin host-control
 |---|---|
 | `--plugin <SPEC>` | Plugin to add. See [Plugin specification](#plugin-specification). Required. |
 | `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
+
+### update boot-slot
+
+Set a ROM slot to boot from instead of using the image select jumpers.
+
+Requires firmware v0.8.2 or later.
+
+```
+onerom update boot-slot --slot 2
+onerom update boot-slot --clear
+```
+
+| Option | Description |
+|---|---|
+| `--slot <INDEX>` | Slot to boot. For slot numbering see [`onerom inspect slots`](#inspect-slots). |
+| `--clear` | Clear the boot slot so it is selected by the image select jumpers. |
+
+One of `--slot` and `--clear` is required.
 
 ### update commit
 
@@ -2618,8 +2654,8 @@ The configuration options mirror [`program`](#program): `--config` (`-j`),
 `--slot`, `--plugin`, `--no-plugin`, `--config-name`, `--config-description`, `--save-config`,
 `--no-config`, and the per-device overrides `--instance-name`,
 `--serial-override`, `--logging`, `--disable-swd`, `--turbo-boot`,
-`--reserve-pin` and `--addr-mon-min-cs-act-ns`. `--no-config` can't be used
-with `--config`, `--slot` or a per-device override. Build-specific options:
+`--reserve-pin`, `--addr-mon-min-cs-act-ns` and `--boot-slot`. `--no-config`
+can't be used with `--config`, `--slot` or a per-device override. Build-specific options:
 
 | Option | Description |
 |---|---|
@@ -3090,13 +3126,7 @@ reverts One ROM's flash.
 
 ## self
 
-Check for, and download, new releases of the CLI itself. This is the CLI's own
-release channel — the binaries published at <https://onerom.org/cli> — and is
-separate from the One ROM firmware releases [`firmware
-releases`](#firmware-releases) lists.
-
-Nothing here runs unless you ask for it: the CLI performs no update check of its
-own accord, and neither command installs anything.
+Check for and download new releases of the CLI from <https://onerom.org/cli>.
 
 ```
 onerom self check
@@ -3112,17 +3142,6 @@ Compare this build against the newest release published for this platform.
 ```
 onerom self check
 ```
-
-This command takes no options.
-
-It displays the running version, then one of three things:
-- that this is the latest release
-- that a newer one is available, with how to get it
-— for a build made from source, that this build is newer than anything published.
-
-Finding an update is not an error: the exit code is 0 in all three cases. A
-non-zero exit means the check itself failed, such as an unreachable images
-server, so a script can tell "no update" from "could not tell".
 
 ### self download
 
@@ -3140,34 +3159,22 @@ onerom self download --target all --path ./dist
 | `--version <VERSION>` | Version to download (e.g. `0.3.0`). Defaults to the latest release. |
 | `--target <TARGET>` | Platform to download for, as a target triple. Defaults to this machine's. `all` downloads every platform's artifact for the version, and requires `--path`. |
 | `--output, -o <FILE>` (alias `--out`) | Output file path. Defaults to the published filename. Conflicts with `--path`. |
-| `--path <DIR>` | Output directory, using the published filename. Conflicts with `--output`. |
+| `--path <DIR>` | Output directory to store the downloaded file in. Conflicts with `--output`. |
 | `--force, -f` | Overwrite an existing file. |
 
-The downloaded file is checked against the SHA-256 published alongside it; a
-mismatch is reported and the download discarded. That digest comes from the same
-server as the file, so it catches a corrupted or truncated download rather than
-a compromised server — it is not a signature. The Windows and macOS builds are
-digitally signed, and that signature is what your OS checks when you run them.
+The downloaded file is checked against its SHA-256. The Windows and macOS builds are
+digitally signed.
 
-The published filename already carries the version and architecture, so it is
-the default name in both the current directory and a `--path` directory. Every
-output path is checked before anything is downloaded, so an existing file or a
-missing directory fails immediately rather than part-way through a `--target
-all` run.
+Platform names are target triples:
 
-Platform names are the Rust target triples the manifest publishes:
-`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
-`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, and
-`universal-apple-darwin`. The last is not a real triple: the macOS build is a
-universal binary covering both Apple architectures. Naming an unknown one lists
-what is published.
+- `x86_64-unknown-linux-gnu`
+- `aarch64-unknown-linux-gnu`
+- `arm-unknown-linux-gnueabihf`
+- `x86_64-pc-windows-msvc`
+- `aarch64-pc-windows-msvc`
+- `universal-apple-darwin`
 
-`--target` is there to fetch a build for a machine other than this one — the
-ARM `.deb` for a Raspberry Pi, say, from a desktop. When the artifact is not for
-this platform, no install step is displayed, since the local one would not apply.
-
-Nothing is installed and the running `onerom` is not replaced. Install what was
-downloaded the same way you would install it from the website — see
+The release is not installed.  Do that manually — see
 [Installation](#installation).
 
 ---
@@ -3205,7 +3212,8 @@ onerom reboot
 
 ## ROM slot specification
 
-Used by `--slot` in [`program`](#program) and [`firmware build`](#firmware-build).
+Used by `--slot` in [`program`](#program), [`firmware build`](#firmware-build)
+and [`update add-slot`](#update-add-slot).
 Repeat `--slot` once per slot. Comma-separated `key=value` pairs:
 
 ```
