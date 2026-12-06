@@ -32,6 +32,7 @@ fn found(n: u8) -> FoundAirfrog {
         } else {
             format!("airfrog-{n}.local")
         },
+        configured_hostname: None,
         address: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20 + n)),
     }
 }
