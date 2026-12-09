@@ -95,6 +95,8 @@ dependencies = [
 [[package]]
 name = "airfrog-cli"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b55bed81752c520bf721bf81a7e8c4c02062f51ada316e5c21b60c545e4a8cc"
 dependencies = [
  "airfrog-client",
  "base64",
@@ -125,6 +127,8 @@ dependencies = [
 [[package]]
 name = "airfrog-client"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c5c892f8af8f17a8c4c841283dec8fd30541717f76a7c26889afb09d3c14bcd"
 dependencies = [
  "base64",
  "getrandom 0.4.3",
@@ -3958,6 +3962,8 @@ dependencies = [
 [[package]]
 name = "picoboot-airfrog"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25834d6244512b2b3213798aa6dea6d93a71197815ed90e9c0214488d8404460"
 dependencies = [
  "airfrog-client",
  "log",

@@ -601,7 +601,8 @@ uint8_t ffi_rom_slot_type(uint8_t index) {
     return (uint8_t)slot_at(index)->slot_type;
 }
 
-uint16_t ffi_rom_slot_overrides(uint8_t index, uint8_t *out) {
+uint16_t ffi_rom_slot_overrides(uint8_t index,
+                                uint8_t out[FFI_ROM_SLOT_BYTES_MAX]) {
     const onerom_firmware_overrides_t *overrides = slot_at(index)->firmware_overrides;
     if (overrides == NULL) {
         return 0;
@@ -610,7 +611,8 @@ uint16_t ffi_rom_slot_overrides(uint8_t index, uint8_t *out) {
     return sizeof(*overrides);
 }
 
-uint16_t ffi_rom_slot_alg_part(uint8_t index, uint8_t part, uint8_t *out) {
+uint16_t ffi_rom_slot_alg_part(uint8_t index, uint8_t part,
+                               uint8_t out[FFI_ROM_SLOT_BYTES_MAX]) {
     assert(part < ALG_PARTS);
     const onerom_rom_slot_t *slot = slot_at(index);
     assert(slot->alg != NULL);
@@ -623,7 +625,8 @@ uint16_t ffi_rom_slot_alg_part(uint8_t index, uint8_t part, uint8_t *out) {
     return len;
 }
 
-uint16_t ffi_rom_slot_pin_map(uint8_t index, uint8_t rom, uint8_t *out) {
+uint16_t ffi_rom_slot_pin_map(uint8_t index, uint8_t rom,
+                              uint8_t out[FFI_ROM_SLOT_BYTES_MAX]) {
     const onerom_rom_slot_t *slot = slot_at(index);
     assert(rom < slot->rom_count);
     if (slot->roms[rom]->pin_map == NULL) {
