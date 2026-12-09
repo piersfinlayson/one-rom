@@ -47,6 +47,10 @@ fire-32-a    onerom-config/test/32-min-cs-act-hm7641.json
 fire-32-b    onerom-config/test/32-min-cs-act.json
 fire-40-b    onerom-config/test/40-min-cs-act.json
 
+# The USB plugin's I2C slave, which is on only where the config reserves two
+# image select pins that are an I2C pair.
+fire-28-c    onerom-config/test/28-i2c-27xxx.json
+
 # One build with the logging options off.  A log category cannot be turned off
 # at runtime - ORA_ID_LOG_CATEGORY_ENABLED only reports - so this build is the
 # only thing that reaches the code that runs when one is.
