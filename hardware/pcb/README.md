@@ -46,9 +46,9 @@ Sometimes your PCB manufacturer/assembler may be out of stock of a particular co
 
 The RP2354B can be replaced with the RP2350B _if the design supports external flash and it is populated with the correct resistors present/missing_.
 
-Some designs, such as fire-40-c, have hardware support for both external flash plus an RP2354B, so two lots of flash.  Fabricating this option requires the correct 0R resistors to be populated/not populated.  See the board schematic for more details.
+Some designs, such as fire-40-c, have hardware support for both external flash plus an RP2354B, so two lots of flash.  Fabricating this option requires the correct 0R resistors to be populated/not populated.  See the board schematic for more details.  fire-40-b and fire-40-c have BOM/POS files for a large (4MB) One ROM.
 
-**The external flash option has not been tested on the current recommended designs.**
+**An RP2350B with external flash has not been tested on every current recommended design.**
 
 In some cases, alternative BOM/POS files are already provided for some alternative components.  In other cases, you may need to edit the BOM/POS files yourself to substitute the alternative component.  _Always_ double check component values, part numbers and placement before ordering.
 
