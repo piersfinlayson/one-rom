@@ -106,6 +106,8 @@ dependencies = [
 [[package]]
 name = "airfrog-cli"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b55bed81752c520bf721bf81a7e8c4c02062f51ada316e5c21b60c545e4a8cc"
 dependencies = [
  "airfrog-client",
  "base64 0.22.1",
@@ -117,7 +119,7 @@ dependencies = [
  "libc",
  "log",
  "md-5",
- "onerom-config 0.7.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "onerom-config",
  "picoboot",
  "picoboot-airfrog",
  "picoboot-nusb",
@@ -136,6 +138,8 @@ dependencies = [
 [[package]]
 name = "airfrog-client"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c5c892f8af8f17a8c4c841283dec8fd30541717f76a7c26889afb09d3c14bcd"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -151,10 +155,14 @@ dependencies = [
 [[package]]
 name = "airfrog-ext-api"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cffb7d296d73e6789acf239f14b85499cefc43024f9e2837b87ee47f0d8edb74"
 
 [[package]]
 name = "airfrog-fake"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02d3fe421f0f872c7093e46084f59aed57e0d36d36907485ec1d106ae4597850"
 dependencies = [
  "airfrog-ext-api",
  "base64 0.22.1",
@@ -2933,7 +2941,7 @@ dependencies = [
  "clap",
  "env_logger",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw",
  "onerom-gen",
  "onerom-metadata",
@@ -5036,7 +5044,7 @@ version = "0.5.1"
 dependencies = [
  "ed25519-dalek",
  "hex",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw-parser",
  "onerom-gen",
  "onerom-metadata",
@@ -5072,7 +5080,7 @@ dependencies = [
  "log",
  "nusb",
  "onerom-app",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw",
  "onerom-fw-parser",
  "onerom-gen",
@@ -5108,16 +5116,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "onerom-config"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "028843132466e1255f4ea2cba3274e23a6988d18f3b540eb764ee04d86d2dc70"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "onerom-database"
 version = "0.1.2"
 dependencies = [
@@ -5136,7 +5134,7 @@ dependencies = [
  "bytes",
  "hex",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-gen",
  "reqwest",
  "serde",
@@ -5154,7 +5152,7 @@ name = "onerom-fw-emulator"
 version = "0.1.0"
 dependencies = [
  "bindgen",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw-driver",
 ]
 
@@ -5163,7 +5161,7 @@ name = "onerom-fw-geometry"
 version = "0.1.0"
 dependencies = [
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw-driver",
  "onerom-gen",
 ]
@@ -5176,7 +5174,7 @@ dependencies = [
  "deku 0.19.1",
  "esp-println",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-gen",
  "onerom-metadata",
  "serde",
@@ -5189,7 +5187,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw",
  "onerom-fw-emulator",
  "onerom-fw-geometry",
@@ -5203,7 +5201,7 @@ dependencies = [
 name = "onerom-gen"
 version = "0.10.1"
 dependencies = [
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-metadata",
  "schemars",
  "serde",
@@ -5233,7 +5231,7 @@ dependencies = [
  "log",
  "once_cell",
  "onerom-app",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-lab-bus",
  "onerom-lab-metadata",
  "onerom-metadata",
@@ -5255,7 +5253,7 @@ dependencies = [
 name = "onerom-lab-bus"
 version = "0.1.0"
 dependencies = [
- "onerom-config 0.7.2",
+ "onerom-config",
  "pio",
 ]
 
@@ -5264,7 +5262,7 @@ name = "onerom-lab-metadata"
 version = "0.2.0"
 dependencies = [
  "hashbrown 0.17.1",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-metadata",
  "onerom-metadata-gen",
  "serde",
@@ -5277,7 +5275,7 @@ version = "0.2.0"
 dependencies = [
  "airfrog-rpc",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-lab-metadata",
  "onerom-metadata",
 ]
@@ -5286,7 +5284,7 @@ dependencies = [
 name = "onerom-lens"
 version = "0.1.0"
 dependencies = [
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw-emulator",
  "onerom-fw-geometry",
  "onerom-gen",
@@ -5298,7 +5296,7 @@ name = "onerom-metadata"
 version = "0.4.1"
 dependencies = [
  "hashbrown 0.17.1",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-metadata-gen",
  "pico-otp",
  "serde",
@@ -5312,7 +5310,7 @@ dependencies = [
 name = "onerom-metadata-gen"
 version = "0.2.0"
 dependencies = [
- "onerom-config 0.7.2",
+ "onerom-config",
  "serde",
  "toml",
 ]
@@ -5343,7 +5341,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw-emulator",
  "onerom-fw-tester",
  "onerom-gen",
@@ -5366,7 +5364,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-metadata",
  "piers-rocks-signing-server",
  "pkcs8",
@@ -5398,7 +5396,7 @@ dependencies = [
  "log",
  "onerom-app",
  "onerom-cli",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw",
  "onerom-fw-parser",
  "onerom-gen",
@@ -5426,7 +5424,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "log",
- "onerom-config 0.7.2",
+ "onerom-config",
  "onerom-fw-emulator",
  "onerom-gen",
  "onerom-metadata",
@@ -5727,6 +5725,8 @@ dependencies = [
 [[package]]
 name = "picoboot-airfrog"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25834d6244512b2b3213798aa6dea6d93a71197815ed90e9c0214488d8404460"
 dependencies = [
  "airfrog-client",
  "log",

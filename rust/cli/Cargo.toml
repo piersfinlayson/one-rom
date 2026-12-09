@@ -35,9 +35,9 @@ onerom-metadata = { workspace = true }
 
 picoboot = { version = "0.4.0", features = ["reader"] }
 picoboot-nusb = { version = "0.1.0", features = ["tokio"] }
-airfrog-cli = { version = "0.1.0", path = "../../../airfrog-v2/rust/airfrog-cli", features = ["recovery"], optional = true }
-airfrog-client = { version = "0.1.0", path = "../../../airfrog-v2/rust/airfrog-client", optional = true }
-picoboot-airfrog = { version = "0.1.0", path = "../../../airfrog-v2/rust/picoboot-airfrog", optional = true }
+airfrog-cli = { version = "0.1.0", features = ["recovery"], optional = true }
+airfrog-client = { version = "0.1.0", optional = true }
+picoboot-airfrog = { version = "0.1.0", optional = true }
 
 base64 = { version = "0.22" }
 bytes = "1.10"
@@ -95,7 +95,7 @@ onerom-lab-metadata = { workspace = true }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 # The fake Airfrog in the unit tests.
-airfrog-fake = { path = "../../../airfrog-v2/rust/airfrog-fake" }
+airfrog-fake = "0.1.0"
 
 # Cargo deb metadata for building Linux deb packages
 [package.metadata.deb]
