@@ -1,6 +1,6 @@
 # CLI Changelog
 
-## v0.7.0 - unreleased
+## v0.7.0 - 2026-12-10
 
 - `control select` switches the slot One ROM serves while it runs, over USB or Airfrog. It requires firmware 0.8.2 and USB plugin 0.3.4.
 - `--airfrog` manages One ROM over WiFi via Airfrog, with `--airfrog-password` for Airfrog's password. `scan --network` displays the One ROMs connected via Airfrog on the local network.

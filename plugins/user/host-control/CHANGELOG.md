@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.8] - unreleased
+## [0.1.8] - 2026-12-10
 
 Implements RBCP 0.1.5.
 - Supports the `GET_SERVED_SLOT_INFO` command.

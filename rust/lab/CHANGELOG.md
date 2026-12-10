@@ -1,6 +1,6 @@
 # Lab Changelog
 
-## v0.4.2 - unreleased
+## v0.4.2 - 2026-12-10
 
 - `F` sends RBCP frames to a One ROM, in RBCP's command mode or command-response mode, and displays the responses.
 - REBOOT2's delay now starts when the command is received instead of after the host reads the reply, matching the RP2350 bootloader.

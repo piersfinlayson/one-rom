@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.4] - unreleased
+## [0.3.4] - 2026-12-10
 
 Requires firmware 0.8.1.
 

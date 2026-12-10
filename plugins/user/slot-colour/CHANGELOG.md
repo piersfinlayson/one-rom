@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.2] - unreleased
+## [0.1.2] - 2026-12-10
 
 The colour changes when the slot served is switched while One ROM runs. The
 RGB LED is off while no flash slot is selected.

@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.7 - unreleased
+## v0.2.7 - 2026-12-10
 
 - Supports `boot_slot` in ROM configs, which sets a ROM slot to boot from instead of using the image select jumpers.
 - Flashing a One ROM that another program is using over another connection fails with "One ROM is in use over another connection".
