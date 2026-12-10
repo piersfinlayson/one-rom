@@ -2,11 +2,13 @@
 
 All notable changes between versions are documented in this file.
 
-## v0.8.2 - unreleased
+## v0.8.2 - 2026-12-10
 
 Headline changes in this release:
+- One ROM can be configured to ignore the image select jumpers and boot a specific slot using the CLI `--boot-slot` option.
 - One ROM supports management via I2C, including over WiFi using Airfrog.
 - One ROM can switch the slot it serves while it runs, over USB or Airfrog, with `onerom control select`.
+- The new version of the host-control plugin fixes some crashes in the v0.8.1 version.
 
 In detail:
 - A ROM slot can be set to boot from instead of using the image select jumpers. Use `onerom update boot-slot`, `--boot-slot` on `onerom program` and `onerom firmware build`, or `boot_slot` in a config.
@@ -37,7 +39,7 @@ In detail:
     - Requires firmware 0.8.2.
     - Implements RBCP 0.1.5, which adds `GET_SERVED_SLOT_INFO`.
     - `LOAD_SLOT` and `LOAD_AND_EXIT` fail for a slot set up differently from the booted slot.
-    - Fix: host-control ran out of stack at the first `SET_AUX` and stopped responding.
+    - Fix: host-control ran out of stack at the first `SET_AUX` (and likely other requests) and stopped responding.
   - USB 0.3.4
     - Requires firmware 0.8.1.
     - An I2C host, for example Airfrog, can control and program One ROM over I2C using two One ROM header pins. Only ORICP's Normal bus mode is supported, not Knock mode.
@@ -53,12 +55,6 @@ In detail:
   - Changed: the LED timer interrupt runs on core 1.
 - Runtime info:
   - `rom_slot_index` changes when the slot served is switched, and is 0xFF where the image served isn't a flash slot. New: `boot_slot_index` is the slot One ROM booted with. `current_rom_slot` is the slot providing the serving configuration, which doesn't change while One ROM runs. Runtime info is version 5 and 120 bytes.
-
-To test:
-- host-control on a C64 and an Amiga:
-  - LED tester: every LED mode.
-  - Aux I/O tester: drive a pin, then `R`.
-  - Reliability meter: no commands lost, with the display off on the C64.
 
 To publish:
 - Rust crates (in dependency order):
