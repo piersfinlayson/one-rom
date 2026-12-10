@@ -156,6 +156,8 @@ mod tests {
             unrecognised: false,
             device: None,
             vid_pid: Vec::new(),
+            #[cfg(feature = "airfrog")]
+            airfrog: None,
         }
     }
 

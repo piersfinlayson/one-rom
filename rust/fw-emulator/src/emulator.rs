@@ -617,9 +617,10 @@ impl Emulator {
         unsafe { ffi::stub_set_rom_reboot_fails(u8::from(fails)) };
     }
 
-    /// The serving algorithms and address window the current ROM slot runs.
+    /// The serving algorithms and address window of the slot One ROM serves
+    /// with, which `current_rom_slot` points at.
     ///
-    /// `None` before a slot is being served.  Read from the live slot config,
+    /// `None` without a serving configuration.  Read from the live slot config,
     /// so it is what the firmware is actually running rather than a host-side
     /// re-derivation that could drift from it.
     pub fn serving_alg(&self) -> Option<ServingAlg> {
@@ -944,7 +945,8 @@ impl Emulator {
     ///
     /// The plugin slots read their flash addresses from the metadata's table so
     /// the metadata must have at least two slots. A test puts back the
-    /// addresses it moves.
+    /// addresses it moves.  `current_rom_slot` points into the metadata's own
+    /// table, which this doesn't touch.
     pub fn install_plugin_slots() {
         unsafe { ffi::ffi_install_plugin_slots() };
     }
@@ -976,6 +978,16 @@ impl Emulator {
     /// The metadata must have at least three slots.
     pub fn overlay_plugin_slots() {
         unsafe { ffi::ffi_overlay_plugin_slots() };
+    }
+
+    /// Set the metadata's boot slot override. Outlives a boot.
+    pub fn set_boot_slot_override(boot_slot: u8) {
+        unsafe { ffi::ffi_set_boot_slot_override(boot_slot) };
+    }
+
+    /// Outlives a boot.
+    pub fn set_turbo_boot(turbo_boot: bool) {
+        unsafe { ffi::ffi_set_turbo_boot(u8::from(turbo_boot)) };
     }
 
     pub fn set_plugin_boot_slot_addr(index: u8, addr: u32) {
@@ -1056,11 +1068,19 @@ impl Emulator {
         unsafe { ffi::ffi_user_plugin_to_launch(system_launched as u8) != 0 }
     }
 
+    /// The args the firmware launches a plugin with.  They are built in a
+    /// structure of 0xFF bytes, so a field left unwritten reads 0xFF.
     pub fn plugin_entry_args(
         plugin_type: ffi::ora_plugin_type_t,
         entry_flags: u8,
+        boot_slot: u8,
     ) -> ffi::ora_entry_args_t {
-        unsafe { *ffi::plugin_entry_args(plugin_type, entry_flags) }
+        let mut args = std::mem::MaybeUninit::<ffi::ora_entry_args_t>::uninit();
+        unsafe {
+            args.as_mut_ptr().write_bytes(0xFF, 1);
+            ffi::plugin_entry_args(plugin_type, entry_flags, boot_slot, args.as_mut_ptr());
+            args.assume_init()
+        }
     }
 
     pub fn plugin_boot_slot(num_plugins: u8) -> Option<u8> {
@@ -1289,6 +1309,41 @@ impl Emulator {
             unsafe { ffi::epio_update_from_apio(self.epio_or_panic()) };
         }
         result
+    }
+
+    /// `ORA_ID_SET_ACTIVE_RAM_SLOT_EXT`.  Applies the switch to epio, as
+    /// [`Self::set_active_ram_slot`] does.
+    pub fn set_active_ram_slot_ext(&self, ram_slot: u8, flash_slot: u8, flags: u32) -> OraResult {
+        let result = OraResult::from(plugin_call!(
+            ffi::api_id_t_ORA_ID_SET_ACTIVE_RAM_SLOT_EXT,
+            ffi::ora_set_active_ram_slot_ext_fn_t,
+            ram_slot,
+            flash_slot,
+            flags
+        ));
+        if result.is_ok() {
+            unsafe { ffi::epio_update_from_apio(self.epio_or_panic()) };
+        }
+        result
+    }
+
+    /// `ORA_ID_SET_ROM_SLOT_INDEX`.
+    pub fn set_rom_slot_index(&self, flash_slot: u8) -> OraResult {
+        OraResult::from(plugin_call!(
+            ffi::api_id_t_ORA_ID_SET_ROM_SLOT_INDEX,
+            ffi::ora_set_rom_slot_index_fn_t,
+            flash_slot
+        ))
+    }
+
+    /// `ORA_ID_CHECK_FLASH_SLOT`.
+    pub fn check_flash_slot(&self, flash_slot: u8, flags: u32) -> OraResult {
+        OraResult::from(plugin_call!(
+            ffi::api_id_t_ORA_ID_CHECK_FLASH_SLOT,
+            ffi::ora_check_flash_slot_fn_t,
+            flash_slot,
+            flags
+        ))
     }
 
     pub fn get_flash_slot_count(&self, flags: u32) -> u8 {

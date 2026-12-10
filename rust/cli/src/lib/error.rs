@@ -41,9 +41,9 @@ fn reason_line(reason: &Option<String>) -> String {
 
 fn slot_range(slots: usize) -> String {
     match slots {
-        0 => "There aren't any ROM slots.".to_string(),
-        1 => "There is one ROM slot, slot 0.".to_string(),
-        _ => format!("The ROM slots are 0 to {}.", slots - 1),
+        0 => "No ROM slots found".to_string(),
+        1 => "Valid slot: 0".to_string(),
+        _ => format!("Valid slots: 0-{}", slots - 1),
     }
 }
 
@@ -60,6 +60,30 @@ fn chip_range(chips: usize) -> String {
 pub enum Error {
     #[error("Hit an error accessing USB:\n  {0}")]
     Usb(String),
+
+    #[error("Hit an error accessing Airfrog {host}:\n  {reason}")]
+    Airfrog { host: String, reason: String },
+
+    #[error(
+        "Hit an error accessing Airfrog {0}:\n  One ROM not responding\n  Use '{hint}' to reset One ROM into its bootloader.",
+        hint = hint::airfrog_reboot_stopped(.0)
+    )]
+    AirfrogNoOneRom(String),
+
+    #[error(
+        "Airfrog {0} is password-protected.\n  Use --airfrog-password to provide the password."
+    )]
+    AirfrogPasswordRequired(String),
+
+    /// The Airfrog password prompt was answered with nothing, Escape or
+    /// Ctrl-C.  Displayed alone, as airfrog-cli displays it.
+    #[error("No password provided.")]
+    AirfrogNoPassword,
+
+    #[error(
+        "Programming this image would make One ROM unmanageable via Airfrog. Use the USB plugin 0.3.4 or later and reserve SEL_A and SEL_B, or use --force."
+    )]
+    AirfrogUnmanageable,
 
     #[error("No One ROMs found")]
     NoDevices,
@@ -82,6 +106,11 @@ pub enum Error {
 
     #[error("{0}")]
     Other(String),
+
+    /// A failure the command has displayed.  The CLI exits with a failure
+    /// without displaying more.
+    #[error("")]
+    Reported,
 
     #[error("Unknown board type: {0}\n  Known board types: {1}")]
     InvalidBoard(String, String),
@@ -119,7 +148,7 @@ pub enum Error {
     #[error("Couldn't read {what}.\n  {reason}")]
     ReadBack { what: String, reason: String },
 
-    #[error("There isn't a ROM slot {slot}.\n  {}", slot_range(*slots))]
+    #[error("Invalid slot: {slot}\n  {}", slot_range(*slots))]
     NoSlot { slot: usize, slots: usize },
 
     #[error("Slot {slot} doesn't have a ROM image.")]
@@ -231,8 +260,24 @@ pub enum Error {
     )]
     LogSilent(f32),
 
-    #[error("One ROM's log wasn't found in its RAM.\n  {0}")]
-    LogNotFound(String),
+    /// A port read in One ROM's RAM isn't where its control block says.
+    /// Contains the port, for example `serial port 1` or `log`.
+    #[error("One ROM's {0} wasn't found in its memory.\n  Reboot One ROM and try again.")]
+    PortNotInMemory(String),
+
+    /// The firmware doesn't provide the address of the control block a port
+    /// read in RAM is found from. Contains the port.
+    #[error(
+        "Reading One ROM's {0} requires newer firmware.\n  Use 'onerom update firmware' to update it."
+    )]
+    PortNeedsNewerFirmware(String),
+
+    /// Another host moved an offset of a port the CLI reads in One ROM's RAM.
+    /// Contains the port.
+    #[error(
+        "One ROM's {0} is in use over another connection, for example USB or a debug probe.\n  Close that connection and try again."
+    )]
+    PortInUse(String),
 
     #[error(
         "The operation attempted to access an unsupported memory region\n  Address {0:#010x}, length {1:#010x}"
@@ -536,6 +581,41 @@ pub enum Error {
         "This One ROM's firmware predates standby.\n  {0}\n  Its USB system plugin supports standby but its firmware does not.\n  Update the device to One ROM firmware v0.8.0 or later."
     )]
     FirmwareTooOldForStandby(String),
+
+    #[error(
+        "This One ROM's USB system plugin can't switch slots while One ROM runs.\n  {detail}\n  Reprogram it with USB system plugin 0.3.4 or later, for example:\n    {usb}",
+        detail = .0,
+        usb = hint::PROGRAM_WITH_USB
+    )]
+    PluginTooOldForSlotSwitch(String),
+
+    #[error(
+        "This One ROM's firmware can't switch slots while One ROM runs.\n  {0}\n  Update the device to One ROM firmware v0.8.2 or later."
+    )]
+    FirmwareTooOldForSlotSwitch(String),
+
+    #[error(
+        "Slot {0} doesn't exist or has no image.\n  Use '{slots}' to see the slots.",
+        slots = hint::INSPECT_SLOTS
+    )]
+    SlotNotServable(u8),
+
+    #[error(
+        "Slot {0} is set up differently from the slot One ROM started with.\n  Its chip type, chip selects or firmware settings differ. To switch to it anyway, with the settings of the slot One ROM started with, use:\n    {allow}",
+        allow = hint::select_slot_allowing(*.0, "--allow-mismatch")
+    )]
+    SlotServedDifferently(u8),
+
+    #[error(
+        "Slot {0} holds a different size of ROM from the slot One ROM started with, so One ROM can't switch to it while running."
+    )]
+    SlotSizeDiffers(u8),
+
+    #[error(
+        "One ROM can only hold one ROM this size, so switching would copy slot {0} over the ROM in use.\n  The machine may read a mix of old and new data during the copy. To switch anyway, use:\n    {allow}",
+        allow = hint::select_slot_allowing(*.0, "--allow-overwrite")
+    )]
+    OneRamSlot(u8),
 
     #[error(
         "This One ROM cannot hold a GPIO for a bounded period.\n  {0}\n  Update the device to One ROM firmware v0.7.1 or later, or omit --hold."
@@ -1058,6 +1138,15 @@ impl Error {
     pub fn io(path: impl AsRef<std::path::Path>, e: std::io::Error) -> Self {
         Self::Io(format!("{}: {e}", path.as_ref().display()))
     }
+
+    /// The failure as the CLI displays it.
+    pub fn displayed(&self) -> String {
+        if matches!(self, Self::AirfrogNoPassword) {
+            self.to_string()
+        } else {
+            format!("Failed to execute command.\n{self}")
+        }
+    }
 }
 
 /// Phase 2 left `DecodeError` local to `picobootx.rs` so that module stays a
@@ -1196,6 +1285,19 @@ impl From<onerom_app::CommissionError> for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// W2: an empty Airfrog password prompt displays its line alone.
+    #[test]
+    fn no_password_is_displayed_alone() {
+        assert_eq!(
+            Error::AirfrogNoPassword.displayed(),
+            "No password provided."
+        );
+        assert_eq!(
+            Error::AirfrogPasswordRequired("airfrog.local".to_string()).displayed(),
+            "Failed to execute command.\nAirfrog airfrog.local is password-protected.\n  Use --airfrog-password to provide the password."
+        );
+    }
 
     use onerom_metadata::OTP_COMMISSIONING_AREA_FIRST_ROW;
     use onerom_metadata::otp::{CommissioningArea, CommissioningValues, NewCommissioningInstance};

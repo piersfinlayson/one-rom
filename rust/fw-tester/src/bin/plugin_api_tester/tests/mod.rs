@@ -2,6 +2,7 @@
 //
 // MIT License
 
+pub mod check_slot;
 pub mod claim;
 pub mod claim_hw;
 pub mod commissioning;
@@ -16,6 +17,7 @@ pub mod peer;
 pub mod platform;
 pub mod reboot;
 pub mod reprogram;
+pub mod slot_record;
 pub mod slots;
 pub mod standby;
 pub mod state;

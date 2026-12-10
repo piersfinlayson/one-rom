@@ -2,7 +2,8 @@
 //
 // MIT licence
 
-//! One ROM Lab - querying a One ROM in the socket over RBCP
+//! One ROM Lab - querying a One ROM in the socket over RBCP, and sending it
+//! RBCP frames
 //!
 //! The One ROM under test runs the host-control plugin. Lab is the RBCP host,
 //! reading the ROM the One ROM serves.
@@ -17,7 +18,9 @@ use onerom_metadata::{
     OTP_COMMISSIONING_AREA_FIRST_ROW, OTP_COMMISSIONING_AREA_LAST_ROW, OTP_STORE_VERSION,
     metadata_key,
 };
-use onerom_rbcp_host::{AsciiField, BootSlot, Bus, Config, Error, ProtocolVersion, Session};
+use onerom_rbcp_host::{
+    AsciiField, BootSlot, Bus, Config, Error, ProtocolVersion, Session, command_mode,
+};
 
 use crate::rom::RomReader;
 
@@ -149,6 +152,135 @@ fn instance<B: Bus>(session: &mut Session<'_, B>) -> Result<CommissioningInstanc
         .current()
         .cloned()
         .ok_or(failed)
+}
+
+/// The RBCP mode `F` sends its frames in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameMode {
+    Command,
+    Response,
+}
+
+/// One of `F`'s frames.
+pub enum Frame {
+    /// The group, command and arguments. `data` is how many bytes of response
+    /// data to read, and `wait` whether to read a response at all.
+    Bytes {
+        bytes: Vec<u8>,
+        data: usize,
+        wait: bool,
+    },
+    /// EXIT_CMD_RESP_RESTORE with the header from before command-response
+    /// mode was entered.
+    Restore,
+}
+
+/// What became of a frame.
+pub enum Outcome {
+    /// The device reported success, with the response data asked for.
+    Ok(Vec<u8>),
+    /// The device reported failure.
+    Failed,
+    /// Nothing was read back.
+    Sent,
+    /// The device didn't complete the frame. Nothing after it was sent.
+    Lost(Error),
+}
+
+/// What an `F` exchange did.
+pub struct Exchange {
+    /// The device's protocol version, where command-response mode was entered.
+    pub version: Option<ProtocolVersion>,
+    /// Why command-response mode wasn't entered.
+    pub enter: Option<Error>,
+    /// One for each frame sent, in order.
+    pub outcomes: Vec<Outcome>,
+}
+
+/// Sends `frames` to the One ROM in the socket in `mode`, in one bus session,
+/// with the back-channel `bch_size` bytes.
+///
+/// `reader` must have had `begin_read(bit_mode)` called.
+pub fn send_frames(
+    reader: &mut RomReader,
+    board: Board,
+    bit_mode: u8,
+    mode: FrameMode,
+    frames: &[Frame],
+    bch_size: u16,
+) -> Exchange {
+    let mut bus = LabBus {
+        reader,
+        mode: bit_mode,
+    };
+    let config = Config {
+        bch_size,
+        ..config(board)
+    };
+    let mut exchange = Exchange {
+        version: None,
+        enter: None,
+        outcomes: Vec::new(),
+    };
+
+    if mode == FrameMode::Command {
+        let bytes: Vec<&[u8]> = frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Bytes { bytes, .. } => Some(bytes.as_slice()),
+                Frame::Restore => None,
+            })
+            .collect();
+        command_mode(&mut bus, config, &bytes);
+        exchange.outcomes = bytes.iter().map(|_| Outcome::Sent).collect();
+        return exchange;
+    }
+
+    let mut session = match Session::enter(&mut bus, config) {
+        Ok(session) => session,
+        Err(e) => {
+            exchange.enter = Some(e);
+            return exchange;
+        }
+    };
+    exchange.version = Some(session.protocol_version());
+    for frame in frames {
+        match frame {
+            Frame::Restore => {
+                session.restore_header_and_exit();
+                exchange.outcomes.push(Outcome::Sent);
+                return exchange;
+            }
+            Frame::Bytes {
+                bytes, wait: false, ..
+            } => {
+                session.send_frame(bytes);
+                exchange.outcomes.push(Outcome::Sent);
+            }
+            Frame::Bytes {
+                bytes,
+                data,
+                wait: true,
+            } => {
+                let mut data = vec![0u8; *data];
+                match session.frame(bytes, &mut data) {
+                    Ok(()) => exchange.outcomes.push(Outcome::Ok(data)),
+                    Err(Error::Failed) => exchange.outcomes.push(Outcome::Failed),
+                    Err(e) => {
+                        exchange.outcomes.push(Outcome::Lost(e));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    session.leave_open();
+    exchange
+}
+
+/// The back-channel's start.
+pub fn bch_start(board: Board) -> u32 {
+    config(board).bch_start
 }
 
 fn text(bytes: &[u8]) -> String {

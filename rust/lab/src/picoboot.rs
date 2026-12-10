@@ -105,17 +105,14 @@ impl Ops for LabOps {
         self.part.get_info(info, param0, at_word, buf)
     }
 
-    // REBOOT2, which is how a host puts Lab into BOOTSEL over USB.  The library
-    // acknowledges the host first and calls the second of these once that
-    // acknowledgement has gone, so the host hears the answer before the board
-    // goes away.
-    fn reboot_prepare(&mut self, args: &Reboot) -> Result {
-        self.part.reboot_prepare(args)?;
+    // REBOOT2, which is how a host puts Lab into BOOTSEL over USB.  The part
+    // reboots after the delay the host asked for, and the library acknowledges
+    // the host once this returns.
+    fn reboot(&mut self, args: &Reboot) -> Result {
+        self.part.reboot(args)?;
 
         // A board that vanishes mid-session with no word looks like a fault.
-        // Queuing this here rather than at reboot_execute puts it ahead of the
-        // acknowledgement the library sends, so it goes out during the delay
-        // the host asked for.
+        // The line goes out during the delay.
         let line = if args.flags & REBOOT_TO_BOOTSEL != 0 {
             "\r\nReboot triggered - rebooting into the bootloader\r\n"
         } else {
@@ -124,10 +121,6 @@ impl Ops for LabOps {
         crate::usb::cdc_send(alloc::string::String::from(line)).ok();
 
         Ok(())
-    }
-
-    fn reboot_execute(&mut self, args: &Reboot) {
-        self.part.reboot_execute(args);
     }
 
     // The four refusals.  Lab is a bus reader and a tester, and a host on this

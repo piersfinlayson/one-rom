@@ -10,6 +10,8 @@
 
 use clap::ValueEnum;
 
+#[cfg(feature = "airfrog")]
+pub mod airfrog;
 pub mod byte_order;
 pub mod cdc;
 pub mod colour;
@@ -32,7 +34,11 @@ pub mod signing;
 pub mod slot;
 pub mod usb;
 
-pub use device::{Device, DeviceState, Firmware};
+#[cfg(test)]
+#[path = "../test_keys.rs"]
+mod test_keys;
+
+pub use device::{Device, DeviceState, Firmware, Link};
 pub use error::Error;
 pub use fetch::CliFetch;
 
@@ -55,4 +61,8 @@ pub struct Options {
     pub unrecognised: bool,
     pub device: Option<Device>,
     pub vid_pid: Vec<(u16, u16)>,
+    /// Airfrog, as `--airfrog` selects it. Devices are reached through it
+    /// alone, and USB isn't used.
+    #[cfg(feature = "airfrog")]
+    pub airfrog: Option<airfrog_client::Airfrog>,
 }

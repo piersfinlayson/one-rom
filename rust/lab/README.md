@@ -108,6 +108,7 @@ Commands are case sensitive.
 | `u` | `u:<tx>:<rx>:<baud>:<mode>` | Send and receive serial traffic on a UART, in the background |
 | `U` | | Stop `u` and display its counts |
 | `R` | | Query a One ROM over RBCP |
+| `F` | `F:<mode>:<frame>:<frame>...` | Send RBCP frames to a ROM |
 | `a` | `a:<chip>:<start>:<len>:<fmt>:<secs>:<cs1>:<cs2>:<cs3>` | Read the chip and query the One ROM every `<secs>` seconds |
 | `H` | `H:<cycle>:<extra>:<glitch>:<cs>:<pos>:<every>` | Set the host bus timing |
 | `p` | `p:<chip>` | Display the GPIO wired to each socket pin and X header pin |
@@ -222,9 +223,84 @@ Revision and batch are displayed where the One ROM was commissioned with them.
 Where a One ROM's size differs from the size it was commissioned as,
 `Board size` displays both, for example `L (commissioned as M)`.
 
+### Sending RBCP frames
+
+`F` sends RBCP frames to a One ROM running the host-control plugin. Set the
+chip type and chip select polarities with `c` first.
+
+```text
+F:<mode>:<frame>:<frame>...
+```
+
+`<mode>` is one of:
+
+- `command` - RBCP's command mode. Nothing is read back.
+- `response` - RBCP's command-response mode. Each frame's response is
+  displayed.
+
+A frame is an RBCP command in hex, with no spaces. The first byte is the
+group, the second is the command and the rest are its arguments. For example:
+
+- `0109` is GET_SERVED_SLOT_INFO
+- `02020501` is LOAD_SLOT of flash slot 1 into RAM slot 5
+
+In response mode a frame can end with:
+
+- `/<n>` to display `<n>` bytes of response data
+- `!` to send the frame without reading a response, for example `0003!`. Use
+  it for a frame that leaves command-response mode or switches the RAM slot
+  served.
+
+In response mode the last frame can be `restore`. It leaves command-response
+mode with EXIT_CMD_RESP_RESTORE, which puts back the image's 8-byte response
+header. Response data after the header stays in the image.
+
+```text
+> F:response:0109/4:02020800:0109/4:0003!
+Sending RBCP frames to a 2364 in command-response mode
+Back-channel 0x100, 32 bytes, RBCP 0.1.5
+
+01 09         OK      01 08 00 00
+02 02 08 00   OK
+01 09         OK      00 08 00 00
+00 03         sent
+```
+
+Each frame's result is one of:
+
+- `OK` - One ROM reported success. Any response data follows.
+- `failed` - One ROM reported failure.
+- `sent` - the frame was sent and nothing was read back.
+
+If One ROM doesn't respond to a frame, `F` displays an error and stops.
+
+If the last frame's response was read, One ROM is still in command-response
+mode and `F` displays that:
+
+```text
+> F:response:02020909:0109/4
+Sending RBCP frames to a 2364 in command-response mode
+Back-channel 0x100, 32 bytes, RBCP 0.1.5
+
+02 02 09 09   failed
+01 09         OK      01 09 00 00
+
+One ROM is still in command-response mode.
+```
+
+Before the first frame `F` resets One ROM's RBCP state. In command mode it
+pauses after each frame so One ROM finishes one before the next arrives.
+
+One ROM writes its responses into the back-channel, over the image. It starts
+at 0x100, or 0x200 on a 40-pin board. It is 32 bytes, or the largest `/<n>`
+plus 8 if that is more.
+
+A chip that can be read in 8-bit and 16-bit modes is sent frames in 8-bit
+mode. A command line holds 80 characters.
+
 ### Host bus timing
 
-`H` sets the bus timing of `r`, `q`, `b`, `a` and `R`.
+`H` sets the bus timing of `r`, `q`, `b`, `a`, `R` and `F`.
 
 - `H:off` is Lab's own timing, the default.
 - `H:c64` is a PAL C64 whose chip select glitches.

@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.4] - unreleased
+
+Requires firmware 0.8.1.
+
+An I2C host, such as Airfrog, can control and program One ROM over I2C using two One ROM header pins.  Only ORICP's Normal bus mode is supported, not Knock mode.  See [I2C-PROTOCOL.md](I2C-PROTOCOL.md).
+
+With firmware 0.8.2, `ONEROM_CMD_SERVE_SLOT` switches the slot served and `ONEROM_FEAT_SERVE_SLOT` is set.  The picobootx extension is version 1.3.
+
+A PICOBOOT write to the ROM being served leaves no slot recorded as served, because the image is no longer the one loaded from flash.
+
+A PICOBOOT command whose USB host stops part way through is aborted after 5 s without a bulk transfer, and one whose I2C host stops after 1 s without a transaction.  It used to hold One ROM until the host reset the interface, failing every command from the other host with INVALID_STATE.  A command that sends data to the host succeeds if the host already has all of it, and any other fails with UNKNOWN_ERROR.
+
+A reset, INTERFACE_RESET over USB or a write at 0xE3 over I2C, clears the token and command ID in the command status, matching the RP2350 bootloader.
+
 ## [0.3.3] - 2026-11-08
 
 Requires firmware 0.8.1.

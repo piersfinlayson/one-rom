@@ -56,6 +56,9 @@ pub const ONEROM_CMD_LED_QUERY: u8 = 0x05;
 /// Turn standby mode on or off. No data phase.
 pub const ONEROM_CMD_SET_STANDBY: u8 = 0x06;
 
+/// Serve a flash slot while One ROM runs. No data phase.
+pub const ONEROM_CMD_SERVE_SLOT: u8 = 0x07;
+
 /// Bytes of argument every picoboot command carries inline.
 pub const ONEROM_CMD_ARGS_LEN: usize = 16;
 
@@ -100,6 +103,16 @@ pub const ONEROM_FEAT_STANDBY: u32 = 1 << 4;
 
 /// [`GpioEntry::uses`] is filled in.
 pub const ONEROM_FEAT_GPIO_USES: u32 = 1 << 5;
+
+/// [`ONEROM_CMD_SERVE_SLOT`] is available.
+pub const ONEROM_FEAT_SERVE_SLOT: u32 = 1 << 6;
+
+/// Serve the slot even when its chip selects, serving setup or firmware
+/// overrides differ from the booted slot's.
+pub const ONEROM_SERVE_ALLOW_MISMATCH: u8 = 1 << 0;
+
+/// With one RAM slot, copy the slot over the image being served.
+pub const ONEROM_SERVE_ALLOW_OVERWRITE: u8 = 1 << 1;
 
 /// Drive the GPIO even though One ROM or a plugin is using it.
 ///
@@ -469,6 +482,34 @@ impl SetStandbyArgs {
     }
 }
 
+/// Arguments to [`ONEROM_CMD_SERVE_SLOT`], laid out as
+/// `onerom_serve_slot_args_t` in the plugin's `usb_custom_pbx.h`.
+#[derive(Debug, Clone, Copy)]
+pub struct ServeSlotArgs {
+    /// The slot as `onerom inspect slots` numbers it, excluding plugins.
+    pub flash_slot: u8,
+    /// [`ONEROM_SERVE_ALLOW_MISMATCH`].
+    pub allow_mismatch: bool,
+    /// [`ONEROM_SERVE_ALLOW_OVERWRITE`].
+    pub allow_overwrite: bool,
+}
+
+impl ServeSlotArgs {
+    /// Pack into the 16 inline argument bytes of a picoboot command.
+    pub fn encode(&self) -> [u8; ONEROM_CMD_ARGS_LEN] {
+        let mut args = [0u8; ONEROM_CMD_ARGS_LEN];
+        args[0] = self.flash_slot;
+        if self.allow_mismatch {
+            args[1] |= ONEROM_SERVE_ALLOW_MISMATCH;
+        }
+        if self.allow_overwrite {
+            args[1] |= ONEROM_SERVE_ALLOW_OVERWRITE;
+        }
+        // args[2..16] are reserved and stay zero.
+        args
+    }
+}
+
 /// Arguments to [`ONEROM_CMD_GPIO_QUERY`].
 #[derive(Debug, Clone, Copy)]
 pub struct GpioQueryArgs {
@@ -654,6 +695,7 @@ mod tests {
         assert_eq!(ONEROM_CMD_GPIO_QUERY, 0x04);
         assert_eq!(ONEROM_CMD_LED_QUERY, 0x05);
         assert_eq!(ONEROM_CMD_SET_STANDBY, 0x06);
+        assert_eq!(ONEROM_CMD_SERVE_SLOT, 0x07);
 
         // The two IN commands travel with the direction bit set.
         assert_eq!(ONEROM_CMD_GET_CAPS | PICOBOOT_DIR_IN, 0x82);
@@ -681,6 +723,10 @@ mod tests {
         assert_eq!(ONEROM_FEAT_GPIO_HOLD, 0x0000_0004);
         assert_eq!(ONEROM_FEAT_LED_ARGS, 0x0000_0008);
         assert_eq!(ONEROM_FEAT_STANDBY, 0x0000_0010);
+        assert_eq!(ONEROM_FEAT_GPIO_USES, 0x0000_0020);
+        assert_eq!(ONEROM_FEAT_SERVE_SLOT, 0x0000_0040);
+        assert_eq!(ONEROM_SERVE_ALLOW_MISMATCH, 0x01);
+        assert_eq!(ONEROM_SERVE_ALLOW_OVERWRITE, 0x02);
 
         assert_eq!(LedId::Status as u8, 0);
         assert_eq!(LedId::Rgb as u8, 1);
@@ -692,6 +738,34 @@ mod tests {
         assert_eq!(LedSubCmd::Cycle as u8, 4);
         assert_eq!(LedSubCmd::Breathe as u8, 5);
         assert_eq!(LedSubCmd::Blink as u8, 6);
+    }
+
+    #[test]
+    fn serve_slot_args_are_the_slot_then_the_flags() {
+        let args = |allow_mismatch, allow_overwrite| {
+            ServeSlotArgs {
+                flash_slot: 5,
+                allow_mismatch,
+                allow_overwrite,
+            }
+            .encode()
+        };
+        assert_eq!(
+            args(false, false),
+            [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            args(true, false),
+            [5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            args(false, true),
+            [5, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            args(true, true),
+            [5, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 
     #[test]

@@ -384,18 +384,115 @@ const void *usb_host_test_picoboot_ops(void) { return s_picoboot_ops; }
 const void *usb_host_test_custom_ops(void)   { return s_custom_ops; }
 void       *usb_host_test_picoboot_ctx(void) { return s_picoboot_ctx; }
 
-void picoboot_init(pb_state_block_t *state, const picoboot_ops_t *ops,
-                   const picoboot_custom_ops_t *custom, uint8_t *flash_write_buf,
-                   uint8_t rhport, uint8_t ep_out, uint8_t ep_in, void *ctx) {
-    (void)state; (void)flash_write_buf; (void)rhport; (void)ep_out; (void)ep_in;
+// The USB instance's transport.  The tinyusb driver isn't built here, so the
+// table holds stand-ins with nothing behind them, reached only through the
+// plugin's own transport, which forwards to this one.
+static uint32_t tu_rx_available(pb_tctx_t t) { (void)t; return 0u; }
+static uint32_t tu_rx_read(pb_tctx_t t, void *buf, uint32_t len) {
+    (void)t; (void)buf; (void)len; return 0u;
+}
+static void tu_rx_clear(pb_tctx_t t) { (void)t; }
+static void tu_phase(pb_tctx_t t, pb_phase_t phase) { (void)t; (void)phase; }
+static uint32_t tu_tx_available(pb_tctx_t t) { (void)t; return 0u; }
+static uint32_t tu_tx_write(pb_tctx_t t, const void *buf, uint32_t len) {
+    (void)t; (void)buf; (void)len; return 0u;
+}
+static void tu_tx_flush(pb_tctx_t t) { (void)t; }
+static void tu_tx_clear(pb_tctx_t t) { (void)t; }
+static bool tu_tx_pending(pb_tctx_t t) { (void)t; return false; }
+static bool tu_send_ack(pb_tctx_t t) { (void)t; return true; }
+static bool tu_is_stalled(pb_tctx_t t) { (void)t; return false; }
+static void tu_set_stalled(pb_tctx_t t, bool stalled) { (void)t; (void)stalled; }
+
+static const picoboot_transport_t s_tinyusb_transport = {
+    .rx_available = tu_rx_available,
+    .rx_read      = tu_rx_read,
+    .rx_clear     = tu_rx_clear,
+    .phase        = tu_phase,
+    .tx_available = tu_tx_available,
+    .tx_write     = tu_tx_write,
+    .tx_flush     = tu_tx_flush,
+    .tx_clear     = tu_tx_clear,
+    .tx_pending   = tu_tx_pending,
+    .send_ack     = tu_send_ack,
+    .is_stalled   = tu_is_stalled,
+    .set_stalled  = tu_set_stalled,
+};
+const picoboot_transport_t *const picoboot_tinyusb = &s_tinyusb_transport;
+
+void picoboot_shared_init(pb_shared_t *shared, uint8_t *flash_write_buf) {
+    (void)shared; (void)flash_write_buf;
+}
+
+// The USB instance's transport, as the plugin passed it, so a scenario can
+// drive it the way picobootx does.
+static pb_tctx_t s_usb_transport;
+
+// The I2C instance is the one whose transport has no acknowledgement, and
+// usb_i2c_shim.c serves it.  The other is USB's.
+void picoboot_init(pb_state_block_t *state, pb_tctx_t transport, pb_shared_t *shared,
+                   const picoboot_ops_t *ops, const picoboot_custom_ops_t *custom,
+                   void *ctx) {
+    (void)shared;
     s_picoboot_ops = ops;
     s_custom_ops = custom;
     s_picoboot_ctx = ctx;
+    if ((*transport)->send_ack == NULL) {
+        usb_host_test_pb_i2c_init(state, transport);
+    } else {
+        s_usb_transport = transport;
+    }
 }
 
-void picoboot_task(pb_state_block_t *state) { (void)state; }
+// Move the USB instance to a phase, as picobootx does on a change of state.
+void usb_host_test_usb_phase(uint8_t phase) {
+    (*s_usb_transport)->phase(s_usb_transport, (pb_phase_t)phase);
+}
+
+void picoboot_task(pb_state_block_t *state) {
+    if (usb_host_test_pb_is_i2c(state)) {
+        usb_host_test_pb_i2c_task();
+    }
+}
+
 void picoboot_rx_cb(pb_state_block_t *state, uint32_t count) { (void)state; (void)count; }
 void picoboot_tx_cb(pb_state_block_t *state, uint32_t sent_bytes) { (void)state; (void)sent_bytes; }
+
+static uint32_t s_usb_picoboot_resets;
+
+uint32_t usb_host_test_usb_picoboot_resets(void) {
+    return s_usb_picoboot_resets;
+}
+
+void picoboot_reset(pb_state_block_t *state) {
+    if (usb_host_test_pb_is_i2c(state)) {
+        usb_host_test_pb_i2c_reset();
+    } else {
+        s_usb_picoboot_resets++;
+    }
+}
+
+static uint32_t s_usb_picoboot_aborts;
+
+uint32_t usb_host_test_usb_picoboot_aborts(void) {
+    return s_usb_picoboot_aborts;
+}
+
+void picoboot_abort(pb_state_block_t *state) {
+    if (usb_host_test_pb_is_i2c(state)) {
+        usb_host_test_pb_i2c_abort();
+    } else {
+        s_usb_picoboot_aborts++;
+    }
+}
+
+const picoboot_status_t *picoboot_status(pb_state_block_t *state) {
+    static const picoboot_status_t usb_status;
+    if (usb_host_test_pb_is_i2c(state)) {
+        return usb_host_test_pb_i2c_status();
+    }
+    return &usb_status;
+}
 
 static uint8_t s_picoboot_claims_control;
 
@@ -631,13 +728,40 @@ static ora_irq_t s_irq_enabled_irq;
 static uint8_t s_irq_enabled_enable;
 static ora_result_t s_irq_enabled_result;
 
+// An interrupt ORA_ID_SET_IRQ_ENABLED fails for, or 0xFF for none.
+static uint8_t s_irq_enabled_fails = 0xFFu;
+
+void usb_host_test_fail_irq_enabled(uint8_t irq) {
+    s_irq_enabled_fails = irq;
+}
+
 static ora_result_t shim_set_irq_enabled(ora_irq_t irq, uint8_t enable, uint32_t flags) {
     ora_set_irq_enabled_fn_t set_irq_enabled = ora_fn_lookup(ORA_ID_SET_IRQ_ENABLED);
     s_irq_enabled_calls++;
     s_irq_enabled_irq = irq;
     s_irq_enabled_enable = enable;
-    s_irq_enabled_result = set_irq_enabled(irq, enable, flags);
+    s_irq_enabled_result = (irq == s_irq_enabled_fails)
+        ? ORA_RESULT_INVALID_ARG
+        : set_irq_enabled(irq, enable, flags);
     return s_irq_enabled_result;
+}
+
+// What ORA_METADATA_KEY_RESERVED_SEL_PINS reports in place of the config's
+// reservation, or -1 for the config's.  The firmware still treats the pins as
+// the config reserves them.
+static int32_t s_reserved_sel_pins = -1;
+
+void usb_host_test_set_reserved_sel_pins(int32_t pins) {
+    s_reserved_sel_pins = pins;
+}
+
+static ora_result_t shim_get_metadata_uint(ora_metadata_key_t key, uint32_t *out) {
+    if ((key == ORA_METADATA_KEY_RESERVED_SEL_PINS) && (s_reserved_sel_pins >= 0)) {
+        *out = (uint32_t)s_reserved_sel_pins;
+        return ORA_RESULT_OK;
+    }
+    ora_get_metadata_uint_fn_t get_metadata_uint = ora_fn_lookup(ORA_ID_GET_METADATA_UINT);
+    return get_metadata_uint(key, out);
 }
 
 uint32_t usb_host_test_irq_enabled_calls(void) {
@@ -691,6 +815,9 @@ static void *shim_fn_lookup(api_id_t id) {
     if (id == ORA_ID_SET_IRQ_ENABLED) {
         return shim_set_irq_enabled;
     }
+    if (id == ORA_ID_GET_METADATA_UINT) {
+        return shim_get_metadata_uint;
+    }
     return ora_fn_lookup(id);
 }
 
@@ -736,6 +863,12 @@ void usb_host_test_reset_plugin(void) {
     s_control_xfer_len = 0;
     s_control_xfer_count = 0;
     s_picoboot_claims_control = 0;
+
+    usb_host_test_reset_i2c();
+    s_usb_picoboot_resets = 0;
+    s_usb_picoboot_aborts = 0;
+    s_irq_enabled_fails = 0xFFu;
+    s_reserved_sel_pins = -1;
 
     s_entry_flags = 0;
     s_tinyusb_inits = 0;

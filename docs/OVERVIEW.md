@@ -77,7 +77,8 @@ anticipated.
 
 - **Image selection** - the choice of which ROM image a One ROM serves.  A One
   ROM can hold multiple images, selected at boot using the image select jumpers
-  on the board.
+  on the board, or switched while running with
+  [`control select`](CLI-MANUAL.md#control-select).
 
 - **Configuration** - the description of what a One ROM should do, provided to
   the programmer.  It names the ROM images to serve, the chip type and chip

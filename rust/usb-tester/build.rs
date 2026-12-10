@@ -9,7 +9,11 @@
 //! build rather than being restated here.  The shim is compiled here with the
 //! same flag set — see `SHIM_FLAGS`.
 
-use std::{env, path::PathBuf, process::Command};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 /// Plugin directory, relative to the project root, and the objects `make host`
 /// leaves behind - named without a directory, because which one they land in
@@ -22,8 +26,12 @@ const PLUGIN_OBJS: &[&str] = &[
     "usb_led.o",
     "usb_gpio.o",
     "usb_log.o",
+    "usb_i2c.o",
     "usb_main.o",
 ];
+
+/// The shim's C files, in `csrc/`.
+const SHIM_SRCS: &[&str] = &["usb_shim.c", "usb_i2c_shim.c"];
 
 /// Flags the shim is compiled with.  These must stay in step with the plugin's
 /// `host` target and with `firmware/test.mk`: all the objects link together, so
@@ -66,9 +74,15 @@ fn main() {
         plugin_dir.join("Makefile").display()
     );
     println!("cargo:rerun-if-changed={}", firmware.join("ora").display());
+    for src in SHIM_SRCS {
+        println!(
+            "cargo:rerun-if-changed={}",
+            manifest_dir.join("csrc").join(src).display()
+        );
+    }
     println!(
         "cargo:rerun-if-changed={}",
-        manifest_dir.join("csrc/usb_shim.c").display()
+        manifest_dir.join("csrc/usb_shim.h").display()
     );
 
     // ── Plugin objects ───────────────────────────────────────────────────────
@@ -116,44 +130,19 @@ fn main() {
         .map(|o| plugin_dir.join(host_build_dir).join(o))
         .collect();
 
-    // ── Shim object ──────────────────────────────────────────────────────────
+    // ── Shim objects ─────────────────────────────────────────────────────────
     //
     // The shim stands in for tinyusb and picobootx, so it needs their headers
     // for the types it exchanges with the plugin.  Both are cloned by the
     // plugin's Makefile, which `make host` above has already run.
 
-    let shim_obj = out_dir.join("usb_shim.o");
     let cc = env::var("HOST_CC").unwrap_or_else(|_| "cc".to_string());
-    let status = Command::new(&cc)
-        .args(SHIM_FLAGS)
-        .arg(format!("-I{}", firmware.join("ora").display()))
-        .arg(format!("-I{}", plugin_dir.display()))
-        .arg(format!("-I{}", plugin_dir.join("include").display()))
-        .arg(format!("-I{}", plugin_dir.join("src").display()))
-        .arg(format!(
-            "-I{}",
-            plugin_dir.join("picobootx/include").display()
-        ))
-        .arg(format!("-I{}", plugin_dir.join("tinyusb/src").display()))
-        .arg(format!(
-            "-I{}",
-            plugin_dir.join("tinyusb/src/common").display()
-        ))
-        .arg(format!(
-            "-I{}",
-            plugin_dir.join("tinyusb/src/device").display()
-        ))
-        .arg(format!(
-            "-I{}",
-            plugin_dir.join("tinyusb/src/class/cdc").display()
-        ))
-        .arg("-c")
-        .arg(manifest_dir.join("csrc/usb_shim.c"))
-        .arg("-o")
-        .arg(&shim_obj)
-        .status()
-        .expect("could not run the host C compiler");
-    assert!(status.success(), "compiling usb_shim.c failed");
+    let mut shim_objs = Vec::new();
+    for src in SHIM_SRCS {
+        let shim_obj = out_dir.join(src).with_extension("o");
+        compile_shim(&cc, &manifest_dir, &plugin_dir, &firmware, src, &shim_obj);
+        shim_objs.push(shim_obj);
+    }
 
     // ── Archive ──────────────────────────────────────────────────────────────
 
@@ -167,14 +156,14 @@ fn main() {
             .arg("-o")
             .arg(&archive)
             .args(&plugin_objs)
-            .arg(&shim_obj)
+            .args(&shim_objs)
             .status()
     } else {
         Command::new("ar")
             .arg("rcs")
             .arg(&archive)
             .args(&plugin_objs)
-            .arg(&shim_obj)
+            .args(&shim_objs)
             .status()
     }
     .expect("could not run the archiver");
@@ -216,6 +205,48 @@ fn main() {
         }
         println!("cargo:rustc-link-lib=gcov");
     }
+}
+
+/// Compile one of the shim's C files, with the plugin's and its dependencies'
+/// headers on the include path.
+fn compile_shim(
+    cc: &str,
+    manifest_dir: &Path,
+    plugin_dir: &Path,
+    firmware: &Path,
+    src: &str,
+    obj: &Path,
+) {
+    let status = Command::new(cc)
+        .args(SHIM_FLAGS)
+        .arg(format!("-I{}", firmware.join("ora").display()))
+        .arg(format!("-I{}", plugin_dir.display()))
+        .arg(format!("-I{}", plugin_dir.join("include").display()))
+        .arg(format!("-I{}", plugin_dir.join("src").display()))
+        .arg(format!(
+            "-I{}",
+            plugin_dir.join("picobootx/include").display()
+        ))
+        .arg(format!("-I{}", plugin_dir.join("tinyusb/src").display()))
+        .arg(format!(
+            "-I{}",
+            plugin_dir.join("tinyusb/src/common").display()
+        ))
+        .arg(format!(
+            "-I{}",
+            plugin_dir.join("tinyusb/src/device").display()
+        ))
+        .arg(format!(
+            "-I{}",
+            plugin_dir.join("tinyusb/src/class/cdc").display()
+        ))
+        .arg("-c")
+        .arg(manifest_dir.join("csrc").join(src))
+        .arg("-o")
+        .arg(obj)
+        .status()
+        .expect("could not run the host C compiler");
+    assert!(status.success(), "compiling {src} failed");
 }
 
 /// The directory holding the pinned compiler's gcov runtime.

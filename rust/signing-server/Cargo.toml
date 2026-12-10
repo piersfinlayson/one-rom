@@ -12,24 +12,26 @@ publish = false
 [dependencies]
 onerom-config = { workspace = true }
 onerom-metadata = { workspace = true }
+piers-rocks-signing-server = "0.1"
 
 clap = { version = "4", features = ["derive"] }
-ed25519-dalek = { version = "3", features = ["pem"] }
 env_logger = "0.11"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 log = "0.4"
-pkcs8 = { version = "0.11", features = ["encryption", "pem"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
 
 [dev-dependencies]
+ed25519-dalek = { version = "3", features = ["pem"] }
+getrandom = "0.4"
+pkcs8 = { version = "0.11", features = ["encryption", "getrandom", "pem"] }
+rcgen = "0.14"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [lints]
 workspace = true

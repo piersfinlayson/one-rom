@@ -11,6 +11,7 @@
 #include "usb_plugin.h"
 #include "picobootx.h"
 #include "picobootx_impl.h"
+#include "picobootx_tinyusb.h"
 #include "usb_picobootx.h"
 #include "usb_rom.h"
 #include "usb_custom_pbx.h"
@@ -20,14 +21,103 @@
 static uint32_t picoboot_state_buf[PICOBOOT_STATE_SIZE / 4];
 #define picoboot_state ((pb_state_block_t *)picoboot_state_buf)
 
+// The time of the last bulk transfer or phase change, and the current phase.
+// A command waiting on the host is aborted if neither happens for
+// USB_PICOBOOT_IDLE_ABORT_MS.
+static uint32_t usb_last_activity_ms;
+static uint8_t usb_phase;
+
+static void usb_activity(void) {
+    usb_last_activity_ms = context.get_plugin_uptime_ms();
+}
+
 // Callbacks from the picoboot tinyusb vendor driver, which need to have
 // picoboot_state passed in.  They just forward to the picoboot library
 // callbacks.
 void app_picoboot_rx_cb(uint32_t available_bytes) {
+    usb_activity();
     picoboot_rx_cb(picoboot_state, available_bytes);
 }
 void app_picoboot_tx_cb(uint32_t sent_bytes) {
+    usb_activity();
     picoboot_tx_cb(picoboot_state, sent_bytes);
+}
+
+// The USB instance's transport: picobootx's tinyusb transport, with the phase
+// recorded on the way through, which is how the timeout knows a command is
+// waiting on the host.
+static uint32_t t_rx_available(pb_tctx_t t) {
+    (void)t;
+    return picoboot_tinyusb->rx_available(&picoboot_tinyusb);
+}
+static uint32_t t_rx_read(pb_tctx_t t, void *buf, uint32_t len) {
+    (void)t;
+    return picoboot_tinyusb->rx_read(&picoboot_tinyusb, buf, len);
+}
+static void t_rx_clear(pb_tctx_t t) {
+    (void)t;
+    picoboot_tinyusb->rx_clear(&picoboot_tinyusb);
+}
+static void t_phase(pb_tctx_t t, pb_phase_t phase) {
+    (void)t;
+    usb_phase = (uint8_t)phase;
+    usb_activity();
+    picoboot_tinyusb->phase(&picoboot_tinyusb, phase);
+}
+static uint32_t t_tx_available(pb_tctx_t t) {
+    (void)t;
+    return picoboot_tinyusb->tx_available(&picoboot_tinyusb);
+}
+static uint32_t t_tx_write(pb_tctx_t t, const void *buf, uint32_t len) {
+    (void)t;
+    return picoboot_tinyusb->tx_write(&picoboot_tinyusb, buf, len);
+}
+static void t_tx_flush(pb_tctx_t t) {
+    (void)t;
+    picoboot_tinyusb->tx_flush(&picoboot_tinyusb);
+}
+static void t_tx_clear(pb_tctx_t t) {
+    (void)t;
+    picoboot_tinyusb->tx_clear(&picoboot_tinyusb);
+}
+static bool t_tx_pending(pb_tctx_t t) {
+    (void)t;
+    return picoboot_tinyusb->tx_pending(&picoboot_tinyusb);
+}
+static bool t_send_ack(pb_tctx_t t) {
+    (void)t;
+    return picoboot_tinyusb->send_ack(&picoboot_tinyusb);
+}
+static bool t_is_stalled(pb_tctx_t t) {
+    (void)t;
+    return picoboot_tinyusb->is_stalled(&picoboot_tinyusb);
+}
+static void t_set_stalled(pb_tctx_t t, bool stalled) {
+    (void)t;
+    picoboot_tinyusb->set_stalled(&picoboot_tinyusb, stalled);
+}
+
+static const picoboot_transport_t k_usb_transport = {
+    .rx_available = t_rx_available,
+    .rx_read      = t_rx_read,
+    .rx_clear     = t_rx_clear,
+    .phase        = t_phase,
+    .tx_available = t_tx_available,
+    .tx_write     = t_tx_write,
+    .tx_flush     = t_tx_flush,
+    .tx_clear     = t_tx_clear,
+    .tx_pending   = t_tx_pending,
+    .send_ack     = t_send_ack,
+    .is_stalled   = t_is_stalled,
+    .set_stalled  = t_set_stalled,
+};
+static const picoboot_transport_t *const usb_transport = &k_usb_transport;
+
+// A bus reset, a detach or a change of configuration.  The host can't send
+// INTERFACE_RESET once it has gone, and this releases the lock a command it
+// abandoned holds.
+void app_picoboot_reset_cb(void) {
+    picoboot_reset(picoboot_state);
 }
 
 // This callback is tud_vendor_control_xfer_cb, which is implemented by the
@@ -100,21 +190,35 @@ const picoboot_custom_ops_t *onerom_picobootx_test_ops(void) {
 // aligned.
 static uint8_t write_buf[256] __attribute__((aligned(4)));
 
-// Initialize picoboot
-void usb_picoboot_init(uint8_t ep_out, uint8_t ep_in) {
+// The flash write buffer and the one-command lock, shared by the USB and I2C
+// instances.
+static uint32_t picoboot_shared_buf[PICOBOOT_SHARED_SIZE / 4];
+#define picoboot_shared ((pb_shared_t *)picoboot_shared_buf)
+
+void usb_picoboot_instance_init(pb_state_block_t *state, pb_tctx_t transport) {
     picoboot_init(
-        picoboot_state,
+        state,
+        transport,
+        picoboot_shared,
         &picoboot_ops,
         &onerom_picobootx_ops,
-        write_buf,
-        0,
-        ep_out,
-        ep_in, 
         &context
     );
 }
 
+void usb_picoboot_init(void) {
+    picoboot_shared_init(picoboot_shared, write_buf);
+    usb_picoboot_instance_init(picoboot_state, &usb_transport);
+}
+
 void usb_picoboot_task(void) {
+    bool waiting = (usb_phase == PB_PHASE_IN) || (usb_phase == PB_PHASE_OUT);
+    if (waiting && ((context.get_plugin_uptime_ms() - usb_last_activity_ms)
+                    >= USB_PICOBOOT_IDLE_ABORT_MS)) {
+        LOG("USB: picoboot command idle for %ums, aborting", USB_PICOBOOT_IDLE_ABORT_MS);
+        picoboot_abort(picoboot_state);
+        usb_activity();
+    }
     picoboot_task(picoboot_state);
 }
 
@@ -198,13 +302,22 @@ static pb_status_t app_range_logical_rom_write(
  
     addr &= 0x0FFFFFFF;
  
-    for (uint32_t i = 0u; i < len; i++) {
-        pb_status_t st = app_set_logical_byte_at_logical_addr(addr + i, buf[i], uctx);
-        if (st != PB_STATUS_OK) {
-            return st;
-        }
+    // A live ROM write changes the image served, so it is no longer a copy of
+    // a flash slot and the selected flash slot is set to 0xFF.  This is done
+    // before writing the first byte, because a write that stops partway has
+    // still changed the image.  Firmware before 0.8.2 doesn't provide
+    // ORA_ID_SET_ROM_SLOT_INDEX.
+    ora_set_rom_slot_index_fn_t set_index =
+        uctx->ora_lookup_fn(ORA_ID_SET_ROM_SLOT_INDEX);
+    if (set_index != NULL) {
+        set_index(0xFF);
     }
-    return PB_STATUS_OK;
+
+    pb_status_t st = PB_STATUS_OK;
+    for (uint32_t i = 0u; (i < len) && (st == PB_STATUS_OK); i++) {
+        st = app_set_logical_byte_at_logical_addr(addr + i, buf[i], uctx);
+    }
+    return st;
 }
 
 // ---------------------------------------------------------------------------
@@ -544,6 +657,85 @@ static pb_status_t onerom_set_standby(const onerom_set_standby_args_t *args) {
     }
 }
 
+static pb_status_t serve_slot_status(ora_result_t result) {
+    switch (result) {
+        case ORA_RESULT_OK:
+            return PB_STATUS_OK;
+        case ORA_RESULT_INVALID_SLOT:
+            return PB_STATUS_INVALID_ARG;
+        case ORA_RESULT_TYPE_MISMATCH:
+            return PB_STATUS_PRECONDITION_NOT_MET;
+        case ORA_RESULT_INVALID_SIZE:
+            return PB_STATUS_INVALID_DATA;
+        default:
+            return PB_STATUS_UNKNOWN_ERROR;
+    }
+}
+
+// Apply a ONEROM_CMD_SERVE_SLOT.  See usb_custom_pbx.h for the statuses.  The
+// calls are looked up here, as context has no room for them.
+static pb_status_t onerom_serve_slot(const onerom_serve_slot_args_t *args) {
+    if (!(context.features & ONEROM_FEAT_SERVE_SLOT)) {
+        return PB_STATUS_NOT_PERMITTED;
+    }
+    if (args->flags & ~(ONEROM_SERVE_ALLOW_MISMATCH | ONEROM_SERVE_ALLOW_OVERWRITE)) {
+        return PB_STATUS_INVALID_ARG;
+    }
+
+    ora_lookup_fn_t lookup = context.ora_lookup_fn;
+    ora_get_ram_slot_count_fn_t ram_slot_count = lookup(ORA_ID_GET_RAM_SLOT_COUNT);
+    ora_get_flash_slot_count_fn_t flash_slot_count = lookup(ORA_ID_GET_FLASH_SLOT_COUNT);
+    ora_check_flash_slot_fn_t check = lookup(ORA_ID_CHECK_FLASH_SLOT);
+    ora_copy_flash_slot_to_ram_slot_fn_t copy = lookup(ORA_ID_COPY_FLASH_SLOT_TO_RAM_SLOT);
+
+    // The flash slot is checked before the RAM slot count, so a flash slot that
+    // fails the check returns that failure, not PB_STATUS_BUFFER_TOO_SMALL.
+    const uint32_t flags = ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS;
+    ora_result_t result = check(args->flash_slot, flags);
+    if ((result == ORA_RESULT_TYPE_MISMATCH) &&
+        (args->flags & ONEROM_SERVE_ALLOW_MISMATCH)) {
+        result = ORA_RESULT_OK;
+    }
+    if (result != ORA_RESULT_OK) {
+        return serve_slot_status(result);
+    }
+
+    uint8_t active;
+    result = context.get_active_ram_slot(&active);
+    if (result != ORA_RESULT_OK) {
+        return serve_slot_status(result);
+    }
+    uint8_t ram_slot = (active == 0u) ? 1u : 0u;
+    if (ram_slot_count() == 1u) {
+        if (!(args->flags & ONEROM_SERVE_ALLOW_OVERWRITE)) {
+            return PB_STATUS_BUFFER_TOO_SMALL;
+        }
+        ram_slot = active;
+    }
+
+    result = copy(args->flash_slot, flags, ram_slot, 0u);
+    if (result != ORA_RESULT_OK) {
+        // LCOV_UNREACHABLE_START - the check above passed the flash slot and
+        // its size, and ram_slot is the active RAM slot or, with more than one
+        // RAM slot, RAM slot 0 or 1.  The arm stays because the copy's results
+        // are defined in api.h, not here.
+        return serve_slot_status(result);
+        // LCOV_UNREACHABLE_STOP
+    }
+
+    // The firmware records the slot counting plugin slots.
+    uint8_t rom_slot_index = (uint8_t)(args->flash_slot +
+        flash_slot_count(0u) - flash_slot_count(flags));
+    if (ram_slot == active) {
+        ora_set_rom_slot_index_fn_t set_index = lookup(ORA_ID_SET_ROM_SLOT_INDEX);
+        result = set_index(rom_slot_index);
+    } else {
+        ora_set_active_ram_slot_ext_fn_t set_active = lookup(ORA_ID_SET_ACTIVE_RAM_SLOT_EXT);
+        result = set_active(ram_slot, rom_slot_index, 0u);
+    }
+    return serve_slot_status(result);
+}
+
 static pb_status_t onerom_picobootx_dispatch(
     const picoboot_cmd_t *cmd,
     uint8_t *buf,
@@ -608,6 +800,12 @@ static pb_status_t onerom_picobootx_dispatch(
                 return PB_STATUS_INVALID_CMD_LENGTH;
             }
             return onerom_set_standby((const onerom_set_standby_args_t *)cmd->args);
+
+        case ONEROM_CMD_SERVE_SLOT:
+            if (cmd->transfer_len != 0u) {
+                return PB_STATUS_INVALID_CMD_LENGTH;
+            }
+            return onerom_serve_slot((const onerom_serve_slot_args_t *)cmd->args);
 
         default:
             return PB_STATUS_UNKNOWN_CMD;

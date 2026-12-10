@@ -10,6 +10,10 @@ use onerom_fw_emulator::Emulator;
 use onerom_gen::{Config, MIN_RESERVED_PINS_VERSION};
 use onerom_metadata::metadata_generation_for;
 
+/// Runtime info's `image_sel` where the firmware hasn't read the image select
+/// pins.  See `firmware/src/globals.c`.
+pub const IMAGE_SEL_NOT_READ: u8 = 0xFF;
+
 /// The image select jumpers for a config on a board.
 ///
 /// Reserved pins are closed so firmware that reads one selects the wrong
@@ -54,6 +58,10 @@ impl Jumpers {
     ///
     /// Reserved pins are left open where the metadata predates reserved pins,
     /// as the firmware then reads every pin.
+    ///
+    /// Where every image select pin is reserved the firmware reads none, serves
+    /// image 0 and leaves runtime info's `image_sel` at its initial
+    /// [`IMAGE_SEL_NOT_READ`].
     pub fn for_image(&self, image: u8) -> (u8, u8) {
         let read: u8 = self
             .read
@@ -64,7 +72,12 @@ impl Jumpers {
         let first = metadata_generation_for(MIN_RESERVED_PINS_VERSION)
             .expect("the reservation fields arrived in a metadata generation");
         if Emulator::metadata_generation() >= first {
-            (read | self.reserved, read)
+            let seen = if self.read.is_empty() {
+                IMAGE_SEL_NOT_READ
+            } else {
+                read
+            };
+            (read | self.reserved, seen)
         } else {
             (read, read)
         }

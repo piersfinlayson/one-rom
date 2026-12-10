@@ -8,6 +8,8 @@ use clap::{CommandFactory, FromArgMatches};
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
 
+#[cfg(feature = "airfrog")]
+mod airfrog;
 mod args;
 mod board;
 mod board_view;
@@ -29,6 +31,10 @@ mod self_cmd;
 mod signing_request;
 #[cfg(test)]
 mod test_board;
+// Some of it is used only by the library's tests.
+#[cfg(test)]
+#[allow(dead_code)]
+mod test_keys;
 mod update;
 mod utils;
 
@@ -53,9 +59,13 @@ use onerom_cli::Error;
 #[tokio::main]
 async fn main() {
     end_quietly_on_closed_pipe();
-    if let Err(e) = sub_main().await {
-        eprintln!("Failed to execute command.\n{e}");
-        std::process::exit(1);
+    match sub_main().await {
+        Ok(()) => {}
+        Err(Error::Reported) => std::process::exit(1),
+        Err(e) => {
+            eprintln!("{}", e.displayed());
+            std::process::exit(1);
+        }
     }
 }
 
@@ -117,6 +127,7 @@ async fn sub_main() -> Result<(), Error> {
     let mut cli = Cli::from_arg_matches(&Cli::command().bin_name("onerom").get_matches())
         .unwrap_or_else(|e: clap::Error| e.exit());
     cli.command.check_args().unwrap_or_else(|e| e.exit());
+    cli.check_global_args().unwrap_or_else(|e| e.exit());
     let mut options = cli.try_into_options().await?;
 
     utils::init_logging(&options);
@@ -189,7 +200,9 @@ async fn sub_main() -> Result<(), Error> {
         Commands::Update(args) => match &args.command {
             UpdateCommands::Firmware(args) => update::cmd_firmware(&mut options, args).await,
             UpdateCommands::Slot(args) => update::cmd_slot(&mut options, args).await,
+            UpdateCommands::AddSlot(args) => update::cmd_add_slot(&mut options, args).await,
             UpdateCommands::Plugin(args) => update::cmd_plugin(&mut options, args).await,
+            UpdateCommands::BootSlot(args) => update::cmd_boot_slot(&mut options, args).await,
             UpdateCommands::Commit(args) => update::cmd_commit(&options, args).await,
         },
         Commands::Clone(args) => update::cmd_clone(&mut options, args).await,
@@ -218,6 +231,11 @@ async fn sub_main() -> Result<(), Error> {
             BoardCommands::Header(args) => board::cmd_header(&options, args).await,
             BoardCommands::Socket(args) => board::cmd_socket(&options, args).await,
         },
+        #[cfg(feature = "airfrog")]
+        Commands::Airfrog(args) => {
+            let (host, password) = (cli.airfrog.clone(), cli.airfrog_password.clone());
+            airfrog::cmd_airfrog(&mut options, args, host, password).await
+        }
         Commands::SelfCmd(args) => match &args.command {
             SelfCommands::Check(args) => self_cmd::cmd_check(&options, args).await,
             SelfCommands::Download(args) => self_cmd::cmd_download(&options, args).await,
@@ -402,13 +420,18 @@ mod cli_assert {
     #[test]
     fn every_hint_parses_as_a_command_line() {
         let pin = onerom_cli::pin::parse_pin("sel_c").expect("sel_c is a pin");
-        let built = [
+        #[cfg_attr(not(feature = "airfrog"), allow(unused_mut))]
+        let mut built = vec![
             onerom_cli::hint::board_view("header"),
             onerom_cli::hint::board_view("socket"),
             onerom_cli::hint::firmware_releases("fire-32-b"),
             onerom_cli::hint::latch_pin_low(pin),
             onerom_cli::hint::force_pin_low(pin),
+            onerom_cli::hint::select_slot_allowing(1, "--allow-mismatch"),
+            onerom_cli::hint::select_slot_allowing(1, "--allow-overwrite"),
         ];
+        #[cfg(feature = "airfrog")]
+        built.push(onerom_cli::hint::airfrog_reboot_stopped("airfrog.local"));
         let all = onerom_cli::hint::ALL_HINTS
             .iter()
             .map(|h| h.to_string())
@@ -423,7 +446,7 @@ mod cli_assert {
             );
             checked += 1;
         }
-        assert!(checked >= 12, "only {checked} hints checked");
+        assert!(checked >= 15, "only {checked} hints checked");
 
         // The check discriminates: a command line missing a required option is
         // rejected, so the assertions above are not passing vacuously.

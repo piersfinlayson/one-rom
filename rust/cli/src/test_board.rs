@@ -32,6 +32,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::args::hardware::{HardwareCommissionArgs, today};
+use crate::test_keys;
 
 /// CHIPID from rows 0x000–0x003 of an RP2350 A4.
 pub const CHIP_ID: [u16; 4] = [0x5b6b, 0x2f65, 0x9c23, 0xde3f];
@@ -71,22 +72,12 @@ const ACME_ID: u16 = 256;
 /// The PIN [`acme_key_file`] is encrypted with.
 pub const ACME_PIN: &str = "1234";
 
-/// [`acme_key`] in a PKCS#8 PEM file encrypted as docs/COMMISSIONING.md makes
-/// one. From `openssl pkcs8 -topk8 -scrypt -passout pass:1234` given the key
-/// unencrypted.
-const ACME_PEM: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MIGbMFcGCSqGSIb3DQEFDTBKMCkGCSsGAQQB2kcECzAcBBBe88c+n4GnMVi0qGYs
-l3MbAgJAAAIBCAIBATAdBglghkgBZQMEASoEEHU9MAx6R73um/Jzd18ugsAEQJ1L
-Nt5hgzjFa46Bpq4GGvBCWEmg10zfTCHoVRuwMQRMtC28Qiu8lKNVX6mOlppKAY5W
-qx9HGrusGew4/buAwfA=
------END ENCRYPTED PRIVATE KEY-----
-";
-
-/// [`acme_key`] in the file `acme.pem`, encrypted with [`ACME_PIN`].
+/// [`acme_key`] in the file `acme.pem`, encrypted with [`ACME_PIN`] as
+/// docs/COMMISSIONING.md makes one.
 pub fn acme_key_file() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("acme.pem");
-    std::fs::write(&path, ACME_PEM).unwrap();
+    std::fs::write(&path, test_keys::scrypt(&acme_key(), ACME_PIN)).unwrap();
     (dir, path)
 }
 
@@ -301,11 +292,21 @@ pub async fn image_2364_for(board: Board, sets: usize, reserved: &[&str]) -> Vec
 /// An image for `board` with a set of 2364s for each of `sets`, as
 /// [`config_2364`] takes them.
 pub async fn image_2364_sets(board: Board, sets: &[&str], reserved: &[&str]) -> Vec<u8> {
+    image_2364_version(0, board, sets, reserved).await
+}
+
+/// [`image_2364_sets`] for firmware v0.8.`patch`.
+pub async fn image_2364_version(
+    patch: u16,
+    board: Board,
+    sets: &[&str],
+    reserved: &[&str],
+) -> Vec<u8> {
     use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
-    let version = FirmwareVersion::new(0, 8, 0, 0);
+    let version = FirmwareVersion::new(0, 8, patch, 0);
     let config = config_2364(sets, Path::new("rom"), reserved);
     let mut builder = Builder::from_json(version, Family::Rp2350, &config).unwrap();
     let files = sets
@@ -367,11 +368,16 @@ pub const HOST_CONTROL_URL: &str =
 /// and a single 2364. Each plugin is recorded as from its source, and the end
 /// of its slot is filled as stored data.
 pub async fn image_with_plugins(sources: &[&str]) -> Vec<u8> {
+    image_with_plugins_version(0, sources).await
+}
+
+/// [`image_with_plugins`] for firmware v0.8.`patch`.
+pub async fn image_with_plugins_version(patch: u16, sources: &[&str]) -> Vec<u8> {
     use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
-    let firmware = FirmwareVersion::new(0, 8, 0, 0);
+    let firmware = FirmwareVersion::new(0, 8, patch, 0);
     let types = ["system", "user"];
     let mut sets: Vec<String> = sources
         .iter()
@@ -430,13 +436,14 @@ pub async fn slot_range(image: &[u8], slot: usize) -> std::ops::Range<usize> {
     start..start + slot.size as usize
 }
 
-/// The image file `builder` builds for `props` with [`base_firmware`].
+/// The image file `builder` builds for `props` with [`base_firmware_patch`].
 async fn assemble(
     builder: &onerom_gen::Builder,
     props: onerom_config::fw::FirmwareProperties,
 ) -> Vec<u8> {
     let (metadata, roms) = builder.build(props).unwrap();
-    let checked = onerom_app::assemble_image(&props, base_firmware(8), metadata, roms)
+    let firmware = base_firmware_patch(8, props.version().patch());
+    let checked = onerom_app::assemble_image(&props, firmware, metadata, roms)
         .await
         .unwrap();
     assert!(checked.problems.is_empty(), "{:?}", checked.problems);

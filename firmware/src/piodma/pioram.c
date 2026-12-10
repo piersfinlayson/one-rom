@@ -807,11 +807,6 @@ static void pioram_setup_dma(pioram_config_t *config) {
         DMA_CTRL_TRIG_DATA_SIZE_8BIT |                      // Store 8-bit RAM WRITE data
         DMA_CTRL_TRIG_TREQ_SEL(DMA_CTRL_TRIG_TREQ_PERM) |   // Triggered by arming
         DMA_CTRL_TRIG_CHAIN_TO(3);                          // Disable chaining
-    
-    // Set DMA high priority (over CPU access).  It would be possible 
-    BUSCTRL_BUS_PRIORITY |=
-        BUSCTRL_BUS_PRIORITY_DMA_R_BIT |
-        BUSCTRL_BUS_PRIORITY_DMA_W_BIT;
 }
 
 // Set GPIOs to PIO function for RAM serving

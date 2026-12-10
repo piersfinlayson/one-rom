@@ -825,7 +825,7 @@ uint8_t ora_get_data_pin_nums(uint8_t *data_pins_out, uint8_t num_pins) {
     // pin_map->data[] holds absolute GPIO numbers, which is what a plugin
     // wants - pio_map_data_to_phys subtracts the data base from the same array
     // to get a bit position.
-    const onerom_rom_pin_map_t *pin_map = RUNTIME->current_rom_slot->roms[0]->pin_map;
+    const onerom_rom_pin_map_t *pin_map = CURRENT_SLOT->roms[0]->pin_map;
     uint8_t num_data_pins;
     if (BIT_MODE == BIT_MODE_16) {
         num_data_pins = 16;
@@ -1060,6 +1060,7 @@ static uint8_t include_flash_slot(
     return 1;
 }
 
+SIZE_OPTIMISED __attribute__((noinline))
 static const onerom_rom_slot_t *get_flash_slot_slot(uint8_t flash_slot, uint32_t flags) {
     uint8_t rom_slot_count = METADATA->rom_slot_count;
     uint8_t filtered_idx = 0;
@@ -1222,6 +1223,132 @@ ora_result_t ora_copy_flash_slot_to_ram_slot(
 #endif
 
     return ORA_RESULT_OK;
+}
+
+// Whether two structures in flash hold the same bytes.  A structure is size
+// bytes plus, where len_at isn't negative, the param_len byte at offset len_at.
+// NULL and erased flash both mean the structure is absent.
+static uint8_t same_bytes(const void *a, const void *b, uint8_t size, int8_t len_at) {
+    if (a == (void *)0xFFFFFFFF) {
+        a = NULL;
+    }
+    if (b == (void *)0xFFFFFFFF) {
+        b = NULL;
+    }
+    if (a == b) {
+        return 1;
+    }
+    if ((a == NULL) || (b == NULL)) {
+        return 0;
+    }
+    const uint8_t *pa = a;
+    const uint8_t *pb = b;
+    uint32_t len = size;
+    if (len_at >= 0) {
+        len += pa[len_at];
+    }
+    while (len--) {
+        if (*pa++ != *pb++) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// The structures onerom_alg_config_t points to, in its order.
+static const uint8_t alg_part_size[] = {
+    sizeof(onerom_alg_cs_config_t),
+    sizeof(onerom_alg_addr_config_t),
+    sizeof(onerom_alg_data_config_t),
+    sizeof(onerom_alg_dma_config_t),
+    sizeof(onerom_alg_pull_config_t),
+    sizeof(onerom_alg_override_config_t),
+};
+static const int8_t alg_part_len_at[] = {
+    offsetof(onerom_alg_cs_config_t, param_len),
+    offsetof(onerom_alg_addr_config_t, param_len),
+    offsetof(onerom_alg_data_config_t, param_len),
+    offsetof(onerom_alg_dma_config_t, param_len),
+    offsetof(onerom_alg_pull_config_t, param_len),
+    offsetof(onerom_alg_override_config_t, param_len),
+};
+STATIC_ASSERT(sizeof(onerom_alg_config_t) == (sizeof(alg_part_size) * sizeof(void *)) + 8,
+    "alg_part_size must list every structure onerom_alg_config_t points to");
+
+
+SIZE_OPTIMISED
+ora_result_t ora_check_flash_slot(uint8_t flash_slot, uint32_t flags) {
+    const onerom_rom_slot_t *slot = get_flash_slot_slot(flash_slot, flags);
+    if ((slot == NULL) || is_plugin_type(slot) ||
+        ((uintptr_t)slot->data == ROM_SLOT_NO_IMAGE) ||
+        !rom_slot_in_flash(slot)) {
+        return ORA_RESULT_INVALID_SLOT;
+    }
+
+    const onerom_rom_slot_t *served = CURRENT_SLOT;
+    if (slot->size != served->size) {
+        return ORA_RESULT_INVALID_SIZE;
+    }
+
+    if ((slot->rom_count != served->rom_count) ||
+        !same_bytes(slot->firmware_overrides, served->firmware_overrides,
+                    sizeof(onerom_firmware_overrides_t), -1)) {
+        return ORA_RESULT_TYPE_MISMATCH;
+    }
+
+    const void * const *parts = (const void * const *)slot->alg;
+    const void * const *served_parts = (const void * const *)served->alg;
+    for (uint8_t ii = 0; ii < sizeof(alg_part_size); ii++) {
+        if (!same_bytes(parts[ii], served_parts[ii],
+                        alg_part_size[ii], alg_part_len_at[ii])) {
+            return ORA_RESULT_TYPE_MISMATCH;
+        }
+    }
+
+    for (uint8_t ii = 0; ii < slot->rom_count; ii++) {
+        if (!same_bytes(slot->roms[ii]->pin_map, served->roms[ii]->pin_map,
+                        sizeof(onerom_rom_pin_map_t), -1)) {
+            return ORA_RESULT_TYPE_MISMATCH;
+        }
+    }
+
+    return ORA_RESULT_OK;
+}
+
+// 0xFF records no slot.
+static ora_result_t valid_rom_slot(uint8_t flash_slot) {
+    if ((flash_slot != 0xFF) && (flash_slot >= METADATA->rom_slot_count)) {
+        return ORA_RESULT_INVALID_SLOT;
+    }
+    return ORA_RESULT_OK;
+}
+
+SIZE_OPTIMISED
+ora_result_t ora_set_rom_slot_index(uint8_t flash_slot) {
+    ora_result_t result = valid_rom_slot(flash_slot);
+    if (result == ORA_RESULT_OK) {
+        RUNTIME->rom_slot_index = flash_slot;
+    }
+    return result;
+}
+
+SIZE_OPTIMISED
+ora_result_t ora_set_active_ram_slot_ext(
+    uint8_t ram_slot,
+    uint8_t flash_slot,
+    uint32_t flags
+) {
+    if (flags != 0u) {
+        return ORA_RESULT_INVALID_ARG;
+    }
+    ora_result_t result = valid_rom_slot(flash_slot);
+    if (result == ORA_RESULT_OK) {
+        result = ora_set_active_ram_slot(ram_slot);
+    }
+    if (result == ORA_RESULT_OK) {
+        result = ora_set_rom_slot_index(flash_slot);
+    }
+    return result;
 }
 
 ora_result_t ora_get_device_version(uint8_t *version_out, uint32_t max_len) {
@@ -1688,14 +1815,19 @@ static uint8_t ora_gpio_is_system_pin(uint8_t gpio) {
 // A GPIO One ROM doesn't otherwise use is reported as claimed if it, or the
 // other GPIO on its X pin, is claimed.  A GPIO whose input is forced is counted
 // as unused.
-static uint8_t ora_gpio_get_use(uint8_t gpio) {
+//
+// Every use that applies to gpio is added to uses, using bit N for use N.
+static uint8_t ora_gpio_get_use(uint8_t gpio, uint32_t *uses) {
     uint8_t use = ora_gpio_serving_use(gpio);
-    if (ora_gpio_use_is_busy(use)) {
-        return use;
+    if (use != ORA_GPIO_USE_FREE) {
+        *uses |= 1u << use;
     }
 
     if (ora_gpio_is_system_pin(gpio)) {
-        return ORA_GPIO_USE_SYSTEM;
+        *uses |= 1u << ORA_GPIO_USE_SYSTEM;
+        if (!ora_gpio_use_is_busy(use)) {
+            use = ORA_GPIO_USE_SYSTEM;
+        }
     }
 
     uint8_t others[MAX_X_PIN_OTHERS];
@@ -1703,43 +1835,21 @@ static uint8_t ora_gpio_get_use(uint8_t gpio) {
     for (unsigned ii = 0; ii < num_others; ii++) {
         uint8_t other_use = ora_gpio_serving_use(others[ii]);
         if (ora_gpio_use_is_busy(other_use)) {
-            return other_use;
+            *uses |= 1u << other_use;
+            if (!ora_gpio_use_is_busy(use)) {
+                use = other_use;
+            }
         }
     }
 
     if (ora_gpio_pin_claimed(gpio, others, num_others)) {
-        return ORA_GPIO_USE_PLUGIN;
+        *uses |= 1u << ORA_GPIO_USE_PLUGIN;
+        if (!ora_gpio_use_is_busy(use)) {
+            use = ORA_GPIO_USE_PLUGIN;
+        }
     }
 
     return use;
-}
-
-// Returns every ora_gpio_use_t that applies to gpio using bit N for use N.
-// gpio must already have been range checked before calling this function.
-static uint32_t ora_gpio_get_uses(uint8_t gpio) {
-    uint32_t uses = 0;
-
-    uint8_t use = ora_gpio_serving_use(gpio);
-    if (use != ORA_GPIO_USE_FREE) {
-        uses |= 1u << use;
-    }
-    if (ora_gpio_is_system_pin(gpio)) {
-        uses |= 1u << ORA_GPIO_USE_SYSTEM;
-    }
-
-    uint8_t others[MAX_X_PIN_OTHERS];
-    unsigned num_others = ora_gpio_x_pin_others(gpio, others);
-    for (unsigned ii = 0; ii < num_others; ii++) {
-        uint8_t other_use = ora_gpio_serving_use(others[ii]);
-        if (ora_gpio_use_is_busy(other_use)) {
-            uses |= 1u << other_use;
-        }
-    }
-    if (ora_gpio_pin_claimed(gpio, others, num_others)) {
-        uses |= 1u << ORA_GPIO_USE_PLUGIN;
-    }
-
-    return uses;
 }
 
 ora_result_t ora_gpio_set(uint8_t gpio, uint8_t state, uint32_t flags) {
@@ -1752,8 +1862,9 @@ ora_result_t ora_gpio_set(uint8_t gpio, uint8_t state, uint32_t flags) {
         return ORA_RESULT_INVALID_ARG;
     }
 
+    uint32_t uses = 0;
     if (!(flags & ORA_GPIO_FLAG_FORCE)) {
-        if (ora_gpio_use_is_busy(ora_gpio_get_use(gpio))) {
+        if (ora_gpio_use_is_busy(ora_gpio_get_use(gpio, &uses))) {
             return ORA_RESULT_GPIO_IN_USE;
         }
     }
@@ -1813,8 +1924,8 @@ ora_result_t ora_gpio_query(uint8_t gpio, ora_gpio_info_t *info_out) {
 
     ora_gpio_info_t info;
     info.size = caller_size;
-    info.use = ora_gpio_get_use(gpio);
-    info.uses = ora_gpio_get_uses(gpio);
+    info.uses = 0;
+    info.use = ora_gpio_get_use(gpio, &info.uses);
 #if !defined(TEST_BUILD)
     // One read of GPIOx_STATUS rather than one per field.  The other core's
     // plugin can call ora_gpio_set at any point, so two reads can report a
@@ -2664,8 +2775,9 @@ ora_result_t ora_claim_gpio(uint32_t gpio, uint32_t flags) {
     }
 
     // A claimed GPIO is ORA_GPIO_USE_PLUGIN, which counts as busy.
+    uint32_t uses = 0;
     uint32_t primask = hw_claim_lock();
-    if (ora_gpio_use_is_busy(ora_gpio_get_use((uint8_t)gpio))) {
+    if (ora_gpio_use_is_busy(ora_gpio_get_use((uint8_t)gpio, &uses))) {
         result = ORA_RESULT_IN_USE;
     } else {
         RUNTIME->gpio_claims[gpio / 8] |= (uint8_t)(1u << (gpio % 8));
@@ -3005,6 +3117,12 @@ void *ora_fn_lookup(api_id_t id) {
             return ora_claim_gpio;
         case ORA_ID_CLAIM_PIO:
             return ora_claim_pio;
+        case ORA_ID_CHECK_FLASH_SLOT:
+            return ora_check_flash_slot;
+        case ORA_ID_SET_ACTIVE_RAM_SLOT_EXT:
+            return ora_set_active_ram_slot_ext;
+        case ORA_ID_SET_ROM_SLOT_INDEX:
+            return ora_set_rom_slot_index;
 
         // Deprecated functions
         case ORA_ID_GET_FIRMWARE_INFO:
@@ -3050,46 +3168,37 @@ uint8_t launch_usb_dpram(uint8_t entry_flags) {
 
 // MUST be kept in sync with the values in plugin.ld and changing them forces
 // a change to the plugin version.
-#define SYSTEM_PLUGIN_ARGS(entry_flags) {   \
-    .core = ORA_CORE_1,                     \
-    .flags = (entry_flags),                 \
-    .static_ram_base = 0x20081000,          \
-    .static_ram_size = 0x800,               \
-    .stack_top = 0x20081C00,                \
-    .stack_size = 0x400,                    \
-}
+static const ora_entry_args_t system_plugin_args = {
+    .core = ORA_CORE_1,
+    .static_ram_base = 0x20081000,
+    .static_ram_size = 0x800,
+    .stack_top = 0x20081C00,
+    .stack_size = 0x400,
+};
 // Note this arbitrarily splits the available 0x400 bytes in half, with one
 // half for static RAM and the other half for stack - it's up to the plugin to
 // manage.
-#define USER_PLUGIN_ARGS(entry_flags) {     \
-    .core = ORA_CORE_0,                     \
-    .flags = (entry_flags),                 \
-    .static_ram_base = 0x20081C00,          \
-    .static_ram_size = 0x200,               \
-    .stack_top = 0x20082000,                \
-    .stack_size = 0x200,                    \
-}
+static const ora_entry_args_t user_plugin_args = {
+    .core = ORA_CORE_0,
+    .static_ram_base = 0x20081C00,
+    .static_ram_size = 0x200,
+    .stack_top = 0x20082000,
+    .stack_size = 0x200,
+};
 #define ENTRY_FLAGS_ALL (ORA_ENTRY_FLAG_EXCLUSIVE_SERIAL_IN | ORA_ENTRY_FLAG_USB_RESERVED)
-static const ora_entry_args_t system_plugin_args[] = {
-    SYSTEM_PLUGIN_ARGS(0), SYSTEM_PLUGIN_ARGS(1),
-    SYSTEM_PLUGIN_ARGS(2), SYSTEM_PLUGIN_ARGS(3),
-};
-static const ora_entry_args_t user_plugin_args[] = {
-    USER_PLUGIN_ARGS(0), USER_PLUGIN_ARGS(1),
-    USER_PLUGIN_ARGS(2), USER_PLUGIN_ARGS(3),
-};
-STATIC_ASSERT((sizeof(system_plugin_args) / sizeof(system_plugin_args[0])) == (ENTRY_FLAGS_ALL + 1),
-    "system_plugin_args must cover every combination of entry flags");
-STATIC_ASSERT((sizeof(user_plugin_args) / sizeof(user_plugin_args[0])) == (ENTRY_FLAGS_ALL + 1),
-    "user_plugin_args must cover every combination of entry flags");
 
-const ora_entry_args_t *plugin_entry_args(
+// Built at launch, in a frame that doesn't return, as boot_slot is known only
+// at boot.
+void plugin_entry_args(
     ora_plugin_type_t plugin_type,
-    uint8_t entry_flags
+    uint8_t entry_flags,
+    uint8_t boot_slot,
+    ora_entry_args_t *args_out
 ) {
-    entry_flags &= ENTRY_FLAGS_ALL;
-    return (plugin_type == ORA_PLUGIN_TYPE_SYSTEM) ? &system_plugin_args[entry_flags]
-                                                  : &user_plugin_args[entry_flags];
+    *args_out = (plugin_type == ORA_PLUGIN_TYPE_SYSTEM) ? system_plugin_args
+                                                       : user_plugin_args;
+    args_out->flags = (entry_flags & ENTRY_FLAGS_ALL) | ORA_ENTRY_FLAG_BOOT_SLOT;
+    args_out->boot_slot = boot_slot;
 }
 
 SIZE_OPTIMISED
@@ -3221,13 +3330,20 @@ static void core1_main(void) {
     __asm volatile ("isb");
 
     DEBUG("Core 1 started");
+
+    // TIMER0_IRQ_1 is the LED frame interrupt.  It is taken on this core so
+    // it doesn't use the user plugin's stack on core 0.
+    NVIC_ISER0 = (1u << IRQ_TIMER0_IRQ_1);
+
     uint32_t core1_plugin_entry = fifo_pop_blocking();
     uint8_t entry_flags = (uint8_t)fifo_pop_blocking();
     core1_plugin_entry |= 1;
     ora_plugin_entry_t entry = (ora_plugin_entry_t)(uintptr_t)core1_plugin_entry;
+    ora_entry_args_t args;
+    plugin_entry_args(ORA_PLUGIN_TYPE_SYSTEM, entry_flags,
+                      RUNTIME->boot_slot_index, &args);
     DEBUG("Core 1 launching plugin at 0x%08lx", (unsigned long)core1_plugin_entry);
-    entry(ora_fn_lookup, ORA_PLUGIN_TYPE_SYSTEM,
-          plugin_entry_args(ORA_PLUGIN_TYPE_SYSTEM, entry_flags));
+    entry(ora_fn_lookup, ORA_PLUGIN_TYPE_SYSTEM, &args);
 
     ERR("System plugin returned unexpectedly");
     while (1) {
@@ -3351,13 +3467,15 @@ void ora_launch_plugins(void) {
     set_firmware_states(FIRMWARE_STATE_PLUGINS_STARTED);
 
     // We launch the user plugin from this outer function in order to save as
-    // much stack space as possible.
+    // much stack space as possible.  This function's frame comes out of the
+    // user plugin's stack.
     if (core0_entry != NULL) {
         if (usb_reserved_by(ORA_PLUGIN_TYPE_USER)) {
             entry_flags |= ORA_ENTRY_FLAG_USB_RESERVED;
         }
-        core0_entry(ora_fn_lookup, ORA_PLUGIN_TYPE_USER,
-                    plugin_entry_args(ORA_PLUGIN_TYPE_USER, entry_flags));
+        ora_entry_args_t args;
+        plugin_entry_args(ORA_PLUGIN_TYPE_USER, entry_flags, RUNTIME->boot_slot_index, &args);
+        core0_entry(ora_fn_lookup, ORA_PLUGIN_TYPE_USER, &args);
         ERR("User plugin returned unexpectedly");
     }
 

@@ -32,7 +32,7 @@
 //! confused:
 //!
 //! - `slot_index` is the absolute position in flash, counting plugins. It is
-//!   what the runtime's active-slot index refers to (see
+//!   what the slot index the device reports as served refers to (see
 //!   [`active_slot_index`]).
 //! - `user_index` is the plugin-excluding number, assigned across `Rom` slots
 //!   only. It is the number to show a user, who did not place the plugins and
@@ -297,12 +297,17 @@ impl ParsedDevice {
         }
     }
 
-    /// The absolute index of the slot currently being served, or `None` if the
-    /// device is not running.
+    /// The absolute index of the flash slot the device reports as the one it
+    /// is serving, or `None` where it reports none or isn't running.
     ///
     /// Neutralises the original `ram.rom_set_index` and the schema
     /// `runtime.rom_slot_index`; both count every slot, plugins included, and
     /// so line up with [`SlotView::slot_index`].
+    ///
+    /// Firmware from 0.8.2 can serve a different slot, or an image a host has
+    /// changed, while it runs.  It reports none for an image that isn't a
+    /// flash slot, and the index can be out of date where a host changed the
+    /// image without saying so.
     pub fn active_slot_index(&self) -> Option<usize> {
         match self {
             Self::Original(sdrr) => sdrr.ram.as_ref().map(|r| r.rom_set_index as usize),
@@ -680,8 +685,9 @@ pub struct SlotView<'a> {
     pub user_index: Option<usize>,
     /// Whether this slot is a plugin or a user ROM.
     pub kind: SlotKind,
-    /// Whether this slot is the one currently being served (running devices
-    /// only; always `false` when stopped).
+    /// Whether the device reports this slot as the one it is serving (running
+    /// devices only; always `false` when stopped).  No slot is marked where it
+    /// reports none - see [`ParsedDevice::active_slot_index`].
     pub active: bool,
     roms: RomsBacking<'a>,
 }

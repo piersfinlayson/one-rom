@@ -241,6 +241,18 @@ pub fn test_lookup_coverage(emu: &Emulator, base_dir: &Path) -> Result<(), Strin
         ),
         (ffi::api_id_t_ORA_ID_CLAIM_GPIO, "ORA_ID_CLAIM_GPIO"),
         (ffi::api_id_t_ORA_ID_CLAIM_PIO, "ORA_ID_CLAIM_PIO"),
+        (
+            ffi::api_id_t_ORA_ID_CHECK_FLASH_SLOT,
+            "ORA_ID_CHECK_FLASH_SLOT",
+        ),
+        (
+            ffi::api_id_t_ORA_ID_SET_ACTIVE_RAM_SLOT_EXT,
+            "ORA_ID_SET_ACTIVE_RAM_SLOT_EXT",
+        ),
+        (
+            ffi::api_id_t_ORA_ID_SET_ROM_SLOT_INDEX,
+            "ORA_ID_SET_ROM_SLOT_INDEX",
+        ),
     ];
 
     // Deprecated/invalid IDs — must resolve to null.

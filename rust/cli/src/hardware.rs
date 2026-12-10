@@ -524,10 +524,10 @@ fn check_signature(signer: &Signer, message: &[u8], signature: &[u8; 64]) -> Res
     }
 }
 
-/// Prints a line for each part of OTP `plan` writes and, with `verbose`, every
-/// row. Returns how many rows need writing.
+/// Prints a line for each part of OTP `plan` writes or found already present
+/// and, with `verbose`, every row. Returns how many rows need writing.
 fn print_plan(plan: &Plan, verbose: bool, out: &mut impl Write) -> Result<usize, Error> {
-    let parts: Vec<Part> = plan.steps().iter().map(Part::new).collect();
+    let parts: Vec<Part> = steps(plan).map(Part::new).collect();
     print_parts(out, "Already present:", &parts, |part| part.present)?;
     print_parts(out, "To write:", &parts, |part| part.to_write)?;
     if verbose {
@@ -605,7 +605,7 @@ const TOTAL: &str = "Total";
 /// entry's key row after its value, so that isn't the order it writes them.
 fn print_rows(plan: &Plan, out: &mut impl Write) -> Result<(), Error> {
     line(out, "Rows:")?;
-    for step in plan.steps() {
+    for step in steps(plan) {
         line(out, format!("  {}", step_name(step.kind)))?;
         let mut writes: Vec<_> = step.writes.iter().collect();
         writes.sort_by_key(|write| write.row);
@@ -623,6 +623,11 @@ fn print_rows(plan: &Plan, out: &mut impl Write) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// `plan`'s steps for what is already present, then its steps to take.
+fn steps(plan: &Plan) -> impl Iterator<Item = &Step> {
+    plan.present().iter().chain(plan.steps())
 }
 
 /// The name of the part of OTP a step of `kind` writes.
@@ -733,10 +738,33 @@ fn read_pin(key: &str, no_terminal: Error, prompt: &mut impl Write) -> Result<St
         .ok_or_else(|| Error::Aborted("The PIN wasn't entered".to_string()))
 }
 
+/// Asks the terminal for `host`'s password without echoing it. Fails where there isn't a terminal to ask. An empty password
+/// counts as not entered.
+#[cfg(feature = "airfrog")]
+pub(crate) fn read_airfrog_password(host: &str) -> Result<String, Error> {
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::AirfrogPasswordRequired(host.to_string()));
+    }
+    let mut prompt = std::io::stdout();
+    write!(prompt, "Password for {host}: ").map_err(|e| Error::io("stdout", e))?;
+    prompt.flush().map_err(|e| Error::io("stdout", e))?;
+
+    terminal::enable_raw_mode().map_err(|e| Error::io("terminal", e))?;
+    let password = read_hidden_line();
+    // The terminal is restored whatever happened.
+    let restored = terminal::disable_raw_mode();
+    let ended = writeln!(prompt).map_err(|e| Error::io("stdout", e));
+    restored.map_err(|e| Error::io("terminal", e))?;
+    ended?;
+    password?
+        .filter(|password| !password.is_empty())
+        .ok_or(Error::AirfrogNoPassword)
+}
+
 /// Reads a line from a terminal in raw mode. `None` where the user pressed
 /// Escape or Ctrl-C.
 #[allow(clippy::wildcard_enum_match_arm)]
-fn read_hidden_line() -> Result<Option<String>, Error> {
+pub(crate) fn read_hidden_line() -> Result<Option<String>, Error> {
     let mut line = String::new();
     loop {
         let Event::Key(key) = event::read().map_err(|e| Error::io("terminal", e))? else {
@@ -1823,6 +1851,8 @@ mod tests {
             unrecognised: false,
             device: None,
             vid_pid: Vec::new(),
+            #[cfg(feature = "airfrog")]
+            airfrog: None,
         }
     }
 

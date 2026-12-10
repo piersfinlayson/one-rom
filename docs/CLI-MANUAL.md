@@ -20,7 +20,7 @@ reader: HTML comments survive pandoc into the PDF unrendered.
   `rust/doc-gen/src/main.rs` and its `marker` and `format` modules.
 
   A number inside a quoted run is the exception and stays a plain literal: it
-  records what the command printed rather than claiming what is true today.  A
+  records what the command displayed rather than claiming what is true today.  A
   marker inside a fenced code block is refused for that reason.
 
 * Breaking changes are carried in two sections, and a change that breaks an
@@ -56,7 +56,7 @@ This One ROM CLI manual covers:
 - **Problems** — symptoms and their fixes, including [recovering a bricked One
   ROM](#recovering-a-bricked-one-rom).
 
-> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.6.1<!--[/]-->. Board,
+> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.7.0<!--[/]-->. Board,
 > chip and plugin lists shown in examples are illustrative — the set your build
 > supports may differ. Run `onerom --version` to check your version, and
 > `onerom board list` / `onerom chips` for the definitive lists your build knows
@@ -163,7 +163,8 @@ anticipated.
 
 - **Image selection** - the choice of which ROM image a One ROM serves.  A One
   ROM can hold multiple images, selected at boot using the image select jumpers
-  on the board.
+  on the board, or switched while running with
+  [`control select`](#control-select).
 
 - **Configuration** - the description of what a One ROM should do, provided to
   the programmer.  It names the ROM images to serve, the chip type and chip
@@ -324,7 +325,7 @@ onerom self download
 
 `self download` saves the same artifact you would get from
 <https://onerom.org/cli> — a `.deb` on Linux, a zip on Windows and macOS —
-verifies it against the SHA-256 published alongside it, and prints the install
+verifies it against the SHA-256 published alongside it, and displays the install
 step for what it downloaded. You must install the new version.
 
 ## How One ROM talks to the CLI
@@ -343,6 +344,9 @@ situations:
 Some commands work in either state; some require one specifically. Each
 reference entry notes when a device connection is required, and the state model
 is summarised under [Device states](#device-states).
+
+The CLI can also manage One ROM over WiFi using [Airfrog](https://airfrog.org).
+See [Using an Airfrog](#using-an-airfrog).
 
 ## Identifying your device
 
@@ -384,6 +388,24 @@ Two situations need extra flags:
 
 `--board` (`-b`) can also be given on most commands to **override** the detected
 board type.
+
+## Using an Airfrog
+
+`--airfrog <HOST>` (`-A`, alias `--af`) manages One ROM over WiFi via Airfrog.
+HOST is Airfrog's hostname or its IP address.
+
+```
+onerom --airfrog airfrog.local inspect info
+```
+
+`--airfrog` is a **global** option, like `--serial`.
+
+Provide Airfrog's password with `--airfrog-password <PASSWORD>`.
+
+`onerom scan --network` lists the One ROMs connected via Airfrog on the local
+network.
+
+[`onerom airfrog`](#airfrog) manages the Airfrog itself.
 
 ## Common workflows
 
@@ -630,7 +652,7 @@ before driving a pin — see [`inspect gpio`](#inspect-gpio).
 onerom monitor log
 ```
 
-Prints the One ROM's firmware and plugin logging as it is written, and starts
+Displays the One ROM's firmware and plugin logging as it is written, and starts
 with whatever it has logged since anything last listened — so the boot log is
 still there when you attach. Needs a running One ROM with the USB system
 plugin. Add `--output <FILE>` to keep a transcript, or use
@@ -695,7 +717,7 @@ Common controls, where a command supports them:
 - `--yes` (`-y`) auto-confirms all prompts (non-interactive use). It also
   suppresses the confirmation otherwise required for CPU frequencies above
   150 MHz and voltages above 1.10 V in slot specs. Use with care.
-- `--verbose` (`-v`) prints device-selection progress and other detail.
+- `--verbose` (`-v`) displays device-selection progress and other detail.
 - `--log-level <LEVEL>` sets log verbosity; defaults to `warn`. Run
   `onerom --help` for the accepted levels.
 
@@ -718,12 +740,14 @@ any level).
 |---|---|
 | `--serial, -s <DEVICE>` | Select a One ROM by serial number. Required when multiple are connected; auto-selected when exactly one is present. Accepts `*` and `?` wildcards. |
 | `--vid-pid <VID:PID>` (alias `--id`) | USB vendor/product ID pair in hex (e.g. `1234:abcd`). Repeatable; when given, only these pairs are matched. Use with `--unrecognised`. |
+| `--airfrog, -A <HOST>` (alias `--af`) | Manage One ROM over WiFi via Airfrog. HOST is Airfrog's hostname or IP address. Conflicts with `--vid-pid`. With `airfrog`, selects the Airfrog. See [Using an Airfrog](#using-an-airfrog). |
+| `--airfrog-password <PASSWORD>` | The Airfrog password, for `--airfrog`, `scan --network` or `airfrog`. If required and not provided it is prompted for. |
 | `--unrecognised, -u` (alias `--unrecognized`) | Allow management of unrecognised/unprogrammed/bricked RP2350 boards. The unit must still answer on its picoboot USB interface — a device that answers nothing is ignored either way. Use with caution — permits programming any attached RP2350 board. See [Recovering a bricked One ROM](#recovering-a-bricked-one-rom). |
 | `--yes, -y` | Auto-confirm all prompts. Also suppresses the over-limit CPU frequency/voltage confirmations. |
 | `--verbose, -v` | Enable verbose output. |
 | `--log-level <LEVEL>` | Set log level. Defaults to `warn`. |
-| `--version, -V` | Print version. |
-| `--help, -h` | Print help. Works on any subcommand. |
+| `--version, -V` | Display version. |
+| `--help, -h` | Display help. Works on any subcommand. |
 
 Most commands accept `--board` (`-b`) to identify or override the board type,
 and rely on `--serial` (global) to pick a specific device.
@@ -753,6 +777,7 @@ hardware take them; each command's own entry below states what it accepts, and
 | [`plugin`](#plugin) | List available plugins | No |
 | [`chips`](#chips) | List supported chip types and their flash usage | No |
 | [`board`](#board) | List board types, or draw a board's pin header / socket | No |
+| [`airfrog`](#airfrog) | Manage and recover Airfrog | Recovery only |
 | [`self`](#self) | Check for and download new releases of the CLI itself | No |
 | [`peek`](#peek-top-level-alias) | Alias for `inspect peek live` | Yes |
 | [`poke`](#poke-top-level-alias) | Alias for `control poke live` | Yes |
@@ -780,19 +805,25 @@ contains its:
 onerom scan
 onerom scan --board fire-24-e
 onerom scan --slots
+onerom scan --usb --network
+onerom scan --airfrog airfrog.local
 ```
+
+A scan without `--network` or `--airfrog` scans USB.
 
 | Option | Description |
 |---|---|
 | `--board <BOARD>` | Only show devices matching this board type. Conflicts with `--list-boards`. Must be a Fire board — a scan cannot find an Ice board. |
 | `--list-boards` | List the known board types, the same listing as [`board list`](#board-list). |
 | `--slots` (alias `--slot`) | Also show the ROM slot contents for each device found. Conflicts with `--list-boards`. |
+| `--usb` | Scan USB. Use with `--network` to scan both. Conflicts with `--list-boards`. |
+| `--network` | Scan the local network for One ROMs connected via Airfrog. Conflicts with `--list-boards`. |
 
 Example output:
 
 ```
-Scanning ... 
-found 1 connected device:
+Scanning USB ... 
+found 1 device:
   One ROM Fire 28 C - Firmware: v0.7.2 State: Running Serial: FC9D67248E8E8023
 ```
 
@@ -800,8 +831,8 @@ With `--verbose` on a `fire-40-b` commissioned by Acme Retro:
 
 ```
 $ onerom scan --verbose
-Scanning ... 
-found 1 connected device:
+Scanning USB ... 
+found 1 device:
   One ROM Fire 40 B - Firmware: v0.8.0 State: Stopped Serial: DE3F9C232F655B6B
     MCU: RP235xB Chip ID: DE3F9C232F655B6B
     Commissioned: yes
@@ -815,8 +846,8 @@ One ROM Lab shows its board type, or `(board not set)`. `--slots` doesn't show
 any additional output.
 
 ```
-Scanning ... 
-found 1 connected device:
+Scanning USB ... 
+found 1 device:
   One ROM Lab (board not set) - Firmware: v0.4.0 State: Running Serial: 62CD9AE3C0771A7E
 ```
 
@@ -871,9 +902,10 @@ These are rejected when used with `--no-config` or `--firmware`. When used with 
 | `--serial-override <SERIAL>` | Override the device's reported serial number. |
 | `--logging [BOOL]` (aliases `--boot-logging`) | Enable boot logging. Takes an optional boolean; bare flag means `true`. |
 | `--disable-swd [BOOL]` (aliases `--swd-disable`) | Shut SWD down before ROM serving starts, so debug port accesses to SRAM don't steal cycles from the serving DMAs. SWD is available for the whole of boot — including boot logging — and goes off until the next reset. Nothing is logged past that point, and plugins get no logging. This is not a debug lockout: the boot ROM runs before the One ROM firmware does, and BOOTSEL/PICOBOOT are unaffected. Optional boolean; bare flag means `true`. |
-| `--turbo-boot [BOOL]` | Enable turbo boot — starts serving faster by not reading the image select jumpers, so the first non-plugin slot is always the one served. More than one non-plugin slot is refused unless `--force` is provided. Optional boolean; bare flag means `true`. |
+| `--turbo-boot [BOOL]` | Enable turbo boot — starts serving faster by not reading the image select jumpers, so the first non-plugin slot is always the one served unless `--boot-slot` is provided. More than one non-plugin slot is refused unless `--boot-slot` or `--force` is provided. Optional boolean; bare flag means `true`. |
 | `--reserve-pin <PIN>` (aliases `--reserved-pin`, `--reserved_pins`) | Reserve a pin for another use, for example a pin connected to a host's reset line. Repeat for each reserved pin. Requires firmware v0.8.0 or later. See [Reserve a pin for another use](#reserve-a-pin-for-another-use). |
 | `--addr-mon-min-cs-act-ns <NS>` (alias `--addr_mon_min_cs_act_ns`) | Set the minimum time in nanoseconds chip select has to stay active for the address monitor to capture an access. A pulse slightly longer than this may also not be captured. Unset, a pulse of <!--[const:ADDR_MON_UNSET_MIN_CS_ACT_NS]-->40<!--[/]-->ns or less isn't captured, or <!--[const:ADDR_MON_UNSET_MIN_CS_ACT_NS_ALG_CS_2]-->20<!--[/]-->ns or less for a 23QL384, at the default CPU frequency of <!--[const:TARGET_FREQ_MHZ]-->150<!--[/]-->MHz. With a lower value, shorter pulses can be captured. The value may need tuning for a particular host. A per-slot value overrides it. The range is 0 to <!--[gen:MAX_ADDR_MON_MIN_CS_ACT_NS]-->2540<!--[/]-->. Requires firmware v0.8.1 or later. |
+| `--boot-slot <INDEX>` | Set a ROM slot to boot from instead of using the image select jumpers. For slot numbering see [`onerom inspect slots`](#inspect-slots). Requires firmware v0.8.2 or later. |
 
 ### Board, version and output
 
@@ -995,11 +1027,11 @@ onerom inspect <COMMAND>
 | [`gpio`](#inspect-gpio) | Show what each GPIO is and what it is doing | Yes (running) |
 | [`header`](#inspect-header) | Draw the device board's pin header | Yes |
 | [`socket`](#inspect-socket) | Draw the device board's ROM socket pinout | Yes |
-| [`otp`](#inspect-otp) | Print the contents of One ROM's OTP | Yes |
+| [`otp`](#inspect-otp) | Display the contents of One ROM's OTP | Yes |
 
 ### inspect info
 
-Print the device's identity and configuration information.
+Display the device's identity and configuration information.
 
 The command then dumps the device's parsed structures as JSON. A
 `Parser notes:` block follows it when a structure is missing, or when the
@@ -1023,13 +1055,16 @@ supported)**
 ### inspect slots
 
 List the plugins and ROM slots stored on the device. No options. On a running
-One ROM the slot selected at boot is marked `active`, or `standby` while One ROM
-is in [standby](#control-standby):
+One ROM the slot being served is marked `active`, or `standby` while One ROM is
+in [standby](#control-standby):
 
 ```
   Configured with 3 slots - Slot 0 is selected (standby)
   Slot 0 (selected, standby):
 ```
+
+After a slot is modified with [`poke live`](#control-poke-live) no slot is shown
+as selected. Firmware before v0.8.2 still shows the slot One ROM started with.
 
 Any reserved pins are displayed:
 
@@ -1275,7 +1310,7 @@ RGB LED:
 ```
 
 A colour is named where it is one of the names `--colour` accepts. One that is
-not prints as hex alone — `#7F3C22`.
+not displays as hex alone — `#7F3C22`.
 
 Each repeating mode has a shortest period it can run at, and a shorter one is
 refused rather than quietly run at the minimum:
@@ -1362,7 +1397,7 @@ One ROM's reported board type rather than standing in for the device.
 
 ### inspect otp
 
-Print what One ROM's [OTP](/docs/OTP.md) contains:
+Display what One ROM's [OTP](/docs/OTP.md) contains:
 
 - the [board size](#board-sizes)
 - the commissioning information
@@ -1378,7 +1413,7 @@ onerom inspect otp --json
 
 | Option | Description |
 |---|---|
-| `--json` | Print the whole report as JSON instead of text. |
+| `--json` | Display the whole report as JSON instead of text. |
 
 `--verbose` adds:
 
@@ -1425,7 +1460,7 @@ onerom monitor <COMMAND>
 
 ### monitor log
 
-Attach to the One ROM's USB serial port and print the firmware and plugin
+Attach to the One ROM's USB serial port and display the firmware and plugin
 logging it sends, until the One ROM is disconnected, rebooted or stopped, or you
 press Ctrl-C.
 
@@ -1479,7 +1514,7 @@ Device required: yes.
 
 ## console
 
-Talk to the host system through One ROM's USB port.
+Talk to the host system through One ROM's serial port, over USB or Airfrog.
 
 ```
 onerom console [OPTIONS]
@@ -1521,13 +1556,24 @@ One ROM is not reading the input data
 
 Input is sent, in order, once the retro system reads, and the command reports `Input resumed`.
 
+### Console over Airfrog
+
+With `--airfrog` the console uses One ROM's serial port over Airfrog.
+
+- Other clients can't use One ROM while the console is open. Commands over
+  Airfrog fail, and commands over USB may fail.
+- Typed input isn't sent to serial port 2.
+- The console ends if another connection reads the same port, for example USB
+  or a debug probe. While One ROM is connected by USB, USB reads serial port 2,
+  and serial port 1 when a plugin has exclusive use of it.
+- If the CLI stops for over 10 seconds, for example while the computer sleeps,
+  the console may lose output or end.
+
 Requirements:
 
 - Firmware v0.7.3 or later.
 - One ROM running, with both the USB and host-control plugins.
 - For `--serial-port 2`, a user plugin that supports serial port 2.
-- The notes under [`monitor log`](#monitor-log) about the port, the banner,
-  debug probes and the silence timeout also apply.
 
 Device required: yes.
 
@@ -1549,7 +1595,7 @@ onerom control <COMMAND>
 | [`standby`](#control-standby) | Turn standby mode on or off | Yes (running) |
 | [`poke`](#control-poke) | Write to SRAM or the live ROM image | Yes |
 | [`reset`](#control-reset) | Pulse a GPIO low to reset the host system | Yes (running) |
-| [`select`](#control-select) | Select the active ROM slot **(not yet supported)** | Yes |
+| [`select`](#control-select) | Switch the slot One ROM serves | Yes (running) |
 | [`pin`](#control-pin) | Drive a pin high, low or high-impedance | Yes (running) |
 | [`erase`](#control-erase) | Erase flash memory | Yes |
 
@@ -1657,7 +1703,7 @@ refused rather than quietly run at the minimum:
 | `blink` | <!--[const:LED_BLINK_DEFAULT_PERIOD_MS:ms]-->1000ms<!--[/]--> | <!--[const:LED_BLINK_MIN_PERIOD_MS:ms]-->50ms<!--[/]--> |
 | `beacon` | <!--[const:LED_BEACON_DEFAULT_PERIOD_MS:ms]-->100ms<!--[/]--> | <!--[const:LED_BEACON_MIN_PERIOD_MS:ms]-->50ms<!--[/]--> |
 
-Nothing is printed unless the CLI is verbose:
+Nothing is displayed unless the CLI is verbose:
 
 ```
 $ onerom --verbose control rgb on --colour orange --brightness 40
@@ -1699,7 +1745,7 @@ onerom control standby off
 | `on` | Turn standby mode on. |
 | `off` | Turn standby mode off. |
 
-Success prints nothing. With `--verbose` it prints `Standby on` or
+Success displays nothing. With `--verbose` it displays `Standby on` or
 `Standby off`.
 
 The device must be running with the USB system plugin and
@@ -1829,12 +1875,46 @@ Asserted reset on x1 (gpio9) for 100ms - the device times the pulse and releases
 
 ### control select
 
-Switch the device to serving the specified slot immediately (not persistent).
-**(not yet supported)**
+Switch the slot One ROM serves. The switch is immediate. After a reset or power
+cycle One ROM serves the slot it starts with.
+
+```
+onerom control select --slot 2
+```
 
 | Option | Description |
 |---|---|
-| `--slot <INDEX>` | Slot index to activate. Required. |
+| `--slot <INDEX>` | Slot number, as [`inspect slots`](#inspect-slots) displays it. Required. |
+| `--allow-mismatch` | Switch to a slot set up differently from the slot One ROM started with. One ROM uses the chip type, chip selects and firmware settings of the slot it started with. |
+| `--allow-overwrite` | Switch even where One ROM can only hold one ROM this size, by copying the slot over the ROM in use. |
+
+One ROM copies the new slot into its memory and then switches to it. One ROM can
+only hold a single ROM of 512KB, so a slot that size is copied over the ROM in use,
+and the machine may read a mix of old and new data during the copy. That requires
+`--allow-overwrite`:
+
+```
+$ onerom control select --slot 2 --allow-overwrite
+Warning: the slot is copied over the ROM in use, so the machine may read a mix of old and new data during the copy.
+```
+
+A slot set up differently from the slot One ROM started with fails:
+
+```
+$ onerom control select --slot 2
+Failed to execute command.
+Slot 2 is set up differently from the slot One ROM started with.
+  Its chip type, chip selects or firmware settings differ. To switch to it anyway, with the settings of the slot One ROM started with, use:
+    onerom control select --slot 2 --allow-mismatch
+```
+
+A slot holding a different size of ROM always fails.
+
+Success displays nothing. With `--verbose` it displays `Serving slot 2`.
+
+The device must be running with the 0.3.4 or later USB system plugin and
+firmware v0.8.2 or later. The command works over USB and
+[through Airfrog](#using-an-airfrog).
 
 ### control pin
 
@@ -1942,7 +2022,9 @@ onerom update <COMMAND>
 |---|---|---|
 | [`firmware`](#update-firmware) | Change a One ROM's firmware version, keeping its configuration and ROM images | Yes |
 | [`slot`](#update-slot) | Replace a ROM image in a slot, keeping the configuration and the other ROM images | Yes |
+| [`add-slot`](#update-add-slot) | Add ROM slots after the existing slots | Yes |
 | [`plugin`](#update-plugin) | Add or replace a plugin keeping the rest of the configuration | Yes |
+| [`boot-slot`](#update-boot-slot) | Set a ROM slot to boot from | Yes |
 | [`commit`](#update-commit) | Commit the live ROM image to flash **(not yet supported)** | Yes |
 
 ### update firmware
@@ -1971,7 +2053,7 @@ Programming complete
 |---|---|
 | `--version <VERSION>` | Firmware version to change to. Defaults to the latest release. Conflicts with `--base-firmware`. |
 | `--base-firmware <FILE>` | Local base firmware to build with instead of downloading a release. |
-| `--force, -f` | Continue despite non-fatal problems. Each problem is printed as a warning. |
+| `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
 
 ### update slot
 
@@ -1993,7 +2075,22 @@ onerom update slot --slot 3 --chip 1 --image char.bin
 | `--slot <INDEX>` | Slot being updated. For slot numbering see [`onerom inspect slots`](#inspect-slots). Required. |
 | `--chip <INDEX>` | Chip to replace in a slot with multiple chips. Chips are numbered from 0. |
 | `--image <FILE>` | ROM image file or http(s) URL. Required. |
-| `--force, -f` | Continue despite non-fatal problems. Each problem is printed as a warning. |
+| `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
+
+### update add-slot
+
+Add ROM slots after the existing slots. The existing slots are unchanged.
+
+```
+onerom update add-slot --slot file=basic.bin,type=2364,cs1=active-low
+onerom update add-slot --slot file=basic.bin,type=2364,cs1=active-low \
+    --slot file=char.bin,type=2332,cs1=active-low,cs2=active-high
+```
+
+| Option | Description |
+|---|---|
+| `--slot <SPEC>` | ROM slot specification. May be repeated for multiple slots. See [ROM slot specification](#rom-slot-specification). Required. |
+| `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
 
 ### update plugin
 
@@ -2011,7 +2108,25 @@ onerom update plugin --plugin host-control
 | Option | Description |
 |---|---|
 | `--plugin <SPEC>` | Plugin to add. See [Plugin specification](#plugin-specification). Required. |
-| `--force, -f` | Continue despite non-fatal problems. Each problem is printed as a warning. |
+| `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
+
+### update boot-slot
+
+Set a ROM slot to boot from instead of using the image select jumpers.
+
+Requires firmware v0.8.2 or later.
+
+```
+onerom update boot-slot --slot 2
+onerom update boot-slot --clear
+```
+
+| Option | Description |
+|---|---|
+| `--slot <INDEX>` | Slot to boot. For slot numbering see [`onerom inspect slots`](#inspect-slots). |
+| `--clear` | Clear the boot slot so it is selected by the image select jumpers. |
+
+One of `--slot` and `--clear` is required.
 
 ### update commit
 
@@ -2055,7 +2170,7 @@ onerom clone --from old.bin --to FC9D67248E8E8023
 | `--from <SOURCE>` | Source One ROM to copy from. Can be the serial number of the One ROM to copy or a firmware file. Required. |
 | `--to <DEVICE>` | Serial number of the destination One ROM. Required. |
 | `--board, -b <BOARD>` | Board type of the destination One ROM. Required for an uncommissioned One ROM without One ROM firmware. |
-| `--force, -f` | Continue despite non-fatal problems. Each problem is printed as a warning. |
+| `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
 
 Device required: yes, and a source One ROM unless `--from` is a firmware file.
 
@@ -2248,7 +2363,7 @@ Open this link to raise a signing request for this One ROM on GitHub:
 
 ### hardware sign
 
-Sign a One ROM's commissioning information by its Chip ID. It prints the
+Sign a One ROM's commissioning information by its Chip ID. It display the
 [`hardware commission`](#hardware-commission) command to run on that One ROM.
 
 A signing server publicly records the signature once confirmed.
@@ -2264,7 +2379,7 @@ onerom hardware sign --chip-id DE3F9C232F655B6B --board fire-40-b --size L \
 
 | Option | Description |
 |---|---|
-| `--chip-id <CHIPID>` | One ROM's Chip ID as 16 hex digits, for example `DE3F9C232F655B6B`. [`scan --verbose`](#scan) prints it. Required. |
+| `--chip-id <CHIPID>` | One ROM's Chip ID as 16 hex digits, for example `DE3F9C232F655B6B`. [`scan --verbose`](#scan) display it. Required. |
 | `--board, -b <BOARD>` | Board type, for example `fire-40-b`. Must be a Fire board. Required. |
 | `--size <SIZE>` | The board's [size](#board-sizes), for example `M`. Required for a board that supports external flash. |
 | `--manufacturer <NAME>` | Manufacturer's name, for example `"Acme Retro"`. 1 to <!--[const:COMMISSIONING_MANUFACTURER_MAX_LEN]-->32<!--[/]--> printable ASCII characters without `*` or a leading or trailing space. Required. |
@@ -2275,8 +2390,8 @@ onerom hardware sign --chip-id DE3F9C232F655B6B --board fire-40-b --size L \
 | `--key-id <ID>` | Signing key's ID from 1 to 65535, for example `256`. Conflicts with `--key`. |
 | `--pin <PIN>` | PIN of the signing server's key or of an encrypted key file. Asked for in a terminal if omitted. |
 | `--key <FILE>` | Signing key file containing an Ed25519 private key in PKCS#8 PEM form, for example `acme.pem`. |
-| `--dry-run` (alias `--dryrun`) | Sign without asking for confirmation and without the signing server publicly recording the signature. Doesn't print the `hardware commission` command. Conflicts with `--key`. |
-| `--json` | Print the result as JSON instead of text. |
+| `--dry-run` (alias `--dryrun`) | Sign without asking for confirmation and without the signing server publicly recording the signature. Doesn't display the `hardware commission` command. Conflicts with `--key`. |
+| `--json` | Display the result as JSON instead of text. |
 
 The signature comes from one of:
 
@@ -2364,10 +2479,10 @@ onerom hardware validate --json
 
 | Option | Description |
 |---|---|
-| `--json` | Print the result as JSON instead of text. |
+| `--json` | Display the result as JSON instead of text. |
 
 The command downloads the most recent signing key table. Where it cannot, it
-uses the table built into the CLI and prints a warning.
+uses the table built into the CLI and displays a warning.
 
 `--verbose` adds:
 
@@ -2422,7 +2537,7 @@ The same operation is available during a build as
 
 Before writing, the input is checked against a list of known 16-bit ROM
 headers. Where it is recognised and swapping it would be incorrect to program
-with One ROM, a warning is printed and the swap still goes ahead:
+with One ROM, a warning is displayed and the swap still goes ahead:
 
 ```
 $ onerom image swap-bytes --input kick-swapped.bin --output out.bin
@@ -2539,8 +2654,8 @@ The configuration options mirror [`program`](#program): `--config` (`-j`),
 `--slot`, `--plugin`, `--no-plugin`, `--config-name`, `--config-description`, `--save-config`,
 `--no-config`, and the per-device overrides `--instance-name`,
 `--serial-override`, `--logging`, `--disable-swd`, `--turbo-boot`,
-`--reserve-pin` and `--addr-mon-min-cs-act-ns`. `--no-config` can't be used
-with `--config`, `--slot` or a per-device override. Build-specific options:
+`--reserve-pin`, `--addr-mon-min-cs-act-ns` and `--boot-slot`. `--no-config`
+can't be used with `--config`, `--slot` or a per-device override. Build-specific options:
 
 | Option | Description |
 |---|---|
@@ -2579,7 +2694,7 @@ Slots: 2
 ```
 
 From v0.7.0, release firmware is board-agnostic firmware. It runs on all boards
-and doesn't contain ROM images. Inspecting it prints
+and doesn't contain ROM images. Inspecting it displays
 `Board:    any (base firmware)`.
 
 For a One ROM Lab image:
@@ -2820,7 +2935,7 @@ Recognised, but not supported by the CLI:
   These boards use an STM32, rather than the RP2350 the CLI works with.
 ```
 
-`onerom scan --list-boards` prints the same listing.
+`onerom scan --list-boards` displays the same listing.
 
 Device required: no.
 
@@ -2841,7 +2956,7 @@ onerom board header [--board <board>]
 |---|---|
 | `--board`, `-b` | Board type to draw (e.g. `fire-24-f`). Inferred from a connected One ROM if omitted. |
 
-A board with no pin-header descriptor prints a short notice instead of a
+A board with no pin-header descriptor displays a short notice instead of a
 diagram.
 
 ```
@@ -2921,6 +3036,91 @@ onerom board socket --board fire-24-f --chip-type 2364 --gpio
 
 Device required: no (a device is used only to infer `--board` when it is
 omitted).
+
+---
+
+## airfrog
+
+Manage and recover Airfrog. These are the `airfrog` CLI's commands, plus
+`recovery`.
+
+```
+onerom airfrog scan
+onerom airfrog commission --model MODEL
+onerom airfrog monitor log
+onerom airfrog pico program serial-adapter
+onerom airfrog inspect
+onerom airfrog program [--version VERSION | --firmware FILE]
+onerom airfrog reboot
+onerom airfrog led inspect | update | status | rgb | locate
+onerom airfrog wifi inspect | update | scan | join
+onerom airfrog ap-mode inspect | off | update
+onerom airfrog hostname update --hostname HOSTNAME
+onerom airfrog password set | update | remove | reset
+onerom airfrog host-alias list | add | remove
+onerom airfrog authorised-website list | add | remove
+onerom airfrog extension list | install | update | remove
+onerom airfrog available-extension list [--filter TEXT] [--all]
+onerom airfrog target inspect | reset | peek | poke | program
+onerom airfrog target-settings inspect | update
+onerom airfrog target-board list
+onerom airfrog recovery reinstall | erase-settings | commission
+```
+
+`--airfrog` is the Airfrog hostname or IP address. If not provided the command
+attempts to detect an Airfrog on the local network. `--airfrog-password` is the
+Airfrog password. If required and not provided it is prompted for.
+
+`commission` and `monitor log` use a serial adapter connected to Airfrog.
+`--serial-adapter PORT` is its port. If not provided the command attempts to
+detect a serial adapter. `inspect`, `reboot`, `extension`, `available-extension`,
+`target inspect`, `target-board` and the commands that change or display the
+settings connect to Airfrog directly over serial instead of WiFi with
+`--serial-adapter PORT`.
+
+Device required: only for `recovery`.
+
+```
+$ onerom airfrog inspect
+Airfrog Mini
+  Firmware:      v0.2.0
+  Hostname:      airfrog
+  Serial number: 41464C11AE4CA898
+  MCU:           ESP32-C3 revision 1.1
+  Flash:         4MB
+```
+
+```
+$ onerom airfrog -A 192.168.0.145 target-settings inspect
+Target settings
+  Board type:            Automatic (One ROM fire-24-f)
+  Boot window:           Automatic (25ms)
+  Target check interval: 1000ms
+  Airfrog recovery:      enabled
+```
+
+Each command's options are shown in its `--help`.
+
+### airfrog recovery
+
+Recover Airfrog through One ROM. One ROM must be connected to Airfrog, and to
+this computer by USB.
+
+- `recovery reinstall` reinstalls the Airfrog firmware.
+  `--model MODEL` is the Airfrog model, for example `mini`. It is required
+  if `--firmware` isn't provided. `--version` selects a release and
+  `--firmware` a local Airfrog firmware file.
+- `recovery erase-settings` erases Airfrog settings and extensions. The
+  Airfrog firmware is retained.
+- `recovery commission` uses One ROM as a serial adapter to commission
+  Airfrog. See airfrog.org/commissioning for the wiring.
+
+`reinstall` and `erase-settings` prompt before writing to One ROM flash and
+back up One ROM's existing flash to `onerom-flash.bin` in
+`--onerom-backup DIR`. One ROM then runs the Airfrog recovery firmware until it
+is power cycled. Power cycling One ROM restarts Airfrog, which runs the
+request, and One ROM boots into its bootloader. The CLI displays the result and
+reverts One ROM's flash.
 
 ---
 
@@ -3012,7 +3212,8 @@ onerom reboot
 
 ## ROM slot specification
 
-Used by `--slot` in [`program`](#program) and [`firmware build`](#firmware-build).
+Used by `--slot` in [`program`](#program), [`firmware build`](#firmware-build)
+and [`update add-slot`](#update-add-slot).
 Repeat `--slot` once per slot. Comma-separated `key=value` pairs:
 
 ```
@@ -3316,7 +3517,7 @@ the firmware already programmed to it, and that either missing or wrong.
 The board name is the pin count and the
 revision letter silkscreened on the board — `fire-24-f` is a 24-pin board,
 revision F. The marking is small.
-[`onerom board list`](#board-list) prints every name.
+[`onerom board list`](#board-list) displays every name.
 
 To re-program with the CLI, add `--unrecognised` and `--board`:
 
@@ -3391,7 +3592,7 @@ release. Newest release first.
 
 ### v0.3.0
 
-- `onerom boards` is now `onerom board`, and the bare listing it printed is
+- `onerom boards` is now `onerom board`, and the bare listing it displayed is
   `onerom board list`. There is no alias.
 - `onerom control erase` takes `--stopped` / `--running` for its post-erase
   reboot mode, in place of `--reboot-stopped` / `--reboot-running`. There is no

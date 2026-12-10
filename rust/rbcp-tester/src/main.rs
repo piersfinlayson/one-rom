@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 
 use onerom_config::chip::ChipType;
 use onerom_config::hw::Board;
-use onerom_fw_emulator::{Emulator, OraResult};
+use onerom_fw_emulator::{Emulator, OraResult, ffi as fw_ffi};
 use onerom_fw_tester::min_cs_act;
 use onerom_fw_tester::pin_cache::PinCache;
 use onerom_fw_tester::{geometry, timing};
@@ -67,6 +67,10 @@ unsafe extern "C" {
     /// calls, with an array key and its elements, or remove it with a count of
     /// 0.  Declared here because only this tester's shim defines it.
     fn rbcp_host_test_metadata_stand_in(key: u32, elems: *const u32, count: u32);
+
+    /// Set the flags and the boot slot the plugin's entry arguments contain.
+    /// Declared here because only this tester's shim defines it.
+    fn rbcp_host_test_entry_args(flags: u8, boot_slot: u8);
 }
 
 mod driver;
@@ -522,6 +526,26 @@ fn run_scenario(
             elems.len() as u32,
         )
     };
+
+    // Set for every scenario for the same reason.
+    let args = suites::entry_args(sc.name);
+    let booted =
+        match emu.get_metadata_uint(fw_ffi::ora_metadata_key_t_ORA_METADATA_KEY_ROM_SLOT_INDEX) {
+            (OraResult::Ok, Some(index)) => index as u8,
+            (r, _) => return Err(format!("reading ROM_SLOT_INDEX returned {r:?}")),
+        };
+    let boot_slot = match args.boot_slot {
+        suites::BootSlot::Booted => booted,
+        suites::BootSlot::NextFlashSlot => booted.wrapping_add(1),
+        suites::BootSlot::Index(index) => index,
+    };
+    let flags = if args.boot_slot_flag {
+        fw_ffi::ORA_ENTRY_FLAG_BOOT_SLOT as u8
+    } else {
+        0
+    };
+    // SAFETY: no plugin is running.
+    unsafe { rbcp_host_test_entry_args(flags, boot_slot) };
 
     // SAFETY: `emu` outlives `plugin`, which is dropped at the end of this fn.
     // Before the plugin starts, so every scenario claims from a clean table.

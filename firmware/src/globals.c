@@ -30,6 +30,7 @@ onerom_runtime_info_t onerom_runtime_info SECTION_ONEROM_RUNTIME_INFO = {
     .rp235x = RP235XA,  // Updated later based on querying hardware
     .image_sel = 0xFF,
     .rom_slot_index = 0xFF,
+    .boot_slot_index = 0xFF,
     .rom_table = NULL,
     .rom_table_size = 0,
     .overclock_enabled = 0,

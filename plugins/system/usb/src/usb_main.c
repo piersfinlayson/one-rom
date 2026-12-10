@@ -9,6 +9,7 @@
 #include "device/dcd.h"
 #include "usb_descriptors.h"
 #include "usb_picobootx.h"
+#include "usb_i2c.h"
 #include "picobootx.h"
 
 // Optimisations:
@@ -247,6 +248,11 @@ void usb_init(ora_lookup_fn_t ora_lookup_fn, uint8_t entry_flags) {
     if (ora_lookup_fn(ORA_ID_SET_STANDBY) != NULL) {
         context.features |= ONEROM_FEAT_STANDBY;
     }
+    if ((ora_lookup_fn(ORA_ID_CHECK_FLASH_SLOT) != NULL) &&
+        (ora_lookup_fn(ORA_ID_SET_ACTIVE_RAM_SLOT_EXT) != NULL) &&
+        (ora_lookup_fn(ORA_ID_SET_ROM_SLOT_INDEX) != NULL)) {
+        context.features |= ONEROM_FEAT_SERVE_SLOT;
+    }
 
     // Resolved once here, with the rest of the one-time API resolution, since
     // none of it changes while the plugin runs.
@@ -258,7 +264,8 @@ void usb_init(ora_lookup_fn_t ora_lookup_fn, uint8_t entry_flags) {
     // functions we provide.
     setup_usb();
 
-    usb_picoboot_init(EPNUM_VENDOR_OUT, EPNUM_VENDOR_IN);
+    usb_picoboot_init();
+    usb_i2c_init();
 
     tusb_rhport_init_t dev_init = {
         .role = TUSB_ROLE_DEVICE,
@@ -288,6 +295,7 @@ void usb_main(
     while (1) {
         tud_task();
         usb_picoboot_task();
+        usb_i2c_task();
         usb_plugin_task();
         log_drain_task();
         log_input_task();
@@ -373,10 +381,12 @@ bool tud_vendor_control_xfer_cb(
 
 // The plugin header's interrupt handler.  The USB controller and its
 // interrupt are reserved for this plugin at launch so the firmware calls this
-// with ORA_IRQ_USBCTRL_IRQ.
+// with ORA_IRQ_USBCTRL_IRQ, and with the I2C interrupt usb_i2c_init() claims.
 static void usb_irq_handler(ora_irq_t irq) {
     if (irq == ORA_IRQ_USBCTRL_IRQ) {
         dcd_int_handler(0);
+    } else if ((irq == ORA_IRQ_I2C0_IRQ) || (irq == ORA_IRQ_I2C1_IRQ)) {
+        usb_i2c_irq();
     }
 }
 

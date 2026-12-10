@@ -33,8 +33,8 @@ async fn scan(otp: &mut MemoryOtp, board: &str, verbose: bool) {
 fn print_scan(line: &str, board: Option<&str>, commissioning: &Commissioning, verbose: bool) {
     let board = board.and_then(Board::try_from_str);
     println!("$ onerom scan{}", if verbose { " --verbose" } else { "" });
-    println!("~ Scanning ... ");
-    println!("~ found 1 connected device:");
+    println!("~ Scanning USB ... ");
+    println!("~ found 1 device:");
     println!("~   {line}");
     if verbose {
         let variant = rp_variant(board, commissioning);
@@ -152,8 +152,8 @@ fn a_running_lab() {
 async fn scan_slots(image: Vec<u8>) {
     let reasons = unrecognised_reasons(image).await;
     println!("$ onerom scan --slots --unrecognised");
-    println!("~ Scanning ... ");
-    println!("~ found 1 connected device:");
+    println!("~ Scanning USB ... ");
+    println!("~ found 1 device:");
     println!("~ ---");
     println!("~ {UNRECOGNISED}");
     for line in unrecognised_firmware_lines(&reasons) {
@@ -197,8 +197,8 @@ async fn reserved_pins() {
             "$ onerom scan --slots{}",
             if verbose { " --verbose" } else { "" }
         );
-        println!("~ Scanning ... ");
-        println!("~ found 1 connected device:");
+        println!("~ Scanning USB ... ");
+        println!("~ found 1 device:");
         println!("~ ---");
         println!("~ One ROM Fire 24 F - Firmware: v0.8.0 State: Running Serial: DE3F9C232F655B6B");
         if verbose {
@@ -230,8 +230,8 @@ async fn addr_mon_min_cs_act_ns() {
         .and_then(|onerom| onerom.metadata())
         .unwrap();
     println!("$ onerom scan --slots");
-    println!("~ Scanning ... ");
-    println!("~ found 1 connected device:");
+    println!("~ Scanning USB ... ");
+    println!("~ found 1 device:");
     println!("~ ---");
     println!("~ One ROM Fire 24 F - Firmware: v0.8.1 State: Running Serial: DE3F9C232F655B6B");
     println!("  {}", slot_count_line(slots.len(), Some(0), false));

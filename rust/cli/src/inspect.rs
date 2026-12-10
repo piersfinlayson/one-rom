@@ -457,7 +457,16 @@ pub async fn output_slot_info(
 ) -> Result<(), Error> {
     print!("{prefix}");
     println!("{device}");
+    output_slot_detail(device, options, prefix, commissioning).await
+}
 
+/// What [`output_slot_info`] prints beneath the device's line.
+pub async fn output_slot_detail(
+    device: &Device,
+    options: &Options,
+    prefix: &str,
+    commissioning: &[String],
+) -> Result<(), Error> {
     let verbose = options.verbose;
 
     // Device identity sits directly beneath the header, before slot detail.
@@ -680,8 +689,8 @@ pub(crate) fn slot_count_line(rom_count: usize, selected: Option<usize>, standby
     }
 }
 
-/// The heading of ROM slot `user_index`, which is `selected` at boot. `standby`
-/// is whether One ROM is in standby.
+/// The heading of ROM slot `user_index`, `selected` when One ROM serves it.
+/// `standby` is whether One ROM is in standby.
 pub(crate) fn slot_heading(user_index: usize, selected: bool, standby: bool) -> String {
     if selected {
         format!("Slot {user_index} (selected, {}):", selected_state(standby))
@@ -1227,6 +1236,8 @@ mod tests {
             unrecognised: false,
             device: None,
             vid_pid: Vec::new(),
+            #[cfg(feature = "airfrog")]
+            airfrog: None,
         };
         for json in [false, true] {
             let error = cmd_otp(&options, &InspectOtpArgs { json })

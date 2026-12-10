@@ -455,7 +455,9 @@ pub async fn show_help(_state: &SessionState) -> Result<(), Error> {
     send_line("        p[:<chip>]").await?;
     send_line("  T   List supported board types").await?;
     send_line("  R   Query a One ROM in the socket over RBCP").await?;
-    send_line("  H   Set host bus timing for r, q, b, a and R").await?;
+    send_line("  F   Send RBCP frames to a ROM").await?;
+    send_line("        F[:<mode>[:<frame>[:<frame>...]]]").await?;
+    send_line("  H   Set host bus timing for r, q, b, a, R and F").await?;
     send_line("        H:off, H:c64 or H[:<cycle>[:<extra>[:<glitch>[:<cs>[:<pos>[:<every>]]]]]]")
         .await?;
     send_line("  z   Reset to bootloader").await?;
@@ -478,6 +480,21 @@ pub async fn show_help(_state: &SessionState) -> Result<(), Error> {
         .await?;
     send_line("           <pos> ns after the cycle starts. Chip select is active for the").await?;
     send_line("           last <cs> ns of the read.").await?;
+    send_line("").await?;
+    send_line("RBCP:      <mode> is command or response.").await?;
+    send_line("             command   sends each frame in RBCP's command mode. Nothing is").await?;
+    send_line("                       read back.").await?;
+    send_line("             response  enters RBCP's command-response mode and displays each")
+        .await?;
+    send_line("                       frame's response.").await?;
+    send_line("           <frame> is the RBCP group, command and arguments, two hex digits a")
+        .await?;
+    send_line("           byte, for example 0109.").await?;
+    send_line("           In response mode a frame can end with:").await?;
+    send_line("             /<n>      display <n> bytes of the response data").await?;
+    send_line("             !         don't read a response").await?;
+    send_line("           restore in place of a frame leaves command-response mode with").await?;
+    send_line("           EXIT_CMD_RESP_RESTORE.").await?;
     send_line("").await?;
     send_line("UART:      <tx> and <rx> are header pins, for example sel_a, or gpio<N>.").await?;
     send_line("           pattern sends bytes 0x00 to 0xFF repeating. echo sends back each")

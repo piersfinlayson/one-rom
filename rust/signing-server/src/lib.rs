@@ -6,4 +6,5 @@
 pub mod http;
 pub mod keys;
 pub mod record;
-pub mod tls;
+
+pub use piers_rocks_signing_server::tls;

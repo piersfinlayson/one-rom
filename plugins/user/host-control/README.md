@@ -147,6 +147,14 @@ The named slot is rejected if it is out of range or is the slot being served.
 
 The differences are more permissive.
 
+### GET_SERVED_SLOT_INFO flash slot
+
+The flash slot this plugin reports can be wrong or out of date where another plugin has changed the image served while One ROM runs.
+
+This plugin reports One ROM's selected flash slot.  Another plugin can change the image served without changing the selected flash slot, and this plugin can't detect that.
+
+The specification has the plugin report 0xFF wherever the RAM slot served isn't an unchanged copy of a flash slot.
+
 ### REBOOT delay
 
 The delay is started by the plugin/firmware a few microseconds before the response header is completed, whereas the specification states that it starts after.  The command still completes before the reboot as the minimum delay scheduled by the host-control plugin is 1ms.

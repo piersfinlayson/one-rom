@@ -26,6 +26,7 @@ use crate::report::TestReport;
 const IN: u8 = PROPERTY1_EXCLUSIVE_SERIAL_IN;
 const FLAG_IN: u8 = ffi::ORA_ENTRY_FLAG_EXCLUSIVE_SERIAL_IN as u8;
 const FLAG_USB: u8 = ffi::ORA_ENTRY_FLAG_USB_RESERVED as u8;
+const FLAG_BOOT_SLOT: u8 = ffi::ORA_ENTRY_FLAG_BOOT_SLOT as u8;
 const LOG_SIZE: u32 = ffi::USB_DPRAM_LOG_SIZE;
 const MOVED_FLAG: u8 = onerom_firmware_flag_t::FIRMWARE_FLAG_LOG_IN_UP1;
 
@@ -403,6 +404,8 @@ fn check_launch_decisions(emu: &Emulator) -> Result<(), String> {
     Ok(())
 }
 
+/// Every plugin's args have `ORA_ENTRY_FLAG_BOOT_SLOT` and the boot slot they
+/// are built with, and every field is written.
 fn check_entry_args() -> Result<(), String> {
     for (label, plugin_type, core) in [
         ("system", SYSTEM, ffi::ora_core_t_ORA_CORE_1),
@@ -416,24 +419,34 @@ fn check_entry_args() -> Result<(), String> {
                 a.stack_size,
             )
         };
-        let base = ram(&Emulator::plugin_entry_args(plugin_type, 0));
+        let base = ram(&Emulator::plugin_entry_args(plugin_type, 0, 0));
         for flags in [0, FLAG_IN, FLAG_USB, FLAG_IN | FLAG_USB, 0xFF] {
-            let args = Emulator::plugin_entry_args(plugin_type, flags);
-            let want = flags & (FLAG_IN | FLAG_USB);
-            if args.core != core || args.flags != want || ram(&args) != base {
-                return Err(format!(
-                    "the {label} plugin's args with entry flags {flags:#04x}: core {}, \
-                     flags {:#04x}, RAM {:?} against {base:?}",
-                    args.core,
-                    args.flags,
-                    ram(&args)
-                ));
+            for boot_slot in [0, 1, 0xFE, 0xFF] {
+                let args = Emulator::plugin_entry_args(plugin_type, flags, boot_slot);
+                let want = (flags & (FLAG_IN | FLAG_USB)) | FLAG_BOOT_SLOT;
+                if args.core != core
+                    || args.flags != want
+                    || args.boot_slot != boot_slot
+                    || args.reserved != [0]
+                    || ram(&args) != base
+                {
+                    return Err(format!(
+                        "the {label} plugin's args with entry flags {flags:#04x} and boot slot \
+                         {boot_slot}: core {}, flags {:#04x}, boot slot {}, reserved {:?}, RAM \
+                         {:?} against {base:?}",
+                        args.core,
+                        args.flags,
+                        args.boot_slot,
+                        args.reserved,
+                        ram(&args)
+                    ));
+                }
             }
         }
     }
 
-    let system = Emulator::plugin_entry_args(SYSTEM, 0);
-    let user = Emulator::plugin_entry_args(USER, 0);
+    let system = Emulator::plugin_entry_args(SYSTEM, 0, 0);
+    let user = Emulator::plugin_entry_args(USER, 0, 0);
     if system.static_ram_base == user.static_ram_base || system.stack_top == user.stack_top {
         return Err("the system and user plugins share RAM".to_string());
     }

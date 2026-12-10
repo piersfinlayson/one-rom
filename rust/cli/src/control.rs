@@ -17,9 +17,9 @@ use onerom_cli::picobootx::{ONEROM_FEAT_GPIO_QUERY, ONEROM_GPIO_FLAG_FORCE};
 use onerom_cli::pin::{Pin, ResolvedPin};
 use onerom_cli::reset::{self, PinObjection};
 use onerom_cli::usb::{
-    Caps, FLASH_BASE, GpioSetArgs, GpioUse, LedSubCmd, RebootArgs, SetLedArgs, flash_erase,
-    get_caps, gpio_query, gpio_set, read_memory, reboot, set_led, set_rgb, set_standby,
-    write_memory,
+    Caps, FLASH_BASE, GpioSetArgs, GpioUse, LedSubCmd, RebootArgs, ServeSlotArgs, SetLedArgs,
+    flash_erase, get_caps, gpio_query, gpio_set, read_memory, reboot, serve_slot, set_led, set_rgb,
+    set_standby, write_memory,
 };
 use onerom_cli::{Error, Options};
 use onerom_config::chip::ChipType;
@@ -254,6 +254,18 @@ pub async fn cmd_reboot(
     options: &Options,
     args: &args::control::ControlRebootArgs,
 ) -> Result<(), Error> {
+    // Airfrog's One ROM isn't responding, so it is reset into its bootloader.
+    #[cfg(feature = "airfrog")]
+    if options.device.is_none()
+        && args.stopped
+        && let Some(airfrog) = &options.airfrog
+    {
+        println!("Rebooting device...");
+        onerom_cli::usb::bootsel(airfrog).await?;
+        let mode: RebootArgs = args.into();
+        println!("Rebooted device into {} mode", mode.mode);
+        return Ok(());
+    }
     check_device(options, args, false)?;
     let device = options.device.as_ref().unwrap();
     assert!(
@@ -704,8 +716,38 @@ pub async fn cmd_select(
     args: &args::control::ControlSelectArgs,
 ) -> Result<(), Error> {
     check_device(options, args, true)?;
-    let _device = options.device.as_ref().unwrap();
-    Err(Error::Unimplemented("control select".to_string()))
+    let device = options.device.as_ref().unwrap();
+    if !device.is_running() {
+        return Err(Error::NotRunning);
+    }
+
+    // Sent without the overwrite flag first, so the warning is displayed only
+    // when One ROM has one RAM slot.
+    let mut serve = ServeSlotArgs {
+        flash_slot: args.slot,
+        allow_mismatch: args.allow_mismatch,
+        allow_overwrite: false,
+    };
+    match serve_slot(device, serve).await {
+        Err(Error::OneRamSlot(_)) if args.allow_overwrite => {
+            println!("{}", overwrite_warning());
+            serve.allow_overwrite = true;
+            serve_slot(device, serve).await?;
+        }
+        result => result?,
+    }
+    if options.verbose {
+        println!("{}", serving_line(args.slot));
+    }
+    Ok(())
+}
+
+pub(crate) fn overwrite_warning() -> &'static str {
+    "Warning: the slot is copied over the ROM in use, so the machine may read a mix of old and new data during the copy."
+}
+
+pub(crate) fn serving_line(slot: u8) -> String {
+    format!("Serving slot {slot}")
 }
 
 /// How `control pin` overrides One ROM's refusal to drive a pin it uses.
@@ -1157,6 +1199,8 @@ mod tests {
             unrecognised: false,
             device: None,
             vid_pid: Vec::new(),
+            #[cfg(feature = "airfrog")]
+            airfrog: None,
         }
     }
 

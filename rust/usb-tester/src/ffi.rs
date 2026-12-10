@@ -160,3 +160,96 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn onerom_usb_test_peer_data() -> *const u32;
 }
+
+// The I2C block, the GPIO and pad registers, and the picobootx core for the
+// I2C instance, from `csrc/usb_i2c_shim.c`.
+unsafe extern "C" {
+    /// The I2C block the plugin set up, 0 or 1, or -1 if it set up neither.
+    pub fn usb_host_test_i2c_block() -> i32;
+
+    /// What the plugin last wrote to an I2C configuration register, by offset.
+    pub fn usb_host_test_i2c_reg(offset: u32) -> u32;
+
+    /// What the plugin last wrote to a GPIO's control and pad registers.
+    pub fn usb_host_test_gpio_ctrl(gpio: u8) -> u32;
+    pub fn usb_host_test_gpio_pad(gpio: u8) -> u32;
+
+    /// The reset bits the plugin has cleared.
+    pub fn usb_host_test_resets_cleared() -> u32;
+
+    /// Whether the I2C interrupt is asserted.
+    pub fn usb_host_test_i2c_irq_pending() -> bool;
+
+    /// A byte the I2C block received.  False while the receive FIFO is full.
+    pub fn usb_host_test_i2c_push(byte: u8, first: bool) -> bool;
+
+    /// A stop condition.
+    pub fn usb_host_test_i2c_stop();
+
+    /// The host clocking the next byte of a read, and whether the plugin has
+    /// yet to answer it.
+    pub fn usb_host_test_i2c_read_request();
+    pub fn usb_host_test_i2c_read_request_pending() -> bool;
+
+    /// The byte the plugin wrote for the read, or -1.
+    pub fn usb_host_test_i2c_take_tx() -> i32;
+
+    /// Whether the plugin started an I2C instance of picobootx.
+    pub fn usb_host_test_pb_i2c_present() -> bool;
+
+    /// Fail every command the I2C instance takes with INVALID_STATE.
+    pub fn usb_host_test_pb_set_busy_elsewhere(busy: u8);
+
+    /// Commands the I2C instance has read, and resets it has had.
+    pub fn usb_host_test_pb_i2c_commands() -> u32;
+    pub fn usb_host_test_pb_i2c_resets() -> u32;
+    pub fn usb_host_test_pb_i2c_aborts() -> u32;
+
+    /// Blocks of the current FLASH_ERASE erased, one each main loop pass.
+    pub fn usb_host_test_pb_i2c_erase_blocks_done() -> u32;
+
+    /// The byte at offset `i` of every IN transfer.
+    pub fn usb_host_test_pb_in_byte(i: u32) -> u8;
+
+    /// The last command's OUT data.
+    pub fn usb_host_test_pb_i2c_take_out(buf: *mut u8, max_len: u32) -> u32;
+}
+
+// Further controls for the I2C scenarios, from `csrc/usb_shim.c` and
+// `csrc/usb_i2c_shim.c`.
+unsafe extern "C" {
+    /// A transmit abort, and whether one is still raised.
+    pub fn usb_host_test_i2c_tx_abort();
+    pub fn usb_host_test_i2c_tx_abort_pending() -> bool;
+
+    /// Raise an interrupt from inside the I2C instance's next task, where the
+    /// main loop has the I2C interrupts masked, and read what the handler did.
+    pub fn usb_host_test_pb_i2c_irq_in_task(irq: u8);
+    pub fn usb_host_test_pb_i2c_irq_in_task_result(
+        rx_before: *mut u8,
+        rx_after: *mut u8,
+        mask_after: *mut u32,
+    ) -> bool;
+
+    /// The I2C transport's functions, called as picobootx calls them.
+    pub fn usb_host_test_pb_i2c_rx_available() -> u32;
+    pub fn usb_host_test_pb_i2c_rx_read(buf: *mut u8, len: u32) -> u32;
+    pub fn usb_host_test_pb_i2c_tx_write(buf: *const u8, len: u32) -> u32;
+
+    /// Resets of the USB instance.
+    pub fn usb_host_test_usb_picoboot_resets() -> u32;
+    pub fn usb_host_test_usb_picoboot_aborts() -> u32;
+    pub fn usb_host_test_usb_phase(phase: u8);
+    pub fn app_picoboot_rx_cb(available_bytes: u32);
+    pub fn app_picoboot_tx_cb(sent_bytes: u32);
+
+    /// Fail `ORA_ID_SET_IRQ_ENABLED` for one interrupt.
+    pub fn usb_host_test_fail_irq_enabled(irq: u8);
+
+    /// Report `pins` in place of the config's reserved image select pins, or
+    /// -1 for the config's.
+    pub fn usb_host_test_set_reserved_sel_pins(pins: i32);
+
+    /// The plugin's bus reset callback, which tinyusb's driver calls.
+    pub fn app_picoboot_reset_cb();
+}

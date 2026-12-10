@@ -879,6 +879,28 @@ typedef enum {
      */
     ORA_ID_CLAIM_PIO                 = 0x0000004A,
 
+    /**
+     * @brief Check whether a flash slot can be switched to while One ROM runs
+     * @sa ora_check_flash_slot_fn_t
+     * @since firmware 0.8.2
+     */
+    ORA_ID_CHECK_FLASH_SLOT          = 0x0000004B,
+
+    /**
+     * @brief Atomically switch the active RAM slot and set the selected flash
+     * slot
+     * @sa ora_set_active_ram_slot_ext_fn_t
+     * @since firmware 0.8.2
+     */
+    ORA_ID_SET_ACTIVE_RAM_SLOT_EXT   = 0x0000004C,
+
+    /**
+     * @brief Set the selected flash slot
+     * @sa ora_set_rom_slot_index_fn_t
+     * @since firmware 0.8.2
+     */
+    ORA_ID_SET_ROM_SLOT_INDEX        = 0x0000004D,
+
     /** Invalid API identifier */
     ORA_ID_INVALID = 0xFFFFFFFF,
 } api_id_t;
@@ -1360,9 +1382,21 @@ typedef struct {
     uint8_t flags;
 
     /**
+     * @brief The ROM slot One ROM booted with, counting plugin slots as
+     * @c ORA_METADATA_KEY_ROM_SLOT_INDEX does
+     *
+     * 0xFF if no slot was selected.  Valid only when
+     * @ref ORA_ENTRY_FLAG_BOOT_SLOT is set.  Firmware before 0.8.2 writes zero
+     * here.
+     *
+     * @since firmware 0.8.2
+     */
+    uint8_t boot_slot;
+
+    /**
      * @brief Reserved, written as zero
      */
-    uint8_t reserved[2];
+    uint8_t reserved[1];
 
     /**
      * @brief The plugin's static RAM base address
@@ -1417,6 +1451,17 @@ typedef struct {
  * @since firmware 0.8.1
  */
 #define ORA_ENTRY_FLAG_USB_RESERVED          (1u << 1)
+
+/**
+ * @brief @c boot_slot contains the slot One ROM booted with
+ * @sa ora_entry_args_t
+ * @since firmware 0.8.2
+ *
+ * Where this flag isn't set, a plugin can read the boot slot from
+ * @c ORA_METADATA_KEY_ROM_SLOT_INDEX.  Firmware before 0.8.2 doesn't set the
+ * flag, and doesn't change @c ORA_METADATA_KEY_ROM_SLOT_INDEX after boot.
+ */
+#define ORA_ENTRY_FLAG_BOOT_SLOT             (1u << 2)
 
 /**
  * @brief Monitor mode
@@ -2413,6 +2458,9 @@ typedef ora_result_t (*ora_get_active_ram_slot_fn_t)(uint8_t *ram_slot_out);
  * @ref ora_copy_flash_slot_to_ram_slot_fn_t or by some other means, as
  * otherwise it contains uninitialised data.
  *
+ * This doesn't update @c ORA_METADATA_KEY_ROM_SLOT_INDEX.
+ * @ref ora_set_active_ram_slot_ext_fn_t does.
+ *
  * @param ram_slot  Index of the RAM slot to make active
  * @return ORA_RESULT_OK on success, ORA_RESULT_INVALID_SLOT if ram_slot is
  *         out of range
@@ -2595,6 +2643,86 @@ typedef ora_result_t (*ora_copy_flash_slot_to_ram_slot_fn_t)(
     uint8_t ram_slot,
     uint32_t copy_flags
 );
+
+/**
+ * @brief Check whether a flash slot can be switched to while One ROM runs
+ * @sa ORA_ID_CHECK_FLASH_SLOT
+ * @since firmware 0.8.2
+ *
+ * One ROM configures its PIOs, DMA and GPIOs for the slot it boots with, and
+ * doesn't reconfigure them while it runs.  A flash slot can be switched to
+ * only when it has the same size, ROM count, chip selects, pin maps, serving
+ * algorithm and firmware overrides as the booted slot.  Call this before
+ * @ref ora_copy_flash_slot_to_ram_slot_fn_t.
+ *
+ * @param flash_slot  Index of the flash slot, filtered as per
+ *                    @ref ora_get_flash_slot_count_fn_t
+ * @param flags       Filtering flags, must match those passed to
+ *                    @ref ora_get_flash_slot_count_fn_t
+ *                    @sa ORA_FLASH_SLOT_FLAG_EXCLUDE_PLUGINS
+ *                    @sa ORA_FLASH_SLOT_FLAG_EXCLUDE_NON_PLUGINS
+ * @return ORA_RESULT_OK if the slot can be switched to.
+ *         ORA_RESULT_INVALID_SLOT if @p flash_slot is out of range for
+ *         @p flags, is a plugin, doesn't have an image or is outside the
+ *         board's flash.
+ *         ORA_RESULT_INVALID_SIZE if its size differs, which
+ *         @ref ora_copy_flash_slot_to_ram_slot_fn_t also fails.
+ *         ORA_RESULT_TYPE_MISMATCH if its ROM count, chip selects, pin maps,
+ *         serving algorithm or firmware overrides differ.
+ */
+typedef ora_result_t (*ora_check_flash_slot_fn_t)(
+    uint8_t  flash_slot,
+    uint32_t flags
+);
+
+/**
+ * @brief Atomically switch the active RAM slot and set the selected flash
+ * slot
+ * @sa ORA_ID_SET_ACTIVE_RAM_SLOT_EXT
+ * @since firmware 0.8.2
+ *
+ * Switches as @ref ora_set_active_ram_slot_fn_t does, then sets
+ * @c ORA_METADATA_KEY_ROM_SLOT_INDEX to @p flash_slot.
+ *
+ * @param ram_slot    Index of the RAM slot to make active
+ * @param flash_slot  The flash slot copied into @p ram_slot, counting plugin
+ *                    slots as @c ORA_METADATA_KEY_ROM_SLOT_INDEX does, or 0xFF
+ *                    if @p ram_slot isn't a copy of a flash slot.  See
+ *                    @ref ora_set_rom_slot_index_fn_t for the value to set
+ *                    after the image is changed.
+ * @param flags       Zero
+ * @return ORA_RESULT_OK on success.
+ *         ORA_RESULT_INVALID_ARG if @p flags isn't zero.
+ *         ORA_RESULT_INVALID_SLOT if @p ram_slot or @p flash_slot is invalid.
+ *         Nothing changes on a failure.
+ */
+typedef ora_result_t (*ora_set_active_ram_slot_ext_fn_t)(
+    uint8_t  ram_slot,
+    uint8_t  flash_slot,
+    uint32_t flags
+);
+
+/**
+ * @brief Set the selected flash slot
+ * @sa ORA_ID_SET_ROM_SLOT_INDEX
+ * @since firmware 0.8.2
+ *
+ * Sets @c ORA_METADATA_KEY_ROM_SLOT_INDEX without a switch, for example after
+ * manually copying a flash slot over the active RAM slot.
+ *
+ * A plugin that changes the image served sets the selected flash slot to:
+ * - the flash slot, after copying a flash slot over the whole image
+ * - 0xFF, after replacing the whole image with anything else
+ *
+ * After a small change to the image, a plugin might choose to leave the
+ * selected flash slot unchanged.
+ *
+ * @param flash_slot  As for @ref ora_set_active_ram_slot_ext_fn_t
+ * @return ORA_RESULT_OK on success.
+ *         ORA_RESULT_INVALID_SLOT if @p flash_slot is invalid.
+ *         Nothing changes on a failure.
+ */
+typedef ora_result_t (*ora_set_rom_slot_index_fn_t)(uint8_t flash_slot);
 
 /**
  * @brief Populates a string with the device's version information
@@ -3257,7 +3385,7 @@ _Static_assert(sizeof(ora_led_state_t) == 12, "ora_led_state_t must be 12 bytes"
  *
  * The firmware drives the LED from here on, including any repetition the mode
  * calls for, so a caller sets a mode once and does not tick it. An animated
- * mode is driven from a timer interrupt on the core that made this call.
+ * LED mode is driven from a timer interrupt on core 1.
  *
  * The RGB LED's GPIO is claimed on the first call that needs it. Until then the
  * pin is left as it was, so a device nothing has asked about takes no

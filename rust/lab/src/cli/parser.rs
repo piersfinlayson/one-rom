@@ -28,6 +28,7 @@ use super::OutputFormat;
 use super::editor::LineEditor;
 use crate::error::Error;
 use crate::fast_read::MAX_DELAY_CYCLES;
+use crate::rbcp::{Frame, FrameMode};
 use crate::uart::Mode;
 
 // ---------------------------------------------------------------------------
@@ -51,6 +52,15 @@ impl<'a> Args<'a> {
     /// slot is absent or empty.
     pub fn next_token(&mut self) -> Option<&'a str> {
         self.inner.next().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    /// Return every remaining token, skipping empty slots.
+    pub fn remaining(&mut self) -> alloc::vec::Vec<&'a str> {
+        self.inner
+            .by_ref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
     }
 }
 
@@ -601,6 +611,116 @@ pub async fn get_uart_mode(
             Some(mode) => return Ok(mode),
             None => super::send_line("Enter pattern or echo.").await?,
         }
+    }
+}
+
+/// The most response data one of `F`'s frames can ask for.
+pub const MAX_RESPONSE_DATA: usize = 248;
+
+/// Resolve `F`'s mode from an inline token or an interactive prompt.
+pub async fn get_frame_mode(
+    token: Option<&str>,
+    default: FrameMode,
+    editor: &mut LineEditor,
+) -> Result<FrameMode, Error> {
+    let parse = |s: &str| match s {
+        "command" => Some(FrameMode::Command),
+        "response" => Some(FrameMode::Response),
+        _ => None,
+    };
+    if let Some(t) = token {
+        return parse(t).ok_or(Error::Syntax);
+    }
+
+    let name = match default {
+        FrameMode::Command => "command",
+        FrameMode::Response => "response",
+    };
+    loop {
+        let input = prompt(editor, &format!("Mode (command/response) [{name}]: ")).await?;
+        let s = match input {
+            None => return Err(Error::Cancelled),
+            Some(s) if s.is_empty() => return Ok(default),
+            Some(s) => s,
+        };
+        match parse(s.trim()) {
+            Some(mode) => return Ok(mode),
+            None => super::send_line("Enter command or response.").await?,
+        }
+    }
+}
+
+/// Resolve `F`'s frames from the remaining inline tokens or an interactive
+/// prompt.
+pub async fn get_frames(
+    args: &mut Args<'_>,
+    mode: FrameMode,
+    editor: &mut LineEditor,
+) -> Result<alloc::vec::Vec<Frame>, Error> {
+    let tokens = args.remaining();
+    if !tokens.is_empty() {
+        return parse_frames(&tokens, mode);
+    }
+    let input = match prompt(editor, "Frames (hex, colon-separated): ").await? {
+        None => return Err(Error::Cancelled),
+        Some(s) => s,
+    };
+    let tokens: alloc::vec::Vec<&str> = input
+        .split(':')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Err(Error::Cancelled);
+    }
+    parse_frames(&tokens, mode)
+}
+
+fn parse_frames(tokens: &[&str], mode: FrameMode) -> Result<alloc::vec::Vec<Frame>, Error> {
+    let frames = tokens
+        .iter()
+        .map(|t| parse_frame(t, mode))
+        .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+    let restore = frames.iter().position(|f| matches!(f, Frame::Restore));
+    if restore.is_some_and(|i| i + 1 != frames.len()) {
+        return Err(Error::RbcpRestoreLast);
+    }
+    Ok(frames)
+}
+
+/// Parse one of `F`'s frames: hex bytes, group and command first, with a
+/// `/<n>` or `!` suffix, or `restore`.
+fn parse_frame(token: &str, mode: FrameMode) -> Result<Frame, Error> {
+    let response_only = |frame: Frame| match mode {
+        FrameMode::Response => Ok(frame),
+        FrameMode::Command => Err(Error::RbcpResponseOnly),
+    };
+    if token == "restore" {
+        return response_only(Frame::Restore);
+    }
+    let (hex, data, wait, suffix) = if let Some(hex) = token.strip_suffix('!') {
+        (hex, 0, false, true)
+    } else if let Some((hex, n)) = token.split_once('/') {
+        let n: usize = n.parse().map_err(|_| Error::RbcpFrame)?;
+        if !(1..=MAX_RESPONSE_DATA).contains(&n) {
+            return Err(Error::RbcpFrame);
+        }
+        (hex, n, true, true)
+    } else {
+        (token, 0, true, false)
+    };
+    if hex.len() < 4 || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::RbcpFrame);
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| Error::RbcpFrame))
+        .collect::<Result<_, _>>()?;
+    let frame = Frame::Bytes { bytes, data, wait };
+    if suffix {
+        response_only(frame)
+    } else {
+        Ok(frame)
     }
 }
 

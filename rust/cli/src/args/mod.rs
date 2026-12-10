@@ -54,6 +54,8 @@ macro_rules! const_str {
     };
 }
 
+#[cfg(feature = "airfrog")]
+pub mod airfrog;
 pub mod console;
 pub mod control;
 pub mod firmware;
@@ -114,8 +116,8 @@ use save::SaveArgs;
 use scan::ScanArgs;
 use self_cmd::{SelfArgs, SelfCheckArgs, SelfCommands, SelfDownloadArgs};
 use update::{
-    CloneArgs, UpdateArgs, UpdateCommands, UpdateCommitArgs, UpdateFirmwareArgs, UpdatePluginArgs,
-    UpdateSlotArgs,
+    CloneArgs, UpdateAddSlotArgs, UpdateArgs, UpdateBootSlotArgs, UpdateCommands, UpdateCommitArgs,
+    UpdateFirmwareArgs, UpdatePluginArgs, UpdateSlotArgs,
 };
 
 #[enum_dispatch]
@@ -203,6 +205,28 @@ pub struct Cli {
     #[arg(global = true, long, visible_alias="id", value_name = "VID:PID", value_parser = parse_vid_pid, action = clap::ArgAction::Append)]
     pub vid_pid: Vec<(u16, u16)>,
 
+    /// Use One ROM over WiFi via Airfrog.
+    ///
+    /// HOST is the Airfrog hostname or IP address.
+    #[cfg(feature = "airfrog")]
+    #[arg(
+        global = true,
+        long,
+        short = 'A',
+        visible_alias = "af",
+        value_name = "HOST",
+        value_parser = airfrog_cli::args::parse_host,
+        conflicts_with = "vid_pid"
+    )]
+    pub airfrog: Option<String>,
+
+    /// The Airfrog password.
+    ///
+    /// If required and not provided it is prompted for.
+    #[cfg(feature = "airfrog")]
+    #[arg(global = true, long, value_name = "PASSWORD", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub airfrog_password: Option<String>,
+
     /// Allow management of unrecognised and unprogrammed One ROMs.
     ///
     /// This is a global flag that can be used with any command to allow
@@ -269,6 +293,56 @@ fn check_vid_pid_unique(vid_pid_list: &[(u16, u16)]) -> Result<(), Error> {
 }
 
 impl Cli {
+    /// Checks the global options against the command's. It runs straight
+    /// after parsing, as [`CommandTrait::check_args`] does.
+    pub fn check_global_args(&self) -> Result<(), clap::Error> {
+        #[cfg(feature = "airfrog")]
+        self.check_airfrog_args()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "airfrog")]
+    fn check_airfrog_args(&self) -> Result<(), clap::Error> {
+        let (sources, network) = if let Commands::Scan(scan) = &self.command {
+            (scan.usb || scan.network, scan.network)
+        } else {
+            (false, false)
+        };
+        let airfrog_command = matches!(&self.command, Commands::Airfrog(_));
+        if sources && self.airfrog.is_some() {
+            let source = if network { "--network" } else { "--usb" };
+            return Err(arg_error(
+                &["scan"],
+                ErrorKind::ArgumentConflict,
+                format!("the argument '--airfrog <HOST>' cannot be used with '{source}'"),
+            ));
+        }
+        if self.airfrog_password.is_some() && self.airfrog.is_none() && !network && !airfrog_command
+        {
+            return Err(arg_error(
+                &[],
+                ErrorKind::MissingRequiredArgument,
+                "the argument '--airfrog-password <PASSWORD>' requires '--airfrog <HOST>', 'scan --network' or an airfrog command",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the command is `control reboot --stopped` or its alias
+    /// `reboot --stopped`.
+    #[cfg(feature = "airfrog")]
+    pub fn stopped_reboot(&self) -> bool {
+        if let Commands::Reboot(args) = &self.command {
+            return args.stopped;
+        }
+        if let Commands::Control(control) = &self.command
+            && let ControlCommands::Reboot(args) = &control.command
+        {
+            return args.stopped;
+        }
+        false
+    }
+
     pub async fn try_into_options(&mut self) -> Result<Options, Error> {
         // Build the options struct first.
         let mut options = Options {
@@ -278,10 +352,38 @@ impl Cli {
             unrecognised: self.unrecognised,
             device: None,
             vid_pid: self.vid_pid.clone(),
+            #[cfg(feature = "airfrog")]
+            airfrog: None,
         };
 
         // Check for duplicate VID/PID pairs
         check_vid_pid_unique(&options.vid_pid)?;
+
+        // The recovery commands reach Airfrog through One ROM over USB.
+        #[cfg(feature = "airfrog")]
+        if self.airfrog.is_some()
+            && let Commands::Airfrog(args) = &self.command
+            && args.requires_device()
+        {
+            // Displayed without onerom's line before a failure, as an Airfrog
+            // command's failure is (AW11).
+            eprintln!("{}", airfrog_cli::recovery::OVER_USB);
+            return Err(Error::Reported);
+        }
+
+        // The command's session with Airfrog, held until the CLI exits. A
+        // command that doesn't use a device doesn't open one.
+        #[cfg(feature = "airfrog")]
+        if let Some(host) = &self.airfrog
+            && self.command.uses_device()
+        {
+            let password = self.airfrog_password.clone();
+            let airfrog = onerom_cli::airfrog::connect(host, password, || {
+                crate::hardware::read_airfrog_password(host)
+            })
+            .await?;
+            options.airfrog = Some(airfrog);
+        }
 
         let requires_device = self.command.requires_device();
 
@@ -298,6 +400,10 @@ impl Cli {
         if let Commands::Scan(scan) = &mut self.command {
             // Save off the serial for special handling in the scan case.
             scan.serial = self.serial.clone();
+            #[cfg(feature = "airfrog")]
+            {
+                scan.airfrog_password = self.airfrog_password.clone();
+            }
             return Ok(options);
         } else if let Some(serial) = self.serial.as_ref() {
             if options.verbose {
@@ -334,6 +440,11 @@ impl Cli {
                     if requires_device {
                         debug!("No devices found.");
                     }
+                }
+                // A stopped reboot resets One ROM through Airfrog instead.
+                #[cfg(feature = "airfrog")]
+                Err(Error::AirfrogNoOneRom(host)) if self.stopped_reboot() => {
+                    debug!("One ROM at {host} isn't responding");
                 }
                 Err(e) => {
                     return Err(e);
@@ -600,9 +711,9 @@ pub enum Commands {
     /// Make persistent modifications to a connected One ROM.
     ///
     /// Every One ROM is built from a combination of configuration and ROM
-    /// images. The firmware, slot and plugin commands retrieve the config and
-    /// ROM images used to build a One ROM's firmware, make one change and
-    /// program the One ROM with firmware built from the result.
+    /// images. The firmware, slot, add-slot and plugin commands retrieve the
+    /// config and ROM images used to build a One ROM's firmware, make one
+    /// change and program the One ROM with firmware built from the result.
     ///
     /// Each change is written to the One ROM's flash so it survives power
     /// cycles.
@@ -747,6 +858,14 @@ pub enum Commands {
     )]
     Board(BoardArgs),
 
+    /// Manage and recover Airfrog.
+    #[cfg(feature = "airfrog")]
+    #[command(
+        subcommand_value_name = "COMMAND",
+        subcommand_help_heading = "Commands"
+    )]
+    Airfrog(airfrog::AirfrogArgs),
+
     /// Check for and download new releases of this tool.
     ///
     /// Reads the One ROM CLI's own release channel, which is separate from One
@@ -831,5 +950,84 @@ mod tests {
             let cli = Cli::try_parse_from(&words).unwrap_or_else(|e| panic!("{line}: {e}"));
             assert_eq!(cli.command.uses_device(), uses, "{line}");
         }
+    }
+
+    /// `words` parsed and checked as the CLI does before it looks for a
+    /// device.
+    fn checked(words: &str) -> Result<Cli, clap::Error> {
+        let cli = Cli::try_parse_from(words.split_whitespace())?;
+        cli.command.check_args()?;
+        cli.check_global_args()?;
+        Ok(cli)
+    }
+
+    /// Only a stopped reboot goes ahead when Airfrog's One ROM isn't
+    /// responding.
+    #[cfg(feature = "airfrog")]
+    #[test]
+    fn a_stopped_reboot_is_recognised() {
+        for (line, stopped) in [
+            ("onerom control reboot --stopped", true),
+            ("onerom reboot --stopped", true),
+            ("onerom control reboot", false),
+            ("onerom control reboot --running", false),
+            ("onerom inspect info", false),
+        ] {
+            let cli = checked(line).unwrap();
+            assert_eq!(cli.stopped_reboot(), stopped, "{line}");
+        }
+    }
+
+    #[cfg(feature = "airfrog")]
+    #[test]
+    fn airfrog_has_a_short_flag_and_an_alias() {
+        for flag in ["--airfrog", "-A", "--af"] {
+            let cli = checked(&format!("onerom scan {flag} airfrog.local")).unwrap();
+            assert_eq!(cli.airfrog.as_deref(), Some("airfrog.local"), "{flag}");
+        }
+    }
+
+    #[cfg(feature = "airfrog")]
+    #[test]
+    fn airfrog_is_a_host_not_a_url() {
+        for host in ["http://airfrog.local", "airfrog.local/api", "user@airfrog"] {
+            assert!(
+                checked(&format!("onerom scan --airfrog {host}")).is_err(),
+                "{host}"
+            );
+        }
+    }
+
+    #[cfg(feature = "airfrog")]
+    #[test]
+    fn airfrog_conflicts_with_vid_pid() {
+        assert!(checked("onerom scan --airfrog airfrog.local --vid-pid 1234:abcd").is_err());
+    }
+
+    /// `--airfrog` names its own source, so a scan can't also name one.
+    #[cfg(feature = "airfrog")]
+    #[test]
+    fn scan_airfrog_conflicts_with_the_other_sources() {
+        for source in ["--usb", "--network"] {
+            let line = format!("onerom scan --airfrog airfrog.local {source}");
+            assert!(checked(&line).is_err(), "{line}");
+        }
+        assert!(checked("onerom scan --usb --network").is_ok());
+    }
+
+    #[test]
+    fn network_is_only_on_scan() {
+        assert!(checked("onerom inspect info --network").is_err());
+        assert!(checked("onerom inspect info --usb").is_err());
+    }
+
+    #[cfg(feature = "airfrog")]
+    #[test]
+    fn an_airfrog_password_requires_an_airfrog_or_a_network_scan() {
+        assert!(checked("onerom scan --airfrog-password pw").is_err());
+        assert!(checked("onerom inspect info --airfrog-password pw").is_err());
+        assert!(checked("onerom scan --network --airfrog-password pw").is_ok());
+        assert!(checked("onerom inspect info -A airfrog.local --airfrog-password pw").is_ok());
+        assert!(checked("onerom scan --network --airfrog-password").is_err());
     }
 }

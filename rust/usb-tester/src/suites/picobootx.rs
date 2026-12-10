@@ -51,7 +51,7 @@ pub const CMD_SET_STANDBY: u8 = 0x06;
 // The capabilities response.
 const CAPS_LEN: u32 = 32;
 const EXT_MAJOR: u8 = 1;
-const EXT_MINOR: u8 = 2;
+const EXT_MINOR: u8 = 3;
 const FEAT_GPIO_SET: u32 = 1 << 0;
 const FEAT_GPIO_QUERY: u32 = 1 << 1;
 const FEAT_GPIO_HOLD: u32 = 1 << 2;
@@ -991,6 +991,100 @@ fn usb_dpram_is_readable(dev: &mut Device, _ctx: &Ctx) -> Result<Outcome, String
     Ok(Outcome::Pass)
 }
 
+/// A USB bus reset, a detach or a change of configuration resets the USB
+/// instance, which releases the lock a command it abandoned holds.
+fn a_bus_reset_resets_the_usb_instance(_dev: &mut Device, _ctx: &Ctx) -> Result<Outcome, String> {
+    let before = unsafe { crate::ffi::usb_host_test_usb_picoboot_resets() };
+    unsafe { crate::ffi::app_picoboot_reset_cb() };
+    let after = unsafe { crate::ffi::usb_host_test_usb_picoboot_resets() };
+    if after != before + 1 {
+        return Err(format!(
+            "the USB instance was reset {} times, want 1",
+            after - before
+        ));
+    }
+    Ok(Outcome::Pass)
+}
+
+// pb_phase_t, as picobootx passes it to the transport.
+const PHASE_COMMAND: u8 = 0;
+const PHASE_OUT: u8 = 1;
+const PHASE_IN: u8 = 2;
+const PHASE_CLOSED: u8 = 3;
+
+const IDLE_ABORT_MS: u64 = 5000;
+
+fn usb_aborts() -> u32 {
+    unsafe { crate::ffi::usb_host_test_usb_picoboot_aborts() }
+}
+
+fn usb_phase(phase: u8) {
+    unsafe { crate::ffi::usb_host_test_usb_phase(phase) };
+}
+
+fn expect_aborts(what: &str, want: u32) -> Result<(), String> {
+    let got = usb_aborts();
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("{what}: {got} aborts, want {want}"))
+    }
+}
+
+/// A command waiting on its USB host is aborted after 5 s with no bulk
+/// transfer, and a transfer restarts the wait.  Both directions.
+fn a_silent_usb_host_has_its_command_aborted(
+    dev: &mut Device,
+    _ctx: &Ctx,
+) -> Result<Outcome, String> {
+    for (phase, transfer) in [(PHASE_IN, true), (PHASE_OUT, false)] {
+        let before = usb_aborts();
+        usb_phase(phase);
+        dev.advance_ms(IDLE_ABORT_MS - 1);
+        dev.step()?;
+        expect_aborts("just under 5 s", before)?;
+
+        // A transfer completing restarts the wait.
+        unsafe {
+            if transfer {
+                crate::ffi::app_picoboot_tx_cb(64);
+            } else {
+                crate::ffi::app_picoboot_rx_cb(64);
+            }
+        }
+        dev.advance_ms(IDLE_ABORT_MS - 1);
+        dev.step()?;
+        expect_aborts("just under 5 s after a transfer", before)?;
+
+        dev.advance_ms(1);
+        dev.step()?;
+        expect_aborts("5 s after the last transfer", before + 1)?;
+
+        // The failed command leaves the instance waiting for a command, so
+        // nothing further is aborted.
+        usb_phase(PHASE_COMMAND);
+        dev.advance_ms(2 * IDLE_ABORT_MS);
+        dev.step()?;
+        expect_aborts("waiting for a command", before + 1)?;
+    }
+    Ok(Outcome::Pass)
+}
+
+/// A command that isn't waiting on the host, a FLASH_ERASE for example, is
+/// never aborted however long it takes.
+fn a_command_not_waiting_on_the_host_is_not_aborted(
+    dev: &mut Device,
+    _ctx: &Ctx,
+) -> Result<Outcome, String> {
+    let before = usb_aborts();
+    usb_phase(PHASE_CLOSED);
+    dev.advance_ms(4 * IDLE_ABORT_MS);
+    dev.step()?;
+    expect_aborts("a command that isn't waiting on the host", before)?;
+    usb_phase(PHASE_COMMAND);
+    Ok(Outcome::Pass)
+}
+
 pub static SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "picobootx.the_registration_claims_both_handlers",
@@ -1140,6 +1234,24 @@ pub static SCENARIOS: &[Scenario] = &[
         name: "picobootx.usb_dpram_is_readable",
         about: "a host reads all of USB DPRAM and nothing either side, and can't write it",
         run: usb_dpram_is_readable,
+        before_start: None,
+    },
+    Scenario {
+        name: "picobootx.a_bus_reset_resets_the_usb_instance",
+        about: "tinyusb's bus reset callback resets the USB instance",
+        run: a_bus_reset_resets_the_usb_instance,
+        before_start: None,
+    },
+    Scenario {
+        name: "picobootx.a_silent_usb_host_has_its_command_aborted",
+        about: "a command waiting on its USB host is aborted after 5 s without a bulk transfer",
+        run: a_silent_usb_host_has_its_command_aborted,
+        before_start: None,
+    },
+    Scenario {
+        name: "picobootx.a_command_not_waiting_on_the_host_is_not_aborted",
+        about: "a command that isn't waiting on the USB host is never aborted",
+        run: a_command_not_waiting_on_the_host_is_not_aborted,
         before_start: None,
     },
 ];

@@ -1,6 +1,6 @@
 [package]
 name = "onerom-lab"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 # Workspace-internal: the hardware tester binary, not a library.
 publish = false
@@ -34,9 +34,9 @@ onerom-lab-metadata = { workspace = true }
 onerom-metadata = { workspace = true }
 onerom-rbcp-host = { workspace = true }
 
-picobootx = "0.4.0"
-picobootx-embassy = { version = "0.4.0", features = ["rp2350"] }
-picobootx-rp2350 = "0.4.0"
+picobootx = "0.6.0"
+picobootx-embassy = { version = "0.6.0", features = ["rp2350"] }
+picobootx-rp2350 = "0.6.0"
 # ###################################################################
 
 airfrog-rpc = { version = "0.1.2" }

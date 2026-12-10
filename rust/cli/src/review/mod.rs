@@ -10,16 +10,19 @@
 //!
 //! A transcript is the command line as typed, then what the command prints. A
 //! line starting `~` is written from the code rather than printed by running
-//! it. Device lines are all written this way. `Device` holds nusb's
-//! `DeviceInfo`, which only USB enumeration creates, so a test can't build a
-//! `Device` to print through its `Display`. The signature comes from the test
-//! key, signer 1 in a test table.
+//! it. Device lines are all written this way. Only enumeration creates a
+//! `Device`, so a test can't build one to print through its `Display`. The
+//! signature comes from the test key, signer 1 in a test table.
 //!
 //! There's a file for each command and a test for each case. To run one
 //! command's cases:
 //!
 //!   cargo test -p onerom-cli --bin onerom review::set_size -- --nocapture --test-threads=1
 
+#[cfg(feature = "airfrog")]
+mod airfrog;
+#[cfg(feature = "airfrog")]
+mod airfrog_recovery;
 mod board_socket;
 mod commission;
 mod console;
@@ -27,6 +30,7 @@ mod control_erase;
 mod control_pin;
 mod control_poke;
 mod control_reset;
+mod control_select;
 mod control_standby;
 mod firmware_build;
 mod firmware_inspect;
@@ -234,6 +238,8 @@ fn command_of(words: &[&str]) -> (Commands, Options) {
         unrecognised: false,
         device: None,
         vid_pid: Vec::new(),
+        #[cfg(feature = "airfrog")]
+        airfrog: None,
     };
     (cli.command, options)
 }
@@ -255,7 +261,7 @@ fn failed(error: impl Display) {
 
 /// Prints `error` as the CLI prints it, written from the code.
 fn written_failure(error: &Error) {
-    for text in format!("Failed to execute command.\n{error}").lines() {
+    for text in error.displayed().lines() {
         println!("~ {text}");
     }
 }
@@ -299,7 +305,7 @@ fn shell_line(words: &[&str]) -> String {
 fn refused_line(words: &[&str]) {
     println!("$ {}", shell_line(words));
     let error = match Cli::try_parse_from(words) {
-        Ok(cli) => match cli.command.check_args() {
+        Ok(cli) => match cli.command.check_args().and(cli.check_global_args()) {
             Ok(()) => {
                 println!("~ parses");
                 return;

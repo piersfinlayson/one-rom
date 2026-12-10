@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.2] - unreleased
+
+The colour changes when the slot served is switched while One ROM runs. The
+RGB LED is off while no flash slot is selected.
+
 ## [0.1.1] - 2026-11-08
 
 Yields so the other plugin can enter exclusive mode.

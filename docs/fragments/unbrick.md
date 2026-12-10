@@ -80,7 +80,7 @@ the firmware already programmed to it, and that either missing or wrong.
 The board name is the pin count and the
 revision letter silkscreened on the board — `fire-24-f` is a 24-pin board,
 revision F. The marking is small.
-[`onerom board list`](/docs/CLI-MANUAL.md#board-list) prints every name.
+[`onerom board list`](/docs/CLI-MANUAL.md#board-list) displays every name.
 
 To re-program with the CLI, add `--unrecognised` and `--board`:
 

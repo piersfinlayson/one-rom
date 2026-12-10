@@ -1,5 +1,11 @@
 # Lab Changelog
 
+## v0.4.2 - unreleased
+
+- `F` sends RBCP frames to a One ROM, in RBCP's command mode or command-response mode, and displays the responses.
+- REBOOT2's delay now starts when the command is received instead of after the host reads the reply, matching the RP2350 bootloader.
+- A PICOBOOT command sent partway through the previous reply is NAKed until the host has read the rest of the reply, matching the RP2350 bootloader. Lab used to accept it and answer it with the old reply's remaining data.
+
 ## v0.4.1 - 2026-11-08
 
 - Long running operations, like ROM reads, now run on the second core, so USB isn't impacted.

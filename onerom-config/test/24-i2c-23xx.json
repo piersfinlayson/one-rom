@@ -1,0 +1,26 @@
+{
+    "$schema": "https://images.onerom.org/configs/schema.json",
+    "version": 1,
+    "name": "24-i2c-23xx",
+    "description": "23x series ROM test with SEL_A and SEL_B reserved, for I2C",
+    "categories": [],
+    "reserved_pins": [
+        "sel_a",
+        "sel_b"
+    ],
+    "rom_sets": [
+        {
+            "type": "single",
+            "roms": [
+                {
+                    "description": "2316",
+                    "file": "images/test/rand_2KB.rom",
+                    "type": "2316",
+                    "cs1": "active_low",
+                    "cs2": "active_low",
+                    "cs3": "active_high"
+                }
+            ]
+        }
+    ]
+}

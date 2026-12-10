@@ -68,6 +68,11 @@ uint8_t ffi_usb_reserve(ora_plugin_type_t plugin, uint8_t properties1);
 uint32_t ffi_metadata_generation(void);
 void ffi_set_metadata_generation(uint32_t generation);
 
+// Change the metadata header's boot slot and turbo boot.  Both outlive a boot,
+// so the test puts them back.
+void ffi_set_boot_slot_override(uint8_t boot_slot);
+void ffi_set_turbo_boot(uint8_t turbo_boot);
+
 // A ROM slot's address in a device's flash, a way to move it, its size, and
 // whether it lies within the flash at the chip sizes OTP configures.
 //
@@ -94,21 +99,68 @@ uint8_t ffi_check_plugin_valid(
 // host memory, and the metadata's own slots put back.
 //
 // The plugin slots read their flash addresses from the metadata's table so the
-// metadata must have at least two slots.
+// metadata must have at least two slots.  current_rom_slot points into the
+// metadata's own table, which this doesn't touch.
 void ffi_install_plugin_slots(void);
 void ffi_restore_rom_slots(void);
 
-// ROM slot `index` with `states` as its firmware overrides' override_states,
-// until ffi_restore_rom_slots().  The slot's other overrides are kept.  A slot
-// without overrides gains overrides with only override_states set.
+// The changes below last until ffi_restore_rom_slots(), and each adds to
+// those before it.  The first copies the ROM slot table to host memory with a
+// spare entry past the last, which starts as a copy of the slot
+// current_rom_slot points at.  The slot count doesn't include it, so only
+// ffi_set_current_rom_slot() and ffi_set_boot_slot_index() reach it.
+// `index` counts the plugin slots and may be the spare.
+
+// ROM slot `index` with `states` as its firmware overrides' override_states.
+// The slot's other overrides are kept.  A slot without overrides gains
+// overrides with only override_states set.
 void ffi_set_rom_slot_override_states(uint8_t index, uint8_t states);
 
-// Remove ROM slot `index`'s image until ffi_restore_rom_slots().
+// ROM slot `index` as ROM slot `from` is, pointing to the same structures.
+void ffi_copy_rom_slot(uint8_t index, uint8_t from);
+
 void ffi_set_rom_slot_no_image(uint8_t index);
+void ffi_set_rom_slot_size(uint8_t index, uint32_t size);
+void ffi_set_rom_slot_rom_count(uint8_t index, uint8_t rom_count);
+void ffi_set_rom_slot_type(uint8_t index, uint8_t slot_type);
+
+// Set what ROM slot `index` points to, copied from `len` bytes.  NULL `bytes`
+// sets a NULL pointer.  An algorithm structure, from onerom_alg_config_t's
+// `part`th pointer, is its size plus the parameters its param_len counts.
+void ffi_set_rom_slot_overrides(uint8_t index, const uint8_t *bytes, uint16_t len);
+void ffi_set_rom_slot_alg_part(uint8_t index, uint8_t part, const uint8_t *bytes,
+                               uint16_t len);
+void ffi_set_rom_slot_pin_map(uint8_t index, uint8_t rom, const uint8_t *bytes,
+                              uint16_t len);
+
+// Store ROM slot `index`'s NULL firmware overrides and algorithm structures as
+// erased flash, 0xFFFFFFFF, which the firmware also reads as absent.  The
+// readers below can't read the slot afterwards.
+void ffi_set_rom_slot_erased(uint8_t index);
+
+// ROM slot `index`'s fields and what it points to, as the setters above take
+// them.  Those copying to `out` return the bytes copied, 0 for a NULL pointer.
+#define FFI_ROM_SLOT_BYTES_MAX 512
+uint8_t ffi_rom_slot_has_image(uint8_t index);
+uint8_t ffi_rom_slot_rom_count(uint8_t index);
+uint8_t ffi_rom_slot_type(uint8_t index);
+uint16_t ffi_rom_slot_overrides(uint8_t index, uint8_t out[FFI_ROM_SLOT_BYTES_MAX]);
+uint16_t ffi_rom_slot_alg_part(uint8_t index, uint8_t part,
+                               uint8_t out[FFI_ROM_SLOT_BYTES_MAX]);
+uint16_t ffi_rom_slot_pin_map(uint8_t index, uint8_t rom,
+                              uint8_t out[FFI_ROM_SLOT_BYTES_MAX]);
 
 // As ffi_install_plugin_slots(), keeping the metadata's other slots.  The
 // metadata must have at least three slots.
 void ffi_overlay_plugin_slots(void);
+
+// Runtime info's boot slot index, and current_rom_slot as an index in the ROM
+// slot table or 0xFF for NULL.  ffi_restore_rom_slots() puts current_rom_slot
+// back to what it was before the slots were changed.
+uint8_t ffi_boot_slot_index(void);
+void ffi_set_boot_slot_index(uint8_t index);
+uint8_t ffi_current_rom_slot(void);
+void ffi_set_current_rom_slot(uint8_t index);
 
 // Write a valid header to plugin slot `index` with its entry point at device
 // address `entry`.
@@ -159,7 +211,8 @@ uint8_t ffi_rtt_up(uint8_t index, ffi_rtt_up_t *out);
 uint32_t ffi_log_write(const uint8_t *buf, uint32_t len);
 uint32_t ffi_log_read(uint8_t *buf, uint32_t max_len);
 
-// The serving algorithms and address window the current ROM slot is running.
+// The serving algorithms and address window of the slot One ROM serves with,
+// which current_rom_slot points at.
 //
 // A test needs the address state machine's sampled pin window to know whether a
 // chip select transition changes the SRAM index (window covers it) or only
@@ -174,7 +227,8 @@ typedef struct ffi_serving_alg_t {
     uint8_t addr_window_pins;   // how many GPIOs it samples
 } ffi_serving_alg_t;
 
-// Returns 1 and fills `out` when a ROM slot is being served, 0 otherwise.
+// Returns 1 and fills `out` where One ROM has a serving configuration, 0
+// otherwise.
 uint8_t ffi_serving_alg(ffi_serving_alg_t *out);
 void ffi_epio_setup_sram(epio_t *epio);
 void ffi_epio_setup_dma_chain(epio_t *epio, uint8_t word_size);

@@ -1,7 +1,8 @@
 # One ROM Slot Colour
 
 A user plugin that lights One ROM's RGB LED using a different colour depending on
-the slot (image) loaded at boot.
+the slot (image) served. The colour changes when the slot is switched while One
+ROM runs, from firmware 0.8.2.
 
 | Slot | Colour |
 | --- | --- |
@@ -14,7 +15,8 @@ the slot (image) loaded at boot.
 | 6 | Orange |
 | 7 | White |
 
-The colours wrap if a slot > 7 is booted.
+The colours wrap if a slot > 7 is served.  The LED is off while the image served
+didn't come from a flash slot, for example after a live write to it.
 
 ## Building
 

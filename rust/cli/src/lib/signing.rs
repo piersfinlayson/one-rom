@@ -332,73 +332,14 @@ mod tests {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
 
+    use crate::test_keys;
+
     /// CHIPID from rows 0x000–0x003 of an RP2350 A4.
     const CHIP_ID: [u16; 4] = [0x5b6b, 0x2f65, 0x9c23, 0xde3f];
 
     const URL: &str = "https://example.invalid/v1/1";
 
     const ADDRESS: &str = "https://example.invalid";
-
-    /// From `openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8
-    /// -scrypt -passout pass:test`.
-    const ENCRYPTED: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MIGbMFcGCSqGSIb3DQEFDTBKMCkGCSsGAQQB2kcECzAcBBCygZFSouxgAoz03h2W
-pWvSAgJAAAIBCAIBATAdBglghkgBZQMEASoEEI5DlJCcGZ+k1qjMlzDf9qIEQESu
-mDfuv/uA/EVN4DQZajeb6QaS3jYuKexSVklfDT0DMynvVcfZ5BTWXojk99Ph/N2o
-Mx/cjBQLObAI6LuJncI=
------END ENCRYPTED PRIVATE KEY-----
-";
-
-    /// From `openssl genpkey -algorithm ed25519 -aes-256-cbc -pass pass:test`,
-    /// which uses PBKDF2.
-    const AES_256_CBC: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBAYnOcgR1/91c4OSvzz
-/bdOAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQtYOVsGxrdHxsT8Me
-XPRAWARA3o3b/1JPnVc11wD+BdUnwbRCNGCH7xW0cvBmbb3aZ6Uo6osUriPXuxOe
-cW6PWdA8Ys1DPfqADJZEWn5jjTMisw==
------END ENCRYPTED PRIVATE KEY-----
-";
-
-    /// From `openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8 -v1
-    /// PBE-MD5-DES -passout pass:test -provider legacy -provider default`.
-    const PBES1: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MFcwGwYJKoZIhvcNAQUDMA4ECDOcgymcx8QvAgIIAAQ4Gf4s+PWJj+uviCpH2fEf
-elx0zT7/O11DuJzzHIqInF2PhTr4nNIWsbXT7oe3ZQj5Li678VcAnxo=
------END ENCRYPTED PRIVATE KEY-----
-";
-
-    /// From `openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8 -v2
-    /// des3 -passout pass:test`.
-    const TRIPLE_DES: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
-MIGSMFYGCSqGSIb3DQEFDTBJMDEGCSqGSIb3DQEFDDAkBBB2dNHHr2Ce+tl3Hu8+
-9eJWAgIIADAMBggqhkiG9w0CCQUAMBQGCCqGSIb3DQMHBAjAIWHxO0J6eAQ4u33P
-M/wjG6bMtiF0yPF8rwQbaldBNoEeFSm5tDFALO6pcxpafKTWdXXb1Hdlfk8lV2oX
-W0G87dU=
------END ENCRYPTED PRIVATE KEY-----
-";
-
-    /// From `openssl genpkey -algorithm x25519`.
-    const X25519: &str = "-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEINDV7XQ6z4iHvwHgUk9TIoZT4A/thmf2z0Agx0bZyelf
------END PRIVATE KEY-----
-";
-
-    /// From `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`.
-    const P256: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSdnk/0fIpjdrJrqr
-SlmbDWYPwkDuw0eu2dVahTAFkDahRANCAAQygyWZl7meGBtGp6jwBmgf/YixAvEq
-iMcga2y1OrfxMbb+71DBh9AOyszeZljXjWv/ywweOfVl3rsEdSIEHNPO
------END PRIVATE KEY-----
-";
-
-    /// From `openssl ecparam -name prime256v1 -genkey -noout`. It holds the
-    /// key in SEC1's form rather than PKCS#8's.
-    const SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
-MHcCAQEEIGEIocVWPwj1BAlEJLcrTQoNgImnc+XOgFv8Bf6W8ao2oAoGCCqGSM49
-AwEHoUQDQgAEMfwPYY2jNfIL20Jk9SIVBova4JSqtULVECJwAJQbpx+jFxFBTVRf
-OdKR4pVGo/fYus95rivSHhST/Q5sFz6k0g==
------END EC PRIVATE KEY-----
-";
 
     fn key_file(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -430,10 +371,20 @@ OdKR4pVGo/fYus95rivSHhST/Q5sFz6k0g==
         key.verify_strict(b"message", &signature).is_ok()
     }
 
+    /// A new key encrypted with the PIN `test` in each of the forms the CLI
+    /// supports.
+    fn encrypted() -> [String; 2] {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        [
+            test_keys::scrypt(&key, "test"),
+            test_keys::pbkdf2(&key, "test"),
+        ]
+    }
+
     #[test]
     fn an_encrypted_key_file_is_read_with_its_pin() {
-        for text in [ENCRYPTED, AES_256_CBC] {
-            let (_dir, path) = key_file(text);
+        for text in encrypted() {
+            let (_dir, path) = key_file(&text);
             assert!(KeyFile::is_encrypted(&path).unwrap());
             assert!(signs(&KeyFile::read(&path, Some("test")).unwrap()));
         }
@@ -441,8 +392,8 @@ OdKR4pVGo/fYus95rivSHhST/Q5sFz6k0g==
 
     #[test]
     fn an_encrypted_key_file_needs_its_pin() {
-        for text in [ENCRYPTED, AES_256_CBC] {
-            let (_dir, path) = key_file(text);
+        for text in encrypted() {
+            let (_dir, path) = key_file(&text);
             let name = path.display().to_string();
             assert!(matches!(
                 KeyFile::read(&path, None),
@@ -472,8 +423,8 @@ OdKR4pVGo/fYus95rivSHhST/Q5sFz6k0g==
     /// wrong PIN.
     #[test]
     fn unsupported_encryption_is_refused() {
-        for text in [PBES1, TRIPLE_DES] {
-            let (_dir, path) = key_file(text);
+        for text in [test_keys::pbes1(), test_keys::triple_des()] {
+            let (_dir, path) = key_file(&text);
             assert!(KeyFile::is_encrypted(&path).unwrap());
             let error = KeyFile::read(&path, Some("test")).err().unwrap();
             assert!(
@@ -485,8 +436,8 @@ OdKR4pVGo/fYus95rivSHhST/Q5sFz6k0g==
 
     #[test]
     fn a_key_that_isnt_ed25519_is_refused() {
-        for text in [X25519, P256] {
-            let (_dir, path) = key_file(text);
+        for text in [test_keys::x25519(), test_keys::p256()] {
+            let (_dir, path) = key_file(&text);
             assert!(
                 matches!(KeyFile::read(&path, None), Err(Error::KeyFileNotEd25519(_))),
                 "{text}"
@@ -496,8 +447,8 @@ OdKR4pVGo/fYus95rivSHhST/Q5sFz6k0g==
 
     #[test]
     fn a_file_that_isnt_a_pkcs8_private_key_is_refused() {
-        for text in [SEC1, "not a key", ""] {
-            let (_dir, path) = key_file(text);
+        for text in [test_keys::sec1(), "not a key".to_string(), String::new()] {
+            let (_dir, path) = key_file(&text);
             assert!(
                 matches!(KeyFile::read(&path, None), Err(Error::KeyFileNotPkcs8(_))),
                 "{text}"

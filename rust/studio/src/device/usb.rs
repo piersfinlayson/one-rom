@@ -17,7 +17,8 @@ use onerom_config::Model;
 use onerom_config::hw::Board;
 use onerom_config::mcu::{Rp235xChipId, RpVariant};
 use onerom_metadata::{USB_BOOTLOADER_PID, USB_BOOTLOADER_VID, USB_PLUGIN_PID, USB_PLUGIN_VID};
-use picoboot::{Picoboot, Target};
+use picoboot::{Picoboot, Target, Timeouts};
+use picoboot_nusb::UsbDevice;
 use std::time::Duration;
 
 use crate::app::AppMessage;
@@ -80,19 +81,23 @@ async fn get_ice_list_async() -> Option<Vec<UsbDeviceType>> {
     }
 }
 
-// Use picoboot::list_devices to get Fire devices
+// Use UsbDevice::list to get Fire devices
 async fn get_fire_list_async() -> Option<Vec<UsbDeviceType>> {
-    match Picoboot::list_devices(Some(&FIRE_TARGETS)).await {
+    match UsbDevice::list(Some(&FIRE_TARGETS)).await {
         Ok(devices) => {
             let mut usb_devices = Vec::new();
             for d in devices {
-                let p = Picoboot::new(d)
-                    .await
-                    .inspect_err(|e| {
-                        warn!("Failed to create Picoboot device: {e}");
-                    })
-                    .ok();
-                if let Some(mut p) = p {
+                let found = async {
+                    let device = UsbDevice::new(d).await?;
+                    let picoboot = Picoboot::new(device.clone())?;
+                    Ok::<_, picoboot::Error>((device, picoboot))
+                }
+                .await
+                .inspect_err(|e| {
+                    warn!("Failed to create Picoboot device: {e}");
+                })
+                .ok();
+                if let Some((device, mut p)) = found {
                     // Read the chip identity via GET_INFO (served in both
                     // running and bootloader states). On failure we keep the
                     // device but without a chip ID; reconnection then falls
@@ -111,7 +116,7 @@ async fn get_fire_list_async() -> Option<Vec<UsbDeviceType>> {
                     // this handle and closes it when done.  A kept connection
                     // fails once the CLI or another program uses the device.
                     p.disconnect();
-                    usb_devices.push(UsbDeviceType::from_picoboot(p, chip_id, package));
+                    usb_devices.push(UsbDeviceType::from_picoboot(device, p, chip_id, package));
                 }
             }
             Some(usb_devices)
@@ -130,10 +135,11 @@ pub async fn get_usb_device_list_delay(duration: Duration) -> AppMessage {
     get_usb_device_list_async().await
 }
 
-/// A discovered Fire (RP2350) USB device: the picoboot handle plus the chip
-/// identity read from it at enumeration.
+/// A discovered Fire (RP2350) USB device: the USB device, the picoboot handle
+/// built from it, and the chip identity read at enumeration.
 #[derive(Debug, Clone)]
 pub struct FireDevice {
+    device: UsbDevice,
     // Not connected - see get_fire_list_async()
     picoboot: Picoboot,
     chip_id: Option<Rp235xChipId>,
@@ -141,8 +147,14 @@ pub struct FireDevice {
 }
 
 impl FireDevice {
-    fn new(picoboot: Picoboot, chip_id: Option<Rp235xChipId>, package: Option<RpVariant>) -> Self {
+    fn new(
+        device: UsbDevice,
+        picoboot: Picoboot,
+        chip_id: Option<Rp235xChipId>,
+        package: Option<RpVariant>,
+    ) -> Self {
         Self {
+            device,
             picoboot,
             chip_id,
             package,
@@ -160,7 +172,7 @@ impl FireDevice {
     }
 
     pub fn serial_number(&self) -> Option<&str> {
-        self.picoboot.serial_number()
+        self.device.device_info().serial_number()
     }
 
     pub fn vid(&self) -> u16 {
@@ -179,11 +191,11 @@ impl FireDevice {
 /// Identity comparison deliberately ignores `chip_id`/`package`: those are read
 /// asynchronously at enumeration and can transiently fail, so including them
 /// would make two enumerations of the *same* physical device compare unequal
-/// and churn presence detection. Two `FireDevice`s are equal iff their picoboot
+/// and churn presence detection. Two `FireDevice`s are equal iff their USB
 /// identity matches.
 impl PartialEq for FireDevice {
     fn eq(&self, other: &Self) -> bool {
-        self.picoboot == other.picoboot
+        self.device == other.device
     }
 }
 
@@ -222,11 +234,12 @@ impl UsbDeviceType {
     }
 
     pub fn from_picoboot(
+        device: UsbDevice,
         picoboot: Picoboot,
         chip_id: Option<Rp235xChipId>,
         package: Option<RpVariant>,
     ) -> Self {
-        UsbDeviceType::Fire(FireDevice::new(picoboot, chip_id, package))
+        UsbDeviceType::Fire(FireDevice::new(device, picoboot, chip_id, package))
     }
 
     pub fn vid(&self) -> u16 {
@@ -401,9 +414,9 @@ async fn flash_fire_async(
     };
 
     // Set a timeout to 20s in case a very large flash erase takes a very long time
-    picoboot.set_timeouts(picoboot::usb::Timeouts {
+    picoboot.set_timeouts(Timeouts {
         endpoint: Duration::from_secs(20),
-        ..picoboot::usb::Timeouts::default()
+        ..Timeouts::default()
     });
     match run_flash_plan(&mut picoboot, &plan).await {
         Ok(()) => {

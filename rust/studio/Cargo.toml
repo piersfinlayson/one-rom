@@ -1,6 +1,6 @@
 [package]
 name = "onerom-studio"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2024"
 default-run = "onerom-studio"
 # Released as installers via studio-* tags, never to crates.io.
@@ -74,7 +74,8 @@ onerom-gen = { workspace = true }
 onerom-metadata = { workspace = true }
 
 dfu-rs = "0.2.1"
-picoboot = { version = "0.3.0", features = ["reader", "tokio"] }
+picoboot = { version = "0.4.0", features = ["reader"] }
+picoboot-nusb = { version = "0.1.0", features = ["tokio"] }
 
 airfrog-rpc = "0.1.2"
 arc-swap = "1.7"
@@ -105,7 +106,9 @@ iced_runtime = "0.13"
 built = { version = "0.8", features = ["git2"] }
 embed-resource = "3"
 git2 = { version = "0.20", default-features = false }
-static_vcruntime = "2.0"
+
+[target.'cfg(all(windows, target_env = "msvc"))'.build-dependencies]
+static_vcruntime = "3.0"
 
 [lints]
 workspace = true

@@ -142,10 +142,9 @@ pub enum ControlCommands {
     ///   onerom control reset --pin gpio9 --hold 500
     Reset(ControlResetArgs),
 
-    /// Select the active ROM slot (not yet supported).
+    /// Switch the slot One ROM serves.
     ///
-    /// Switches the device to serving the specified image slot. This takes
-    /// effect immediately but does not persist across power cycles.
+    /// The switch is immediate.
     ///
     /// Example:
     ///
@@ -694,9 +693,21 @@ impl CommandTrait for ControlResetArgs {
 
 #[derive(Debug, Args)]
 pub struct ControlSelectArgs {
-    /// Image slot index to activate (0-15).
+    /// Slot number, as 'onerom inspect slots' displays it.
     #[arg(long, value_name = "INDEX")]
     pub slot: u8,
+
+    /// Switch to a slot set up differently from the slot One ROM started with.
+    /// One ROM uses the chip type, chip selects and firmware settings of the
+    /// slot it started with.
+    #[arg(long)]
+    pub allow_mismatch: bool,
+
+    /// Switch even where One ROM can only hold one ROM this size at once, by copying
+    /// the slot over the ROM in use. The machine may read a mix of old and new
+    /// data during the copy.
+    #[arg(long)]
+    pub allow_overwrite: bool,
 }
 
 impl CommandTrait for ControlSelectArgs {

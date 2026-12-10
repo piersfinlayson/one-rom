@@ -542,6 +542,24 @@ fn run_slot(
         tests::slots::test_flash_slot_addr_no_image(&emulator),
     );
     report.add(
+        "check_flash_slot_config",
+        tests::check_slot::test_check_flash_slot_config(
+            &emulator, config, board, fw_version, base_dir, set_idx,
+        ),
+    );
+    report.add(
+        "check_flash_slot_refusals",
+        tests::check_slot::test_check_flash_slot_refusals(&emulator, config, set_idx),
+    );
+    report.add(
+        "check_flash_slot_setups",
+        tests::check_slot::test_check_flash_slot_setups(&emulator, config, set_idx),
+    );
+    report.add(
+        "check_flash_slot_erased",
+        tests::check_slot::test_check_flash_slot_erased(&emulator, config, set_idx),
+    );
+    report.add(
         "ram_slot_count",
         tests::slots::test_ram_slot_count(&emulator, config, board, fw_version, base_dir, set_idx),
     );
@@ -556,6 +574,22 @@ fn run_slot(
     report.add(
         "active_ram_slot_refusals",
         tests::slots::test_active_ram_slot_refusals(&emulator, BOOT_SLOT),
+    );
+    report.add(
+        "record_after_boot",
+        tests::slot_record::test_record_after_boot(&emulator, set_idx, BOOT_SLOT),
+    );
+    report.add(
+        "set_rom_slot_index",
+        tests::slot_record::test_set_rom_slot_index(&emulator, config, set_idx),
+    );
+    report.add(
+        "set_rom_slot_index_refusals",
+        tests::slot_record::test_set_rom_slot_index_refusals(&emulator),
+    );
+    report.add(
+        "no_current_rom_slot",
+        tests::slot_record::test_no_current_rom_slot(&emulator),
     );
     if has_image {
         report.add(
@@ -726,6 +760,67 @@ fn run_slot(
             &emulator,
             config,
             board,
+            set_idx,
+            BOOT_SLOT,
+            SCRATCH_SLOT,
+        ),
+    );
+
+    report.add(
+        "standby_ram_slot_ext",
+        tests::standby::test_standby_ram_slot_ext(
+            &emulator,
+            config,
+            board,
+            set_idx,
+            &boot_image,
+            BOOT_SLOT,
+            SCRATCH_SLOT,
+        ),
+    );
+
+    // Recorded slots.  These switch the RAM slot served, so they run with epio.
+    report.add(
+        "set_active_ram_slot_ext",
+        tests::slot_record::test_set_active_ram_slot_ext(
+            &emulator,
+            config,
+            set_idx,
+            BOOT_SLOT,
+            SCRATCH_SLOT,
+        ),
+    );
+    report.add(
+        "set_active_ram_slot_ext_refusals",
+        tests::slot_record::test_set_active_ram_slot_ext_refusals(
+            &emulator,
+            BOOT_SLOT,
+            SCRATCH_SLOT,
+        ),
+    );
+    report.add(
+        "record_ignores_setup",
+        tests::slot_record::test_record_ignores_setup(&emulator, config, set_idx, BOOT_SLOT),
+    );
+    report.add(
+        "check_flash_slot_after_record",
+        tests::check_slot::test_check_flash_slot_after_record(
+            &emulator, config, board, fw_version, base_dir, set_idx, BOOT_SLOT,
+        ),
+    );
+    report.add(
+        "layout_after_record_none",
+        tests::slot_record::test_layout_after_record_none(&emulator, config, set_idx, BOOT_SLOT),
+    );
+    report.add(
+        "layout_with_plugin_slots",
+        tests::slot_record::test_layout_with_plugin_slots(&emulator, config, set_idx, BOOT_SLOT),
+    );
+    report.add(
+        "other_calls_keep_record",
+        tests::slot_record::test_other_calls_keep_record(
+            &emulator,
+            config,
             set_idx,
             BOOT_SLOT,
             SCRATCH_SLOT,

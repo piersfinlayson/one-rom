@@ -331,7 +331,9 @@ mechanically.
   variant flows through with no CLI change. `onerom-gen` stays clap-free.
 - clap already requires a non-`Option` field, so leave `required = true` off.
 - **Adding or removing an option changes `TOTAL_OPTIONS`** in
-  `prototypes/studiov2/commands/tests/description.rs`. Run that crate's
+  `prototypes/studiov2/commands/tests/description.rs`, except under
+  `onerom airfrog`, which Studio v2 leaves out (`LEFT_OUT` in
+  `prototypes/studiov2/commands/build/walk.rs`). Run that crate's
   `description` test.
 - **Examples in doc comments are runnable.** `firmware inspect firmware.bin`
   sat in the help for months describing an argument form the command never had.
@@ -386,6 +388,10 @@ and exposes the `picobootx` interface. `host-control` implements RBCP.
   `status_led_enabled` is the live status-LED state and the cross-plugin
   coordination channel, written by `ora_set_status_led` and read via its
   `STATUS_LED_STATE` key.
+- **host-control's stack is nearly full.** Ask me before a change that deepens
+  a host-control command, adds to its static RAM, or deepens the firmware code
+  it runs on. The budget is beside `PLUGIN_STATIC_MAX` in
+  `plugins/user/host-control/Makefile`.
 
 ## Cross-project constants
 

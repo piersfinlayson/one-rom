@@ -1063,10 +1063,6 @@ static int setup_serving_dma(const onerom_rom_slot_t *slot, uint32_t rom_table_a
             limp_mode(LIMP_MODE_INVALID_CONFIG);
             return -1;
     }
-
-    BUSCTRL_BUS_PRIORITY |=
-    BUSCTRL_BUS_PRIORITY_DMA_R_BIT |
-    BUSCTRL_BUS_PRIORITY_DMA_W_BIT;
 #endif // REAL_HARDWARE
 
     return 0;
