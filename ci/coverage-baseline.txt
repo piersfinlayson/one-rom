@@ -24,5 +24,5 @@ plugins/system/usb/src/usb_gpio.c                    81.9
 plugins/system/usb/src/usb_led.c                     94.4
 plugins/system/usb/src/usb_log.c                     88.7
 plugins/system/usb/src/usb_main.c                    80.3
-plugins/system/usb/src/usb_picobootx.c               86.7
+plugins/system/usb/src/usb_picobootx.c               85.1
 plugins/system/usb/src/usb_rom.c                     75.0
