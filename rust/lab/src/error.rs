@@ -24,6 +24,8 @@ pub enum Error {
     NoGpio(u8),
     /// Unrecognised output format specifier
     InvalidFormat,
+    /// The output format reads in a bit mode the chip doesn't support
+    BitMode(u8),
     /// Board must be configured before this command can run
     BoardNotSet,
     /// Chip type must be set before this command can run
@@ -107,6 +109,7 @@ impl fmt::Display for Error {
             ),
             Self::NoGpio(pin) => write!(f, "socket pin {pin} has no GPIO on this board"),
             Self::InvalidFormat => write!(f, "unrecognised output format"),
+            Self::BitMode(mode) => write!(f, "this chip has no {mode}-bit mode"),
             Self::BoardNotSet => write!(f, "board not set — use 'B:<name>' to configure it"),
             Self::ChipNotSet => write!(f, "chip type not set"),
             Self::UsbDisconnected => write!(f, "USB host disconnected"),

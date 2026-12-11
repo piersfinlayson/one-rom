@@ -134,12 +134,38 @@ The formats are:
 - `hex` - hex dump
 - `ihex` - Intel HEX
 - `srec` - Motorola S-record
+- `hex16`, `ihex16` and `srec16` - as above, with a 16-bit chip read in 16-bit
+  mode
 
 Addresses are decimal unless prefixed `0x`, `0X` or `$`. A length of 0 means
 the rest of the chip.
 
-A 16-bit chip is read in 8-bit and 16-bit modes. `Match:` is `true` when the
-two reads are the same.
+A checksum reads a 16-bit chip in 8-bit and 16-bit modes. `Match:` is `true`
+when the two reads are the same.
+
+`hex`, `ihex` and `srec` read in 8-bit mode. `hex16`, `ihex16` and `srec16` read
+in 16-bit mode and output each word low byte first, as a programmer does. Use
+them for a chip that ignores /BYTE, which in 8-bit mode outputs each byte twice.
+A format whose mode the chip doesn't support is refused.
+
+### Powering the chip
+
+The chip needs its own 5V supply on its Vcc pin. Lab doesn't power the socket.
+
+A One ROM is powered through its socket's Vcc pin. A diode joins that pin
+to the board's 5V rail, so the rail can't feed it. The board can't power a chip
+through that pin, even when it is running from USB.
+
+Without a supply, the chip runs on current that leaks into its Vcc pin from the
+address and control lines. Its outputs then can't drive a clean high. Reads come
+back with some 1 bits read as 0, and these errors can repeat identically from
+one read to the next.
+
+Wire the chip's Vcc to USB 5V, or to the 5V pin on the board's header where it
+has one. The header pin sits a diode drop below USB 5V. Either way, the chip
+comes up with the board. Don't use a separate supply that can be on while the
+board is off: the RP2350's pins are only 5V tolerant while it is powered. Fit a
+100nF capacitor at the chip's Vcc pin.
 
 ### Chip select polarity
 

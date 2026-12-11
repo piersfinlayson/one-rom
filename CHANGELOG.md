@@ -9,6 +9,8 @@ In detail:
   - Published for 32-bit ARM Linux, including 32-bit Raspberry Pi OS.
 - Studio:
   - Published for 32-bit ARM Linux, including 32-bit Raspberry Pi OS.
+- Lab:
+  - `hex16`, `ihex16` and `srec16` dump a 16-bit chip read in 16-bit mode, for a chip that ignores /BYTE. A dump in a mode the chip doesn't support is now refused.
 
 To publish:
 - Rust crates (in dependency order):

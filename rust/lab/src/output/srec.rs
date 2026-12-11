@@ -58,8 +58,15 @@ const RECORD_BUF: usize = 48;
 /// executor between records so the USB task can drain the TX channel.
 ///
 /// `start` and `count` must already be resolved against the chip's actual
-/// address space (use `commands::resolve_range`).
-pub async fn dump(reader: &mut RomReader, start: usize, count: usize) -> Result<(), Error> {
+/// address space (use `commands::resolve_range`).  `mode` is the bit mode
+/// the chip is read in, 8 or 16, and in 16-bit mode each word is output low
+/// byte first.
+pub async fn dump(
+    reader: &mut RomReader,
+    start: usize,
+    count: usize,
+    mode: u8,
+) -> Result<(), Error> {
     if count == 0 {
         return Ok(());
     }
@@ -75,12 +82,12 @@ pub async fn dump(reader: &mut RomReader, start: usize, count: usize) -> Result<
     let mut addr = start;
     let mut records: usize = 0;
 
-    reader.begin_lines();
+    reader.begin_lines(mode);
     while addr < end {
         let chunk_len = (end - addr).min(16);
         let mut chunk = [0u8; 16];
 
-        reader.read_line(addr, &mut chunk[..chunk_len]);
+        reader.read_line(addr, &mut chunk[..chunk_len], mode);
 
         send_record(record_type, width, addr, &chunk[..chunk_len])?;
         records += 1;

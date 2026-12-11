@@ -50,6 +50,12 @@ pub enum OutputFormat {
     /// Motorola S-records (16-byte data records; one record type throughout,
     /// the narrowest that addresses the whole dump)
     Srec,
+    /// As `HexDump`, read in 16-bit (word) mode
+    HexDump16,
+    /// As `IntelHex`, read in 16-bit (word) mode
+    IntelHex16,
+    /// As `Srec`, read in 16-bit (word) mode
+    Srec16,
 }
 
 impl Display for OutputFormat {
@@ -59,6 +65,9 @@ impl Display for OutputFormat {
             Self::HexDump => write!(f, "hexdump"),
             Self::IntelHex => write!(f, "intelhex"),
             Self::Srec => write!(f, "srec"),
+            Self::HexDump16 => write!(f, "hexdump16"),
+            Self::IntelHex16 => write!(f, "intelhex16"),
+            Self::Srec16 => write!(f, "srec16"),
         }
     }
 }
@@ -71,12 +80,16 @@ impl OutputFormat {
     /// - `hex` or `hexdump`
     /// - `ihex` or `intelhex`
     /// - `srec` or `s19`
+    /// - `hex16`, `ihex16` or `srec16`, the 16-bit (word) mode forms
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "cs" | "checksum" => Some(Self::Checksum),
             "hex" | "hexdump" => Some(Self::HexDump),
             "ihx" | "ihex" | "intelhex" => Some(Self::IntelHex),
             "srec" | "s19" | "srecord" => Some(Self::Srec),
+            "hex16" | "hexdump16" => Some(Self::HexDump16),
+            "ihx16" | "ihex16" | "intelhex16" => Some(Self::IntelHex16),
+            "srec16" | "srecord16" => Some(Self::Srec16),
             _ => None,
         }
     }
@@ -87,6 +100,9 @@ impl OutputFormat {
             Self::HexDump => "hex",
             Self::IntelHex => "ihex",
             Self::Srec => "srec",
+            Self::HexDump16 => "hex16",
+            Self::IntelHex16 => "ihex16",
+            Self::Srec16 => "srec16",
         }
     }
 
@@ -95,7 +111,15 @@ impl OutputFormat {
     /// The help, the format prompt and its error message are all built from
     /// this, so a new variant reaches all three or fails to compile.  Each of
     /// them was a separate hand-written list, and `srec` reached none of them.
-    pub const ALL: [Self; 4] = [Self::Checksum, Self::HexDump, Self::IntelHex, Self::Srec];
+    pub const ALL: [Self; 7] = [
+        Self::Checksum,
+        Self::HexDump,
+        Self::IntelHex,
+        Self::Srec,
+        Self::HexDump16,
+        Self::IntelHex16,
+        Self::Srec16,
+    ];
 
     /// What the format produces, for the help.
     pub fn describe(self) -> &'static str {
@@ -104,6 +128,21 @@ impl OutputFormat {
             Self::HexDump => "hex dump",
             Self::IntelHex => "Intel HEX",
             Self::Srec => "Motorola S-record",
+            Self::HexDump16 => "hex dump, 16-bit mode",
+            Self::IntelHex16 => "Intel HEX, 16-bit mode",
+            Self::Srec16 => "Motorola S-record, 16-bit mode",
+        }
+    }
+
+    /// The bit mode a dump reads the chip in, which the chip must support.
+    /// The 16-bit forms write each word low byte first, as a 16-bit chip's
+    /// programmer expects.  `None` for the checksum, which reads every mode
+    /// the chip supports.
+    pub fn bit_mode(self) -> Option<u8> {
+        match self {
+            Self::Checksum => None,
+            Self::HexDump | Self::IntelHex | Self::Srec => Some(8),
+            Self::HexDump16 | Self::IntelHex16 | Self::Srec16 => Some(16),
         }
     }
 
@@ -463,7 +502,7 @@ pub async fn show_help(_state: &SessionState) -> Result<(), Error> {
     send_line("").await?;
     for (i, f) in OutputFormat::ALL.iter().enumerate() {
         let label = if i == 0 { "Formats:  " } else { "          " };
-        send_line(&format!("{label} {:<4} - {}", f.as_str(), f.describe())).await?;
+        send_line(&format!("{label} {:<6} - {}", f.as_str(), f.describe())).await?;
     }
     send_line("").await?;
     send_line("Addresses: decimal by default.").await?;

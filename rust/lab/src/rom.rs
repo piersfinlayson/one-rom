@@ -718,26 +718,28 @@ impl RomReader {
         }
     }
 
-    /// Starts an 8-bit read that yields to the executor between lines.  Read
-    /// each line with `read_line` and finish with `end_lines`.
+    /// Starts a `mode`-bit read that yields to the executor between lines.
+    /// Read each line with `read_line` in the same mode and finish with
+    /// `end_lines`.
     ///
     /// A host bus runs from here to `end_lines`, as each switch of the select
     /// lines between SIO and PIO risks a stray edge on the bus.
-    pub fn begin_lines(&mut self) {
+    pub fn begin_lines(&mut self, mode: u8) {
         if self.host.is_some() {
-            self.begin_read(8);
+            self.begin_read(mode);
         }
     }
 
-    /// Reads `buf.len()` bytes from `addr`.  Lab's own timing asserts the
-    /// control lines for this line alone, so they are deasserted while the
-    /// executor yields.
-    pub fn read_line(&mut self, addr: usize, buf: &mut [u8]) {
+    /// Reads `buf.len()` bytes from byte address `addr` in `mode`-bit mode,
+    /// as [`RomReader::read_byte_at`] addresses them.  Lab's own timing
+    /// asserts the control lines for this line alone, so they are deasserted
+    /// while the executor yields.
+    pub fn read_line(&mut self, addr: usize, buf: &mut [u8], mode: u8) {
         if self.host.is_none() {
-            self.begin_read(8);
+            self.begin_read(mode);
         }
         for (i, byte) in buf.iter_mut().enumerate() {
-            *byte = self.read_byte_at(addr + i, 8);
+            *byte = self.read_byte_at(addr + i, mode);
         }
         if self.host.is_none() {
             self.end_read();

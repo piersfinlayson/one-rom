@@ -1,5 +1,9 @@
 # Lab Changelog
 
+## Unreleased
+
+- `hex16`, `ihex16` and `srec16` dump a 16-bit chip read in 16-bit mode, for a chip that ignores /BYTE. Like an old NEC uPD23C2000 ROM chip. A dump in a mode the chip doesn't support is now refused.
+
 ## v0.4.1 - 2026-11-08
 
 - Long running operations, like ROM reads, now run on the second core, so USB isn't impacted.

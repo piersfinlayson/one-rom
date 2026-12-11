@@ -1432,6 +1432,16 @@ async fn do_read(
         return scan_cs(board, chip, cs, tristate, host).await;
     }
 
+    // A chip ignores the address line its missing mode needs, so a dump in
+    // that mode reads each byte twice and half the chip not at all.
+    let mode = fmt.bit_mode();
+    if let Some(mode) = mode
+        && !chip.supports_bit_mode(mode)
+    {
+        return Err(Error::BitMode(mode));
+    }
+    let mode = mode.unwrap_or(8);
+
     let (start, count) = resolve_range(range, chip);
     let mut reader = RomReader::new(board, chip, cs.to_polarities(), tristate)?;
     reader.init();
@@ -1439,9 +1449,15 @@ async fn do_read(
 
     match fmt {
         OutputFormat::Checksum => output_checksum(&mut reader, chip, start, count).await?,
-        OutputFormat::HexDump => crate::output::hexdump::dump(&mut reader, start, count).await?,
-        OutputFormat::IntelHex => crate::output::ihex::dump(&mut reader, start, count).await?,
-        OutputFormat::Srec => crate::output::srec::dump(&mut reader, start, count).await?,
+        OutputFormat::HexDump | OutputFormat::HexDump16 => {
+            crate::output::hexdump::dump(&mut reader, start, count, mode).await?
+        }
+        OutputFormat::IntelHex | OutputFormat::IntelHex16 => {
+            crate::output::ihex::dump(&mut reader, start, count, mode).await?
+        }
+        OutputFormat::Srec | OutputFormat::Srec16 => {
+            crate::output::srec::dump(&mut reader, start, count, mode).await?
+        }
     }
     reader.host_fault()?;
     if rbcp {
