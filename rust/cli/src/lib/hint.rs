@@ -63,6 +63,16 @@ pub const ALL_HINTS: &[&str] = &[
     INSPECT_SLOTS,
 ];
 
+/// Program the One ROM firmware in `file`.
+pub fn program_firmware(file: &str) -> String {
+    format!("onerom program --firmware {file}")
+}
+
+/// Program the One ROM Lab firmware in `file`.
+pub fn lab_program(file: &str) -> String {
+    format!("onerom lab program --firmware {file}")
+}
+
 /// Reset the One ROM fitted to the Airfrog at `host` into its bootloader.
 pub fn airfrog_reboot_stopped(host: &str) -> String {
     format!("onerom control reboot --stopped --airfrog {host}")

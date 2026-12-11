@@ -590,7 +590,7 @@ async fn rebuild(
     }
 
     let (data, image) = accept_image(options, checked, args.force, Some(board))?;
-    flash_device(options, &data, image.get_board(), args.force, false).await?;
+    flash_device(options, &data, image.get_board(), args.force, false, false).await?;
     reboot_and_rescan(options, &RebootArgs::running(false, false)).await?;
     println!("Programming complete");
     Ok(())

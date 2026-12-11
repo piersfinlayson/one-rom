@@ -15,10 +15,14 @@ It reads:
 
 ## Build and flash
 
-`scripts/flash.sh` builds Lab and loads it with `picotool`. A board running Lab
-or One ROM with the USB plugin is rebooted into its bootloader by the script,
-using the `onerom` CLI.
-Hold BOOTSEL while connecting any other board.
+`scripts/flash.sh` builds Lab and flashes it with `onerom lab program`. It
+requires the `onerom` CLI v0.7.1 or later and `arm-none-eabi-objcopy` from
+the Arm toolchain. Set `TOOLCHAIN` to the toolchain's bin directory if it
+isn't `/opt/arm-toolchain/bin`.
+
+A board running Lab or One ROM with the USB plugin is stopped by the CLI.
+Any other board must be in its bootloader. See
+[Booting into the bootloader](/docs/CLI-MANUAL.md#booting-into-the-bootloader).
 
 ```bash
 scripts/flash.sh                # board set at runtime with B:<board>
@@ -27,8 +31,14 @@ scripts/flash.sh --serial 62CD9AE3C0771A7E fire-40-a
 ```
 
 The board argument is the Lab board's type. `--serial` selects the Lab by its
-serial number from `onerom scan`. It's required where a One ROM with the USB
-plugin is also connected, as both have the same USB ID.
+serial number from `onerom scan`. It's required where more than one One ROM is
+connected.
+
+To flash a downloaded released image:
+
+```bash
+onerom lab program --firmware onerom-lab-fire-40-a-0.4.2.bin
+```
 
 ## picotool
 
@@ -46,19 +56,6 @@ Program Information
  version:       0.4.0
  description:   Use One ROM as a ROM reader
 ```
-
-To reboot Lab into the bootloader and flash it, including when the serial
-console stops working:
-
-```bash
-picotool reboot -u --vid 0x1209 --pid 0xf542
-picotool load -t elf ../target/thumbv8m.main-none-eabihf/release/onerom-lab-fire
-```
-
-A commissioned board's bootloader uses One ROM's VID and PID so add
-`--vid 0x1209 --pid 0xf540` to `load`.
-
-With more than one One ROM connected, add `--ser <serial>` to select one.
 
 ## Connect
 
@@ -386,8 +383,8 @@ Lab is released separately from One ROM, with tags `lab-vX.Y.Z`.
     The script downloads the release to `dist` and adds it to
     `lab/releases.json`.
 
-5. Flash an image from `dist` onto a board. Check that `onerom scan` lists it as
-    One ROM Lab with the new version and board.
+5. Flash an image from `dist` onto a board with `onerom lab program`. Check that
+    `onerom scan` lists it as a One ROM Lab with the new version and board type.
 
 6. Commit and push `one-rom-images`.
 

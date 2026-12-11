@@ -41,6 +41,7 @@ mod inspect_info;
 mod inspect_otp;
 mod inspect_peek;
 mod inspect_slots;
+mod lab_program;
 mod monitor_log;
 mod program;
 mod request_signature;

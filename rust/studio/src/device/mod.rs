@@ -19,9 +19,7 @@ use iced::{Element, Subscription, Task, event, keyboard};
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
 use onerom_cli::Error as CliError;
-use onerom_cli::otp::check_board;
 use onerom_config::Model;
-use onerom_config::hw::Board;
 use onerom_config::mcu::Rp235xChipId;
 use onerom_metadata::{MaybeKnown, OneromBoardSize, USB_PLUGIN_PID, USB_PLUGIN_VID};
 
@@ -48,18 +46,10 @@ pub struct BoardDetails {
     pub commissioned: Option<String>,
 }
 
-/// Fails with the text to display where an image for `image` is for a board
-/// other than the `commissioned` one.  An image without a board isn't
-/// checked.
-fn check_commissioned_board(
-    commissioned: Option<&str>,
-    image: Option<Board>,
-) -> Result<(), String> {
-    let Some(image) = image else {
-        return Ok(());
-    };
+/// The text to display where planning a flash fails with `e`.
+fn plan_write_error(e: CliError) -> String {
     #[allow(clippy::wildcard_enum_match_arm)]
-    check_board(commissioned, image, false).map_err(|e| match e {
+    match e {
         CliError::CommissionedBoardMismatch {
             commissioned,
             image,
@@ -67,7 +57,7 @@ fn check_commissioned_board(
             "Cannot program this image because it is for {image} and this One ROM is commissioned as {commissioned}."
         ),
         e => e.to_string(),
-    })
+    }
 }
 
 /// At startup we want to check USB devices, then probe devices, so any

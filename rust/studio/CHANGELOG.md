@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.8
+
+- Fix: flashing an L image onto an L board with One ROM Lab on it failed.
+
 ## v0.2.7 - 2026-12-10
 
 - Supports `boot_slot` in ROM configs, which sets a ROM slot to boot from instead of using the image select jumpers.

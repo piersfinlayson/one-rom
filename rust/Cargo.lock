@@ -5059,7 +5059,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
@@ -5379,7 +5379,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-studio"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "airfrog-rpc",
  "arc-swap",

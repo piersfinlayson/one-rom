@@ -18,6 +18,7 @@ pub mod colour;
 pub mod device;
 pub mod error;
 pub mod fetch;
+pub mod flash;
 pub mod gpio;
 pub mod hint;
 pub mod image;

@@ -111,7 +111,7 @@ impl OtpAccess for PicobootOtp {
 /// `rust/lab/src/picoboot.rs`). The RP2350 bootloader a stopped Lab sits in
 /// doesn't. Lab's refusal is `NotPermitted`, the status a locked row gets, so
 /// the device is checked before any command is sent.
-fn lab_running(device: &Device) -> bool {
+pub(crate) fn lab_running(device: &Device) -> bool {
     matches!(device.firmware, Some(Firmware::Lab(_))) && device.is_running()
 }
 

@@ -20,6 +20,7 @@ mod firmware;
 mod hardware;
 mod image;
 mod inspect;
+mod lab;
 mod monitor;
 mod plugin;
 mod program;
@@ -50,6 +51,7 @@ use args::firmware::FirmwareCommands;
 use args::hardware::HardwareCommands;
 use args::image::ImageCommands;
 use args::inspect::{InspectCommands, InspectPeekCommands};
+use args::lab::LabCommands;
 use args::monitor::MonitorCommands;
 use args::self_cmd::SelfCommands;
 use args::update::UpdateCommands;
@@ -206,6 +208,9 @@ async fn sub_main() -> Result<(), Error> {
             UpdateCommands::Commit(args) => update::cmd_commit(&options, args).await,
         },
         Commands::Clone(args) => update::cmd_clone(&mut options, args).await,
+        Commands::Lab(args) => match &args.command {
+            LabCommands::Program(args) => lab::cmd_program(&mut options, args).await,
+        },
         Commands::Hardware(args) => match &args.command {
             HardwareCommands::Commission(args) => {
                 hardware::cmd_commission(&mut options, args).await
@@ -429,6 +434,8 @@ mod cli_assert {
             onerom_cli::hint::force_pin_low(pin),
             onerom_cli::hint::select_slot_allowing(1, "--allow-mismatch"),
             onerom_cli::hint::select_slot_allowing(1, "--allow-overwrite"),
+            onerom_cli::hint::program_firmware("firmware.bin"),
+            onerom_cli::hint::lab_program("lab.bin"),
         ];
         #[cfg(feature = "airfrog")]
         built.push(onerom_cli::hint::airfrog_reboot_stopped("airfrog.local"));

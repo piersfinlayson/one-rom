@@ -2,6 +2,28 @@
 
 All notable changes between versions are documented in this file.
 
+## v0.8.3
+
+In detail:
+- CLI:
+  - Add `lab program` which programs a One ROM with One ROM Lab.
+  - Fix: `program` failed to program an L image onto an L board with One ROM Lab on it. `inspect info` now displays the board size while Lab is stopped.
+- Studio:
+  - Fix: flashing an L image onto an L board with One ROM Lab on it failed.
+- Lab:
+  - `scripts/flash.sh` now programs Lab with `onerom lab program` because `picotool load` fails on L boards.
+
+To test:
+- Studio USB: flash an L image to a stopped Lab L board.
+- Studio probe: flash an L image to a stopped Lab L board.
+- Studio: flash an image for another board. It should fail.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.7.1
+- CLI bin 0.7.1
+- Studio 0.2.8
+
 ## v0.8.2 - 2026-12-10
 
 Headline changes in this release:

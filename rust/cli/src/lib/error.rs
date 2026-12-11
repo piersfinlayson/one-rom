@@ -349,9 +349,24 @@ pub enum Error {
     FirmwareValidation(String),
 
     #[error(
-        "Cannot program {0} because it is One ROM Lab firmware.\n  onerom program only programs One ROM firmware."
+        "{0} is One ROM Lab firmware.\n  Use '{lab}'.",
+        lab = hint::lab_program(.0)
     )]
     LabFirmware(String),
+
+    #[error(
+        "{0} is One ROM firmware.\n  Use '{program}'.",
+        program = hint::program_firmware(.0)
+    )]
+    OneRomFirmware(String),
+
+    /// `reason` is the Lab parser's, `None` where this build doesn't recognise
+    /// the file's firmware.
+    #[error("{file} isn't valid One ROM Lab firmware.{}", reason_line(.reason))]
+    NotLabFirmware {
+        file: String,
+        reason: Option<String>,
+    },
 
     #[error("Failed to stop device, cannot proceed.\n  This is likely a bug.  Please report it.")]
     DeviceStillRunning,

@@ -12,9 +12,9 @@ use nusb::DeviceInfo;
 use onerom_app::device_board_size;
 use onerom_config::hw::{Board, BoardSize};
 use onerom_config::mcu::{Rp235xChipId, RpVariant, Variant};
-use onerom_fw_parser::{ParseError, ParsedDevice};
+use onerom_fw_parser::{ParseError, ParsedDevice, Parser, Reader};
 use onerom_gen::FlashChips;
-use onerom_lab_parser::Lab;
+use onerom_lab_parser::{Lab, LabParser};
 use onerom_metadata::{
     MAX_SERIAL_NUMBER_LEN, MaybeKnown, OneromBoardSize, USB_BOOTLOADER_PID, USB_BOOTLOADER_VID,
 };
@@ -24,7 +24,9 @@ use wildmatch::WildMatch;
 use crate::Options;
 use crate::error::Error;
 use crate::otp::Commissioning;
-use crate::usb::{enumerate_devices, enumerate_devices_and_skipped, serial_not_found};
+use crate::usb::{
+    FLASH_BASE, RAM_BASE, enumerate_devices, enumerate_devices_and_skipped, serial_not_found,
+};
 #[cfg(feature = "airfrog")]
 use airfrog_client::Airfrog;
 
@@ -60,6 +62,47 @@ pub enum Firmware {
     OneRom(ParsedDevice),
     /// One ROM Lab.
     Lab(Lab),
+}
+
+impl Firmware {
+    /// The board the firmware is for.
+    pub fn board(&self) -> Option<Board> {
+        match self {
+            Self::OneRom(onerom) => onerom.get_board(),
+            Self::Lab(lab) => lab_hw_rev(lab).and_then(Board::try_from_str),
+        }
+    }
+}
+
+/// Why [`parse_firmware`] failed.
+#[derive(Debug)]
+pub enum FirmwareParseError {
+    /// This build doesn't recognise the firmware. Holds the One ROM parser's
+    /// reasons.
+    Unrecognised(Vec<ParseError>),
+    /// The firmware is One ROM Lab and Lab's parser failed.
+    Lab(String),
+}
+
+/// Parses the firmware `reader` reads, on a device or in an image file. The
+/// firmware type in `onerom_info_t` selects the parser.
+pub async fn parse_firmware<R: Reader>(reader: &mut R) -> Result<Firmware, FirmwareParseError> {
+    let parsed = Parser::with_base_flash_address(reader, FLASH_BASE, RAM_BASE)
+        .parse_device()
+        .await;
+    if matches!(parsed, ParsedDevice::Lab) {
+        let lab = LabParser::new(reader)
+            .parse()
+            .await
+            .map_err(FirmwareParseError::Lab)?;
+        Ok(Firmware::Lab(lab))
+    } else if parsed.is_recognised() {
+        Ok(Firmware::OneRom(parsed))
+    } else {
+        Err(FirmwareParseError::Unrecognised(
+            parsed.parse_errors().to_vec(),
+        ))
+    }
 }
 
 /// How the CLI reaches a device.
@@ -308,10 +351,7 @@ impl Device {
     /// The board the device's firmware is for. One ROM's metadata or a Lab's
     /// structures hold it.
     pub fn firmware_board(&self) -> Option<Board> {
-        match self.firmware.as_ref()? {
-            Firmware::OneRom(onerom) => onerom.get_board(),
-            Firmware::Lab(lab) => lab_hw_rev(lab).and_then(Board::try_from_str),
-        }
+        self.firmware.as_ref()?.board()
     }
 
     /// The board the device's current commissioning instance holds. `None`
@@ -392,7 +432,7 @@ impl Device {
 
     /// The board's size, from runtime info while One ROM runs and from OTP
     /// while it's stopped or where runtime info doesn't record it. `None` for
-    /// One ROM Lab and where neither could be read.
+    /// a running One ROM Lab and where neither could be read.
     pub fn board_size(&self) -> Option<MaybeKnown<OneromBoardSize>> {
         self.board_size
     }
@@ -457,15 +497,11 @@ fn lab_board_part(lab: &Lab) -> String {
 ///
 /// It's the size runtime info records where One ROM is running and records
 /// one. Otherwise it's the size `read_otp` reads from OTP. Where that read fails
-/// it's what runtime info records. It's `None` for One ROM Lab and where neither
-/// can be read.
+/// it's what runtime info records. It's `None` where neither can be read.
 pub async fn board_size(
     onerom: Option<&ParsedDevice>,
     read_otp: impl AsyncFnOnce() -> Option<OneromBoardSize>,
 ) -> Option<MaybeKnown<OneromBoardSize>> {
-    if matches!(onerom, Some(ParsedDevice::Lab)) {
-        return None;
-    }
     let runtime = onerom.and_then(ParsedDevice::runtime_board_size);
     device_board_size(runtime, || read_otp()).await
 }
@@ -690,14 +726,14 @@ mod tests {
         assert_eq!(board_size(None, async || None).await, None);
     }
 
-    /// One ROM Lab doesn't have a board size, so OTP isn't read.
+    /// A board holding One ROM Lab has the size OTP configures.
     #[tokio::test]
-    async fn one_rom_lab_doesnt_have_a_size() {
+    async fn a_board_holding_lab_has_its_otp_size() {
         let size = board_size(Some(&ParsedDevice::Lab), async || {
-            panic!("OTP read for One ROM Lab")
+            Some(OneromBoardSize::BoardSizeL)
         })
         .await;
-        assert_eq!(size, None);
+        assert_eq!(size, Some(MaybeKnown::Known(OneromBoardSize::BoardSizeL)));
     }
 
     #[test]
