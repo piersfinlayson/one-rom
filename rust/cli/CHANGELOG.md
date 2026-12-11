@@ -4,6 +4,8 @@
 
 - Add `lab program` which programs a One ROM with One ROM Lab.
 - Fix: `program` failed to program an L image onto an L board with One ROM Lab on it. `inspect info` now displays the board size while Lab is stopped.
+- The CLI is now published to crates.io as `onerom`. The `onerom-cli` crate is now just the client library.
+    - To install the CLI from cargo use `cargo install onerom`.
 
 ## v0.7.0 - 2026-12-10
 

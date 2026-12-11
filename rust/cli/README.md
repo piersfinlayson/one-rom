@@ -19,15 +19,12 @@ To build the Windows artifacts you need a Windows build machine — see
 
 ## Releasing
 
-`onerom-cli` has two release channels:
+The CLI has two release channels:
 
 - **The `onerom` binary** — cross-platform CLI artifacts distributed via
   https://onerom.org/cli and tagged `cli-vX.Y.Z`. Steps below.
-- **The `onerom-cli` library crate** — published to crates.io as part of the
-  main One ROM release (see [RELEASE.md](/RELEASE.md)). Studio and other
-  applications build on this library, so it is published consistently alongside
-  its dependencies (`onerom-app`, `onerom-config`, `onerom-fw`, `onerom-gen`,
-  `onerom-fw-parser`, `onerom-metadata`).
+- **The `onerom` crate** — published to crates.io with the main One ROM release
+  (see [RELEASE.md](/RELEASE.md)).
 
 ### Binary release
 

@@ -1890,7 +1890,7 @@ mod tests {
     }
 
     /// Print every shape the table takes, for eyeballing:
-    /// `cargo test -p onerom-cli --bin onerom show_gpio_table -- --nocapture`.
+    /// `cargo test -p onerom --bin onerom show_gpio_table -- --nocapture`.
     #[test]
     fn show_gpio_table() {
         // Mixed categories, so every rendering of the use column appears.

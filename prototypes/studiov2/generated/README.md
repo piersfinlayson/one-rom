@@ -57,7 +57,7 @@ as `onerom-cli`'s own error in the words the CLI would have used.
 
 **They are not calls into the CLI.** They are re-implementations here, because
 every `cmd_*` lives in the CLI's binary and nothing outside it can call one.
-`rust/cli/src/lib/` holds device primitives, not commands.
+`rust/cli-lib/src/` holds device primitives, not commands.
 
 That is a limit of this prototype rather than of generating panes. It cannot
 edit the CLI so it re-implemented those commands and found them by matching on

@@ -3,6 +3,7 @@
 members = [
     "app",
     "cli",
+    "cli-lib",
     "config",
     "database",
     "doc-gen",
@@ -33,6 +34,7 @@ members = [
 default-members = [
     "app",
     "cli",
+    "cli-lib",
     "config",
     "database",
     "fw",
@@ -63,7 +65,7 @@ wildcard_enum_match_arm = "warn"
 
 [workspace.dependencies]
 onerom-app = { path="app", version="0.5.1" }
-onerom-cli = { path="cli", version="0.7.1" }
+onerom-cli = { path="cli-lib", version="0.7.1", default-features=false }
 onerom-config = { path="config", version="0.7.2" }
 onerom-database = { path="database", version="0.1.2" }
 onerom-fw = { path="fw", version="0.5.0" }

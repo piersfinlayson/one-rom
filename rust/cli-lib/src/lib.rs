@@ -2,11 +2,29 @@
 //
 // MIT License
 
-//! One ROM CLI library.
+//! The client library for One ROM. It finds, reads and programs One ROMs over
+//! USB or via Airfrog. The [`onerom`](https://crates.io/crates/onerom) CLI and
+//! One ROM Studio are built on it.
 //!
-//! Implements the logic behind each CLI command. The binary in main.rs
-//! handles argument parsing and output formatting; this library owns
-//! everything in between.
+//! # Finding a One ROM
+//!
+//! - [`device::select_device`] returns a connected One ROM as a [`Device`].
+//! - [`scan::scan`] lists every connected One ROM.
+//!
+//! # Programming
+//!
+//! 1. Build the image with `onerom-gen` and `onerom-app`.
+//! 2. Pass it to [`flash::plan_write`].
+//! 3. Pass the plan it returns to [`usb::flash_program`].
+//!
+//! The CLI's
+//! [`program`](https://github.com/piersfinlayson/one-rom/blob/main/rust/cli/src/program.rs)
+//! command is a full example.
+//!
+//! # Other commands
+//!
+//! - [`read_back::read_back`] reads a One ROM's configuration and ROM images.
+//! - [`usb`] contains the rest, for example reboot, LEDs and GPIOs.
 
 use clap::ValueEnum;
 
@@ -36,7 +54,6 @@ pub mod slot;
 pub mod usb;
 
 #[cfg(test)]
-#[path = "../test_keys.rs"]
 mod test_keys;
 
 pub use device::{Device, DeviceState, Firmware, Link};

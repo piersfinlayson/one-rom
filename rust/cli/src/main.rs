@@ -35,6 +35,7 @@ mod test_board;
 // Some of it is used only by the library's tests.
 #[cfg(test)]
 #[allow(dead_code)]
+#[path = "../../cli-lib/src/test_keys.rs"]
 mod test_keys;
 mod update;
 mod utils;

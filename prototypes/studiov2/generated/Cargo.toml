@@ -19,7 +19,7 @@ studiov2-commands = { workspace = true }
 # The crates that own the values an option's source names: boards and chip
 # types, pins, colours and plugin types.
 onerom-config = { path = "../../../rust/config" }
-onerom-cli = { path = "../../../rust/cli" }
+onerom-cli = { path = "../../../rust/cli-lib" }
 # The crates behind the commands this build actually runs: the image
 # conversions and transforms, and the chip fit figures.
 onerom-gen = { path = "../../../rust/gen" }

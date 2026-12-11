@@ -93,7 +93,7 @@ def git(root, *args):
 # -------------------------------------------------------------- versions --
 
 def cli_version(root):
-    """The onerom-cli crate version."""
+    """The onerom crate version."""
     text = (root / "rust/cli/Cargo.toml").read_text()
     match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
     if not match:
@@ -472,7 +472,7 @@ def main():
 
     # A version source is the release cycle a document follows, so selecting one
     # selects the documents that ship with it.  The CLI manual moves with the
-    # onerom-cli crate and the chip references with the firmware, and the two
+    # onerom crate and the chip references with the firmware, and the two
     # release separately - building the whole set from either would republish
     # documents whose version had not moved.
     documents_to_build = config["documents"]

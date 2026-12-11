@@ -126,11 +126,11 @@ commit them with the change.
 ## 4. Did it work?
 
 Look for the chip in [`docs/COMPATIBILITY.md`](/docs/COMPATIBILITY.md), or ask
-the CLI — `cargo run -p onerom-cli --bin onerom -- firmware chips --board
-fire-24-e`.  If it is listed, that is the whole job.  Check the flash cost while
-you are there with `layout --check`: an image several times the chip's own size
-is normal where a board's routing puts an unrelated signal inside the chip's
-address range, but it is worth knowing.
+the CLI — `cargo run -p onerom -- firmware chips --board fire-24-e`.  If it is
+listed, that is the whole job.  Check the flash cost while you are there with
+`layout --check`: an image several times the chip's own size is normal where a
+board's routing puts an unrelated signal inside the chip's address range, but it
+is worth knowing.
 
 ## 5. When it does not appear
 

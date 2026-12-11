@@ -46,7 +46,7 @@ height = "279mm"
 
 # Where a document's version comes from, and how the cover names it.  A
 # document is versioned as the thing it documents, not as the repository: the
-# CLI manual tracks the onerom-cli crate, the chip references track the
+# CLI manual tracks the onerom crate, the chip references track the
 # firmware.  {version} is substituted at build time.
 [version_sources.cli]
 label = "One ROM CLI v{version}"

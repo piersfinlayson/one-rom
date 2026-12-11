@@ -8,6 +8,8 @@ In detail:
 - CLI:
   - Add `lab program` which programs a One ROM with One ROM Lab.
   - Fix: `program` failed to program an L image onto an L board with One ROM Lab on it. `inspect info` now displays the board size while Lab is stopped.
+  - The CLI is now published to crates.io as `onerom`. The `onerom-cli` crate is now just the client library.
+    - To install the CLI from cargo use `cargo install onerom`.
 - Studio:
   - Fix: flashing an L image onto an L board with One ROM Lab on it failed.
 - Lab:
@@ -21,6 +23,7 @@ To test:
 To publish:
 - Rust crates (in dependency order):
   - onerom-cli 0.7.1
+  - onerom 0.7.1
 - CLI bin 0.7.1
 - Studio 0.2.8
 

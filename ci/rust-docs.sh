@@ -17,6 +17,9 @@ EMU_BOARD=fire-24-a
 echo "Generating documentation for onerom-app..."
 RUSTDOCFLAGS="-D warnings" cargo doc -p onerom-app --no-deps
 
+echo "Generating documentation for onerom..."
+RUSTDOCFLAGS="-D warnings" cargo doc -p onerom --no-deps
+
 echo "Generating documentation for onerom-cli..."
 RUSTDOCFLAGS="-D warnings" cargo doc -p onerom-cli --no-deps
 

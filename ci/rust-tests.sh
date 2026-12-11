@@ -64,6 +64,9 @@ cargo test -p onerom-app -- --ignored
 echo "Testing onerom-cli..."
 cargo test -p onerom-cli
 
+echo "Testing onerom..."
+cargo test -p onerom
+
 echo "Testing onerom-config..."
 cargo test -p "$ONEROM_CONFIG"
 

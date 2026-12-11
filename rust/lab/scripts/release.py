@@ -86,7 +86,7 @@ def build_onerom():
     """
     rust_dir = ROOT / 'rust'
     print("Building this tree's onerom CLI...")
-    run(['cargo', 'build', '-p', 'onerom-cli'], rust_dir)
+    run(['cargo', 'build', '-p', 'onerom'], rust_dir)
     metadata = run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], rust_dir)
     return Path(json.loads(metadata.stdout)['target_directory']) / 'debug' / 'onerom'
 
