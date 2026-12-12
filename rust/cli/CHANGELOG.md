@@ -1,5 +1,12 @@
 # CLI Changelog
 
+## v0.7.1 - unreleased
+
+- Add `--transform` and `--size-handling` to `update slot`.
+- Fix: the byte-order warning from `update slot` referred to `transform=swap_bytes`, which `update slot` didn't have an option for. It now refers to `--transform swap_bytes`.
+- Fix: after a live write, `peek`, `poke` and `control poke live` failed with "This operation cannot be performed as the ROM type is unknown" until One ROM restarted. The ROM type is now read from the slot One ROM booted with.
+- Fix: onerom-cli from crates.io failed to build on Windows because the crate didn't contain its icon.
+
 ## v0.7.0 - 2026-12-10
 
 - `control select` switches the slot One ROM serves while it runs, over USB or Airfrog. It requires firmware 0.8.2 and USB plugin 0.3.4.

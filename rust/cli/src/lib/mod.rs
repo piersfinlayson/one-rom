@@ -21,10 +21,12 @@ pub mod fetch;
 pub mod gpio;
 pub mod hint;
 pub mod image;
+pub mod live;
 pub mod otp;
 pub mod picobootx;
 pub mod pin;
 pub mod plugin;
+pub mod program;
 pub mod ram_log;
 pub mod read_back;
 pub mod release;
@@ -32,6 +34,7 @@ pub mod reset;
 pub mod scan;
 pub mod signing;
 pub mod slot;
+pub mod update;
 pub mod usb;
 
 #[cfg(test)]
@@ -54,6 +57,7 @@ pub enum LogLevel {
     Trace,
 }
 
+#[derive(Default)]
 pub struct Options {
     pub verbose: bool,
     pub log_level: LogLevel,

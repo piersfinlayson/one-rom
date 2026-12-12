@@ -23,6 +23,7 @@ use onerom_config::mcu::Variant;
 use onerom_fw::net::Releases;
 use onerom_fw_parser::readers::MemoryReader;
 use onerom_fw_parser::{Parser, SDRR_INFO_FW_OFFSET};
+use onerom_gen::SizeHandling;
 use onerom_metadata::{
     FIRMWARE_RELEASE, ONEROM_INFO_MAJOR_VERSION_OFFSET, ONEROM_INFO_MINOR_VERSION_OFFSET,
     ONEROM_INFO_PATCH_VERSION_OFFSET,
@@ -37,9 +38,9 @@ use crate::test_board::{
 };
 use crate::update::{
     Command, add_slots, boot_slot_line, boot_slot_value, build_failure, check_recovered,
-    clone_config, firmware_change, plugin_changes, plugin_config, read_source, replace_rom,
-    source_error,
+    clone_config, plugin_config, read_source, source_error,
 };
+use onerom_cli::update::{SlotImage, firmware_change, plugin_changes, replace_rom};
 
 async fn read_back() -> ReadBack {
     let image = image_2364_sets(Board::Fire24F, &["single", "single", "banked"], &[]).await;
@@ -299,6 +300,7 @@ async fn verbose_reused_slots() {
         false,
         &NoFetch,
         |_| Ok(()),
+        onerom_cli::byte_order::reporter(options.verbose),
     )
     .await
     .unwrap();
@@ -334,7 +336,15 @@ async fn an_undersized_image() {
     let dir = tempfile::tempdir().unwrap();
     let kernal = dir.path().join("kernal.bin");
     std::fs::write(&kernal, [0; IMAGE_2364 / 2]).unwrap();
-    let config = replace_rom(&read_back().await, 1, None, &kernal.to_string_lossy()).unwrap();
+    let config = replace_rom(
+        &read_back().await,
+        1,
+        None,
+        SlotImage::File(&kernal.to_string_lossy()),
+        &[],
+        SizeHandling::None,
+    )
+    .unwrap();
     let version = FirmwareVersion::new(0, 8, 0, 0);
     let e = build_failure(Command::Update, &config, version, Board::Fire24F).await;
     let prefix = format!("{}/", dir.path().display());

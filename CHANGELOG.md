@@ -2,6 +2,20 @@
 
 All notable changes between versions are documented in this file.
 
+## v0.8.3 - unreleased
+
+In detail:
+- CLI:
+  - Add `--transform` and `--size-handling` to `update slot`.
+  - Fix: the byte-order warning from `update slot` referred to `transform=swap_bytes`, which `update slot` didn't have an option for. It now refers to `--transform swap_bytes`.
+  - Fix: after a live write, `peek`, `poke` and `control poke live` failed with "This operation cannot be performed as the ROM type is unknown" until One ROM restarted. The ROM type is now read from One ROM's boot slot.
+  - Fix: onerom-cli from crates.io failed to build on Windows because the crate was missing the icon.
+  
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.7.1
+- CLI bin 0.7.1
+
 ## v0.8.2 - 2026-12-10
 
 Headline changes in this release:

@@ -56,7 +56,7 @@ This One ROM CLI manual covers:
 - **Problems** — symptoms and their fixes, including [recovering a bricked One
   ROM](#recovering-a-bricked-one-rom).
 
-> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.7.0<!--[/]-->. Board,
+> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.7.1<!--[/]-->. Board,
 > chip and plugin lists shown in examples are illustrative — the set your build
 > supports may differ. Run `onerom --version` to check your version, and
 > `onerom board list` / `onerom chips` for the definitive lists your build knows
@@ -2075,6 +2075,8 @@ onerom update slot --slot 3 --chip 1 --image char.bin
 | `--slot <INDEX>` | Slot being updated. For slot numbering see [`onerom inspect slots`](#inspect-slots). Required. |
 | `--chip <INDEX>` | Chip to replace in a slot with multiple chips. Chips are numbered from 0. |
 | `--image <FILE>` | ROM image file or http(s) URL. Required. |
+| `--transform <LIST>` | Transform the ROM image. See [Image transforms](#image-transforms). |
+| `--size-handling <HANDLING>` | `none` (default), `duplicate` (or `dup`), `truncate` (or `trunc`), `pad`. |
 | `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
 
 ### update add-slot

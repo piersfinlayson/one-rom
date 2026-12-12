@@ -330,14 +330,20 @@ impl Device {
         self.onerom()?.active_slot_index().map(|i| i as u8)
     }
 
-    /// Returns (rom type label, rom size in bytes) for the ROM in the slot the
-    /// device reports as served, if the device is running and reports one.
-    /// Neutral across SDRR and schema devices.
+    /// Returns (rom type label, rom size in bytes) for the ROM being served, if
+    /// the device is running. With runtime info they come from
+    /// `current_rom_slot`, the slot One ROM booted with. Without it they come
+    /// from the flash slot the device reports as served.
     fn active_rom_facts(&self) -> Option<(String, usize)> {
         if !self.is_running() {
             return None;
         }
-        let slot = self.onerom()?.slots().find(|s| s.active)?;
+        let onerom = self.onerom()?;
+        if let Some(schema) = onerom.as_schema() {
+            let rom = schema.runtime()?.current_rom_slot.as_ref()?.roms.first()?;
+            return Some((rom.rom_type.clone(), rom.chip_size as usize));
+        }
+        let slot = onerom.slots().find(|s| s.active)?;
         let rom = slot.roms().next()?;
         Some((rom.rom_type.into_owned(), rom.size))
     }
