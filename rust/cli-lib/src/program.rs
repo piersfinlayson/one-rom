@@ -23,8 +23,9 @@ use onerom_gen::{
 
 use crate::byte_order::{SlotCheck, check_slots};
 use crate::device::select_device_by_chip_id;
-use crate::error::{image_problem_warning, plan_error};
-use crate::otp::{PicobootOtp, check_board};
+use crate::error::image_problem_warning;
+use crate::flash::plan_write;
+use crate::otp::PicobootOtp;
 use crate::plugin::{PluginNote, ResolvedPlugin, check_config_plugins, resolve_config_plugins};
 use crate::usb::{FLASH_BASE, RebootArgs, flash_program, flash_read, reboot};
 use crate::{Device, DeviceState, Error, Options};
@@ -333,28 +334,27 @@ pub fn verify_line(addr: u32, data: &[u8]) -> String {
 
 /// Flashes `data` and reads it back where `verify`. `image_board` is the
 /// board the image is for. `force` programs a board commissioned as another
-/// board. A refused image leaves the One ROM as it was.
+/// board. `stopped` is whether the caller stopped the device. A refused image
+/// leaves the device as it was.
 pub async fn flash_device(
     options: &mut Options,
     data: &[u8],
     image_board: Option<Board>,
     force: bool,
     verify: bool,
+    stopped: bool,
 ) -> Result<(), Error> {
-    let stopped = reboot_to_stopped(options, &[DeviceState::Running]).await?;
+    let stopped = reboot_to_stopped(options, &[DeviceState::Running]).await? || stopped;
 
     let device = options.device.as_ref().unwrap();
-    if let Err(e) = check_commissioned_board(device, image_board, force).await {
-        return restart(options, stopped, Err(e)).await;
-    }
-    // The stopped One ROM's size comes from OTP through the bootloader.
-    let chips = device.flash_chips();
-    let plan = match FlashPlan::new(data, &chips) {
+    // The stopped board's size comes from OTP through the bootloader.
+    let plan = plan_write(data, image_board, device.board_size(), force, async || {
+        read_commissioned_board(device).await
+    })
+    .await;
+    let plan = match plan {
         Ok(plan) => plan,
-        Err(e) => {
-            let error = plan_error(e, data.len(), device.board_size());
-            return restart(options, stopped, Err(error)).await;
-        }
+        Err(e) => return restart(options, stopped, Err(e)).await,
     };
     // After the board and size checks, since a refused image isn't written.
     println!("Programming device - DO NOT DISCONNECT");
@@ -448,30 +448,20 @@ pub async fn restart(
     }
 }
 
-/// Refuses to program a commissioned board with an image for another board
-/// unless `force`.
-///
-/// An image without a board isn't checked. Where OTP can't be read it warns and
-/// goes ahead.
-async fn check_commissioned_board(
-    device: &Device,
-    image_board: Option<Board>,
-    force: bool,
-) -> Result<(), Error> {
-    let Some(image_board) = image_board else {
-        return Ok(());
-    };
+/// The board `device` is commissioned as, `None` where it isn't commissioned.
+/// Where OTP can't be read it warns that the board isn't checked.
+async fn read_commissioned_board(device: &Device) -> Option<String> {
     let area = match PicobootOtp::open(device).await {
         Ok(mut otp) => read_commissioning(&mut otp).await.map_err(Error::from),
         Err(e) => Err(e),
     };
     match area {
-        Ok(area) => check_board(area.current().and_then(|i| i.board()), image_board, force),
+        Ok(area) => area.current()?.board().map(str::to_string),
         Err(e) => {
             eprintln!(
                 "Warning: Commissioning information couldn't be read so unable to check whether the board type matches version being programmed\n  {e}"
             );
-            Ok(())
+            None
         }
     }
 }

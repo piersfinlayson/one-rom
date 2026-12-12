@@ -1,7 +1,11 @@
 # CLI Changelog
 
-## v0.7.1 - unreleased
+## v0.7.1
 
+- Add `lab program` which programs a One ROM with One ROM Lab.
+- Fix: `program` failed to program an L image onto an L board with One ROM Lab on it. `inspect info` now displays the board size while Lab is stopped.
+- The CLI is now published to crates.io as `onerom`. The `onerom-cli` crate is now just the client library.
+    - To install the CLI from cargo use `cargo install onerom`.
 - Add `--transform` and `--size-handling` to `update slot`.
 - Fix: the byte-order warning from `update slot` referred to `transform=swap_bytes`, which `update slot` didn't have an option for. It now refers to `--transform swap_bytes`.
 - Fix: after a live write, `peek`, `poke` and `control poke live` failed with "This operation cannot be performed as the ROM type is unknown" until One ROM restarted. The ROM type is now read from the slot One ROM booted with.

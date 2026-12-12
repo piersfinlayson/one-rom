@@ -554,7 +554,7 @@ fn refused_keys() {
 /// and a test's stdin is the terminal `cargo test` runs in. Run it with stdin
 /// from /dev/null:
 ///
-///   cargo test -p onerom-cli --bin onerom review::commission::no_pin -- --ignored --nocapture < /dev/null
+///   cargo test -p onerom --bin onerom review::commission::no_pin -- --ignored --nocapture < /dev/null
 #[tokio::test]
 #[ignore]
 async fn no_pin_without_a_terminal() {

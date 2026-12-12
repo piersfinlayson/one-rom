@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 const ARGS: &str = "../../../rust/cli/src/args";
 
 /// Where `LogLevel` is declared - a `ValueEnum` a global option takes.
-const LOG_LEVEL: &str = "../../../rust/cli/src/lib/mod.rs";
+const LOG_LEVEL: &str = "../../../rust/cli-lib/src/lib.rs";
 
 /// Where `FileFormat` is declared - the value set behind `image convert`.
 const FILE_FORMAT: &str = "../../../rust/gen/src/image.rs";

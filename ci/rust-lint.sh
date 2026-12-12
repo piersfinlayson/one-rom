@@ -29,6 +29,7 @@ cargo fmt --all -- --check
 echo "Running clippy (host crates)..."
 cargo clippy \
     -p onerom-app \
+    -p onerom \
     -p onerom-cli \
     -p "$ONEROM_CONFIG" \
     -p onerom-database \
@@ -51,9 +52,10 @@ cargo clippy \
     -p schema-gen \
     --all-targets -- -D warnings
 
-# The host pass builds onerom-cli with its default features, Airfrog included.
-echo "Running clippy (onerom-cli without Airfrog)..."
-cargo clippy -p onerom-cli --no-default-features --all-targets -- -D warnings
+# The host pass builds onerom and onerom-cli with their default features,
+# Airfrog included.
+echo "Running clippy (onerom and onerom-cli without Airfrog)..."
+cargo clippy -p onerom -p onerom-cli --no-default-features --all-targets -- -D warnings
 
 # onerom-fw-tester embeds the firmware emulator, so it needs CONFIG/BOARD, and
 # onerom-rbcp-tester links against onerom-fw-tester's library.  onerom-plugin-tester

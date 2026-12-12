@@ -37,7 +37,7 @@ set -euo pipefail
 REPO="piersfinlayson/one-rom"
 
 # The manufacturer and signing key of every community signing request.
-# onerom-cli declares both, and a test there checks these copies.
+# onerom declares both, and a test there checks these copies.
 MANUFACTURER="onerom.org"
 KEY_ID=2
 
@@ -47,7 +47,7 @@ KEY_ID=2
 MIN_CLI_VERSION="0.6.0"
 
 # The issue form's labels. GitHub writes each field's value beneath its label
-# in an issue's body. A test in onerom-cli checks them against the form.
+# in an issue's body. A test in onerom checks them against the form.
 CHIP_ID_LABEL="Chip ID"
 BOARD_LABEL="Board type"
 SIZE_LABEL="Board size"

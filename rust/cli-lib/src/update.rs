@@ -275,7 +275,15 @@ pub async fn build(
 /// Programs `rebuilt` onto the selected One ROM and reboots it into running
 /// mode. The selected One ROM is then the rebooted One ROM.
 pub async fn program(options: &mut Options, rebuilt: Rebuilt) -> Result<(), Error> {
-    flash_device(options, &rebuilt.data, rebuilt.board, rebuilt.force, false).await?;
+    flash_device(
+        options,
+        &rebuilt.data,
+        rebuilt.board,
+        rebuilt.force,
+        false,
+        false,
+    )
+    .await?;
     reboot_and_rescan(options, &RebootArgs::running(false, false)).await?;
     println!("Programming complete");
     Ok(())

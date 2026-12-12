@@ -772,6 +772,7 @@ hardware take them; each command's own entry below states what it accepts, and
 | [`update`](#update) | Persistent device modifications | Yes |
 | [`clone`](#clone) | Copy a One ROM or firmware file to another One ROM | Yes |
 | [`hardware`](#hardware) | Commission and check a One ROM's hardware | Varies |
+| [`lab`](#lab) | Manage One ROM Lab | Yes |
 | [`image`](#image) | ROM image file manipulation | No |
 | [`firmware`](#firmware) | Build, inspect and manage firmware binaries | Varies |
 | [`plugin`](#plugin) | List available plugins | No |
@@ -2507,6 +2508,23 @@ Commissioned: yes
   Signature:    verified
 Commissioning information valid
 ```
+
+---
+
+## lab
+
+### lab program
+
+Flash [One ROM Lab](/rust/lab/README.md) firmware to a connected One ROM.
+
+```
+onerom lab program --firmware onerom-lab-fire-40-a-0.4.2.bin
+```
+
+| Option | Description |
+|---|---|
+| `--firmware <FILE>` (alias `--fw`) | One ROM Lab firmware file. Required. |
+| `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
 
 ---
 

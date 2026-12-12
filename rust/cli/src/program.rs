@@ -20,7 +20,7 @@ use onerom_cli::slot::{
     self, GlobalConfig, check_slot_confirmations, save_config, saved_config_json,
 };
 use onerom_cli::usb::{RebootArgs, reboot};
-use onerom_cli::{Error, Options};
+use onerom_cli::{DeviceState, Error, Firmware, Options};
 use onerom_fw_parser::ParsedDevice;
 use onerom_metadata::GPIO_RESET_DEFAULT_HOLD_MS;
 
@@ -261,6 +261,121 @@ pub async fn cmd_program(
     validate_program_args(args)?;
     check_device(options, args, false)?;
 
+    // A running Lab refuses OTP reads, so it's stopped before the board and
+    // its size are read.
+    let mut stopped = stop_running_lab(options).await?;
+    let Prepared {
+        board,
+        data,
+        image,
+        reset_host,
+        reboot_args,
+    } = match prepare(options, args).await {
+        Ok(prepared) => prepared,
+        Err(e) => return restart(options, stopped, Err(e)).await,
+    };
+
+    loop {
+        if let Some(out) = &args.output
+            && let Err(e) = write_firmware_file(out, &data)
+        {
+            return restart(options, stopped, Err(e)).await;
+        }
+
+        flash_device(
+            options,
+            &data,
+            image.get_board(),
+            args.force,
+            args.verify,
+            stopped,
+        )
+        .await?;
+        stopped = false;
+
+        reboot_and_rescan(options, &reboot_args).await?;
+        println!("Programming complete");
+
+        if args.scan_slots {
+            if let Some(device) = options.device.as_ref() {
+                println!("Reading device after programming...");
+                crate::inspect::output_slot_info(device, options, "", &[])
+                    .await
+                    .inspect_err(|_| log::error!("Failed to read slots after programming"))?;
+            } else {
+                eprintln!("Failed to read device after programming");
+                return Err(Error::NoDevice);
+            }
+        }
+
+        // Before --follow, which does not return until the user stops watching.
+        if let Some((pin, tolerance_confirmed)) = reset_host {
+            crate::control::pulse_reset(
+                options,
+                pin,
+                board.as_ref(),
+                GPIO_RESET_DEFAULT_HOLD_MS,
+                tolerance_confirmed,
+            )
+            .await?;
+        }
+
+        if args.follow {
+            let device = options.device.as_ref().ok_or(Error::NoDevice)?;
+            crate::monitor::follow(device, None, options.verbose).await?;
+        }
+
+        if !args.batch {
+            break;
+        }
+
+        println!("Press any key to program next device, q to exit...");
+        let key = crate::utils::read_char()?;
+        if key.code == crossterm::event::KeyCode::Char('q') {
+            println!("Exiting batch programming mode");
+            break;
+        }
+
+        // Try and get a new device
+        match onerom_cli::device::select_device(None, options).await {
+            Ok(device) => {
+                options.device = Some(device);
+            }
+            Err(e) => {
+                eprintln!("Error selecting next device for programming:\n  {e}");
+                println!("Exiting batch programming mode");
+                break;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// What `onerom program` flashes and how.
+struct Prepared {
+    board: Option<Board>,
+    data: Vec<u8>,
+    image: ParsedDevice,
+    reset_host: Option<(ResolvedPin, bool)>,
+    reboot_args: RebootArgs,
+}
+
+/// Stops the device where it's running One ROM Lab. Returns whether it did.
+async fn stop_running_lab(options: &mut Options) -> Result<bool, Error> {
+    let lab = options
+        .device
+        .as_ref()
+        .is_some_and(|device| matches!(device.firmware, Some(Firmware::Lab(_))));
+    if !lab {
+        return Ok(false);
+    }
+    reboot_to_stopped(options, &[DeviceState::Running]).await
+}
+
+/// Resolves the board and gets the image `onerom program` flashes, checking
+/// both. Nothing is written.
+async fn prepare(options: &Options, args: &args::program::ProgramArgs) -> Result<Prepared, Error> {
     // Board must be resolved before acquire_program_image so it is available
     // for chip type validation when parsing --slot arguments.
     let board = resolve_board(options, &args.board)?;
@@ -334,70 +449,13 @@ pub async fn cmd_program(
         reboot_args.fast |= unmanageable;
     }
 
-    loop {
-        if let Some(out) = &args.output {
-            write_firmware_file(out, &data)?;
-        }
-
-        flash_device(options, &data, image.get_board(), args.force, args.verify).await?;
-
-        reboot_and_rescan(options, &reboot_args).await?;
-        println!("Programming complete");
-
-        if args.scan_slots {
-            if let Some(device) = options.device.as_ref() {
-                println!("Reading device after programming...");
-                crate::inspect::output_slot_info(device, options, "", &[])
-                    .await
-                    .inspect_err(|_| log::error!("Failed to read slots after programming"))?;
-            } else {
-                eprintln!("Failed to read device after programming");
-                return Err(Error::NoDevice);
-            }
-        }
-
-        // Before --follow, which does not return until the user stops watching.
-        if let Some((pin, tolerance_confirmed)) = reset_host {
-            crate::control::pulse_reset(
-                options,
-                pin,
-                board.as_ref(),
-                GPIO_RESET_DEFAULT_HOLD_MS,
-                tolerance_confirmed,
-            )
-            .await?;
-        }
-
-        if args.follow {
-            let device = options.device.as_ref().ok_or(Error::NoDevice)?;
-            crate::monitor::follow(device, None, options.verbose).await?;
-        }
-
-        if !args.batch {
-            break;
-        }
-
-        println!("Press any key to program next device, q to exit...");
-        let key = crate::utils::read_char()?;
-        if key.code == crossterm::event::KeyCode::Char('q') {
-            println!("Exiting batch programming mode");
-            break;
-        }
-
-        // Try and get a new device
-        match onerom_cli::device::select_device(None, options).await {
-            Ok(device) => {
-                options.device = Some(device);
-            }
-            Err(e) => {
-                eprintln!("Error selecting next device for programming:\n  {e}");
-                println!("Exiting batch programming mode");
-                break;
-            }
-        }
-    }
-
-    Ok(())
+    Ok(Prepared {
+        board,
+        data,
+        image,
+        reset_host,
+        reboot_args,
+    })
 }
 
 #[cfg(test)]
