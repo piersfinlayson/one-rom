@@ -1,6 +1,6 @@
 # CLI Changelog
 
-## v0.7.1
+## v0.7.1 - 2026-12-13
 
 - Add `lab program` which programs a One ROM with One ROM Lab.
 - Fix: `program` failed to program an L image onto an L board with One ROM Lab on it. `inspect info` now displays the board size while Lab is stopped.

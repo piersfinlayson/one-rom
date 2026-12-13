@@ -2,7 +2,7 @@
 
 All notable changes between versions are documented in this file.
 
-## v0.8.3
+## 2026-12-13
 
 In detail:
 - CLI:
@@ -18,11 +18,6 @@ In detail:
   - Fix: flashing an L image onto an L board with One ROM Lab on it failed.
 - Lab:
   - `scripts/flash.sh` now programs Lab with `onerom lab program` because `picotool load` fails on L boards.
-
-To test:
-- Studio USB: flash an L image to a stopped Lab L board.
-- Studio probe: flash an L image to a stopped Lab L board.
-- Studio: flash an image for another board. It should fail.
 
 To publish:
 - Rust crates (in dependency order):

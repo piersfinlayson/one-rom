@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.8
+## v0.2.8 - 2026-12-13
 
 - Fix: flashing an L image onto an L board with One ROM Lab on it failed.
 
