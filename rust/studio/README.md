@@ -15,13 +15,33 @@ Steps:
 
     Artifacts are placed in the `dist/` directory.
 
-2. Run the release script to upload the files and update the manifest - assumes you have the images.onerom.org github repo at ../../../one-rom-images:
+2. Tag the current commit in `one-rom` and push.  Tags are signed, so they
+    take a message:
+
+    ```bash
+    git tag -s -a studio-vX.Y.Z -m "One ROM Studio vX.Y.Z"
+    git push origin studio-vX.Y.Z
+    ```
+
+3. Copy a fine-grained GitHub token for `one-rom`, with Contents set to "Read and write", and log in with it:
+
+    ```bash
+    pbpaste | gh auth login -h github.com --with-token
+    ```
+
+4. Run the release script.  It uploads the files in `dist/` to the `studio-vX.Y.Z` GitHub release, with this version's section of [CHANGELOG.md](CHANGELOG.md) as its notes, and adds the release to the manifest - assumes you have the images.onerom.org github repo at ../../../one-rom-images:
 
     ```bash
     scripts/release.py --input-dir dist --output-dir ../../../one-rom-images
     ```
 
-3. Commit one-rom-images changes and push:
+5. Log out of GitHub:
+
+    ```bash
+    gh auth logout
+    ```
+
+6. Commit one-rom-images changes and push:
 
     ```bash
     cd ../../../one-rom-images
@@ -30,18 +50,9 @@ Steps:
     git push
     ```
 
-4. Tag the current commit in `one-rom` and push.  Tags are signed, so they
-    take a message:
+7. Check new releases appear at https://onerom.org/studio/
 
-    ```bash
-    cd ../one-rom
-    git tag -s -a studio-vX.Y.Z -m "One ROM Studio vX.Y.Z"
-    git push origin studio-vX.Y.Z
-    ```
-
-5. Check new releases appear at https://onerom.org/studio/
-
-6. Update the Studio manifest `one-rom-images/studio.json` with the latest version.
+8. Update the Studio manifest `one-rom-images/studio.json` with the latest version.
 
 ## Updating Mac Icons
 

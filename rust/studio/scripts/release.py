@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 
-# Script to generate One ROM Studio release manifest
+# Script to publish a One ROM Studio release
 #
 # This script processes a set of release files for One ROM Studio,
-# extracts version and target information, verifies consistency,
-# calculates SHA256 checksums, and updates the release manifest.
+# extracts version and target information, verifies consistency and
+# calculates SHA256 checksums.  It uploads the files to the studio-vX.Y.Z GitHub
+# release on piersfinlayson/one-rom, creating the release with --latest=false
+# and this version's section of CHANGELOG.md as its notes.  Then it adds the
+# release, with each file's download URL, to the manifest in the images
+# repository.
+#
+# The studio-vX.Y.Z tag must already be pushed.  It requires gh, logged in.  A run
+# that stops partway can be run again, and files already on the release are
+# checked rather than uploaded again.
 #
 # Usage:
 #   python release.py --input-dir <path_to_release_files> --output-dir <output_repo_root>
@@ -15,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from urllib.request import urlopen
@@ -31,6 +40,12 @@ EXPECTED_TARGETS = {
 }
 SCHEMA_SRC = "manifest/app-schema.json"
 SCHEMA_DEST = "studio/app-schema.json"
+REPO = "piersfinlayson/one-rom"
+CHANGELOG = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
+LOGIN = "pbpaste | gh auth login -h github.com --with-token"
+
+# Characters GitHub keeps unchanged in an uploaded file's name.
+SAFE_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 def error(msg):
     print(f"ERROR: {msg}", file=sys.stderr)
@@ -84,8 +99,79 @@ def fetch_manifest():
     except Exception as e:
         error(f"Could not fetch manifest from {MANIFEST_URL}: {e}")
 
+def gh(*args):
+    """Runs gh and returns its output.  Exits if gh fails."""
+    result = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        error(f"gh {' '.join(args)} failed:\n{result.stderr.strip()}")
+    return result.stdout
+
+def changelog_section(version):
+    """The text under the version's heading in CHANGELOG.md."""
+    lines, found = [], False
+    for line in CHANGELOG.read_text().splitlines():
+        words = line.split()
+        if words[:1] == ["##"]:
+            if found:
+                break
+            found = words[1:2] == [f"v{version}"]
+            continue
+        if found:
+            lines.append(line)
+    notes = "\n".join(lines).strip()
+    if not notes:
+        error(f"{CHANGELOG} has no v{version} section")
+    return notes
+
+def assets(release_id):
+    """The release's files on GitHub, by name."""
+    out = gh("api", "--paginate", f"repos/{REPO}/releases/{release_id}/assets?per_page=100",
+             "--jq", ".[] | {name, size, state, digest, url: .browser_download_url}")
+    return {a["name"]: a for a in map(json.loads, out.splitlines())}
+
+def upload(tag, title, notes, files):
+    """Uploads the files that aren't on the tag's release, creating the
+    release if it doesn't exist.  Checks every file on GitHub against its size
+    and SHA-256, and returns each file's download URL, by name."""
+    result = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/{tag}", "--jq", ".id"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        gh("release", "create", tag, "--repo", REPO, "--verify-tag",
+           "--latest=false", "--title", title, "--notes", notes)
+        print(f"Created release {tag}")
+    release_id = gh("api", f"repos/{REPO}/releases/tags/{tag}", "--jq", ".id").strip()
+
+    on_github = assets(release_id)
+    extra = sorted(set(on_github) - {f['filename'] for f in files})
+    if extra:
+        error(f"{tag}: files on GitHub that don't belong there: {', '.join(extra)}")
+
+    for f in files:
+        if f['filename'] in on_github:
+            continue
+        print(f"Uploading {f['filename']}")
+        gh("release", "upload", tag, str(f['filepath']), "--repo", REPO)
+
+    on_github = assets(release_id)
+    urls = {}
+    for f in files:
+        where = f"{tag}/{f['filename']}"
+        asset = on_github.get(f['filename'])
+        if asset is None:
+            error(f"{where}: not on GitHub after upload")
+        if asset["state"] != "uploaded":
+            error(f"{where}: state is {asset['state']}")
+        if asset["size"] != f['filepath'].stat().st_size:
+            error(f"{where}: {asset['size']} bytes on GitHub")
+        if asset.get("digest") != f"sha256:{f['sha256']}":
+            error(f"{where}: SHA-256 on GitHub is {asset.get('digest')}")
+        if not asset["url"].endswith("/" + f['filename']):
+            error(f"{where}: URL {asset['url']} doesn't end in the file's name")
+        urls[f['filename']] = asset["url"]
+    return urls
+
 def main():
-    parser = argparse.ArgumentParser(description='Generate One ROM Studio release manifest')
+    parser = argparse.ArgumentParser(description='Publish a One ROM Studio release')
     parser.add_argument('--input-dir', required=True, help='Directory containing release files')
     parser.add_argument('--output-dir', required=True, help='Output directory (repo root)')
     args = parser.parse_args()
@@ -110,6 +196,8 @@ def main():
     
     for filepath in files:
         filename = filepath.name
+        if not SAFE_NAME.fullmatch(filename):
+            error(f"GitHub would change the name of {filename}")
         version = extract_version(filename)
         target = identify_target(filename)
         versions.add(version)
@@ -149,31 +237,30 @@ def main():
         if release['version'] == version:
             error(f"Version {version} already exists in manifest")
 
-    # Create output directory structure
-    version_dir = output_dir / 'studio' / f'v{version}'
-    version_dir.mkdir(parents=True, exist_ok=True)
+    notes = changelog_section(version)
 
-    # Copy files and build platform entries
-    platforms = []
+    files = []
     for target in sorted(EXPECTED_TARGETS):
         info = file_info[target]
-        filepath = info['filepath']
-        filename = info['filename']
-        
-        # Copy file
-        dest = version_dir / filename
-        print(f"Copying {filename} to {dest}")
-        shutil.copy2(filepath, dest)
-        
-        # Calculate checksum
-        sha256 = calculate_sha256(dest)
-        print(f"  SHA256: {sha256}")
-        
-        platforms.append({
-            'target': target,
-            'filename': filename,
-            'sha256': sha256
-        })
+        info['sha256'] = calculate_sha256(info['filepath'])
+        print(f"{info['filename']} SHA256: {info['sha256']}")
+        files.append(info)
+
+    if subprocess.run(["gh", "auth", "status", "--hostname", "github.com"],
+                      capture_output=True).returncode != 0:
+        error(f"Not logged in to GitHub.  Run `{LOGIN}`, then run this again.")
+
+    try:
+        urls = upload(f"studio-v{version}", f"One ROM Studio v{version}", notes, files)
+    finally:
+        print("Log out of GitHub with `gh auth logout`.")
+
+    platforms = [{
+        'target': target,
+        'filename': file_info[target]['filename'],
+        'url': urls[file_info[target]['filename']],
+        'sha256': file_info[target]['sha256'],
+    } for target in sorted(EXPECTED_TARGETS)]
 
     # Add new release to manifest
     new_release = {

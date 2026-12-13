@@ -31,7 +31,7 @@ The CLI has two release channels:
 1. Check whether [the CLI manual](/docs/CLI-MANUAL.md) needs updating for this
     release, including its "as of release vX.Y.Z" banner.  The manual's PDF also
     contains [the overview](/docs/OVERVIEW.md), so check that too.  Do this
-    first — step 4 renders the manual to PDF, so any correction has to be in
+    first — step 7 renders the manual to PDF, so any correction has to be in
     before then.
 
 2. Build the release artifacts for all platforms:
@@ -42,13 +42,33 @@ The CLI has two release channels:
 
     Artifacts are placed in the `dist/` directory.
 
-3. Update the CLI release manifest and copy the artifacts to the One ROM images repo.  Assuming ../../../one-rom-images exists:
+3. Tag the current commit in `one-rom` and push.  Tags are signed, so they
+    take a message:
+
+    ```bash
+    git tag -s -a cli-vX.Y.Z -m "CLI vX.Y.Z"
+    git push origin cli-vX.Y.Z
+    ```
+
+4. Copy a fine-grained GitHub token for `one-rom`, with Contents set to "Read and write", and log in with it:
+
+    ```bash
+    pbpaste | gh auth login -h github.com --with-token
+    ```
+
+5. Upload the artifacts to the `cli-vX.Y.Z` GitHub release, with this version's section of [CHANGELOG.md](CHANGELOG.md) as its notes, and update the CLI release manifest in the One ROM images repo.  Assuming ../../../one-rom-images exists:
 
     ```bash
     scripts/release.py --input-dir dist --output-dir ../../../one-rom-images
     ```
 
-4. Build and stage the CLI manual PDF, so the manual is published with the
+6. Log out of GitHub:
+
+    ```bash
+    gh auth logout
+    ```
+
+7. Build and stage the CLI manual PDF, so the manual is published with the
     binary it documents.  From the repository root:
 
     ```bash
@@ -65,7 +85,7 @@ The CLI has two release channels:
     `releases.json`.  The script does not set `latest` - review the diff and set
     it there.
 
-5. Commit the changes to the one-rom-images repo and push:
+8. Commit the changes to the one-rom-images repo and push:
     ```bash
     cd ../../../one-rom-images
     git add .
@@ -73,13 +93,4 @@ The CLI has two release channels:
     git push
     ```
 
-6. Tag the current commit in `one-rom` and push.  Tags are signed, so they
-    take a message:
-
-    ```bash
-    cd ../one-rom
-    git tag -s -a cli-vX.Y.Z -m "CLI vX.Y.Z"
-    git push origin cli-vX.Y.Z
-    ```
-
-7. Check new releases appear at https://onerom.org/cli/
+9. Check new releases appear at https://onerom.org/cli/
