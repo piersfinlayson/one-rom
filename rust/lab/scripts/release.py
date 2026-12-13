@@ -15,7 +15,8 @@
 #
 # --base-url replaces GitHub as the place the lab-vX.Y.Z directory is fetched
 # from, for testing against a local server.  The manifest's `path` for the
-# release is the URL the files were fetched from.
+# release is the URL the files were fetched from, and each image's `url` is the
+# URL that image was fetched from.
 
 import argparse
 import hashlib
@@ -197,6 +198,7 @@ def main():
         boards.append({
             'name': name,
             'filename': filename,
+            'url': f"{release_url}/{filename}",
             'sha256': sha256
         })
 
