@@ -232,6 +232,7 @@ mod tests {
             target: target.to_string(),
             filename: filename.to_string(),
             sha256: String::new(),
+            url: None,
         }
     }
 

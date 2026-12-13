@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-cli"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-fw"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64",
  "bytes",

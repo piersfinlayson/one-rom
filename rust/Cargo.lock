@@ -5040,7 +5040,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "onerom"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
@@ -5102,7 +5102,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-cli"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
@@ -5159,7 +5159,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-fw"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",

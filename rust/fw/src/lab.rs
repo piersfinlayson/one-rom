@@ -6,8 +6,9 @@
 //!
 //! Lab's manifest is `lab/releases.json` on images.onerom.org, written by
 //! `rust/lab/scripts/release.py`.  The images are files of the `lab-vX.Y.Z`
-//! GitHub release, so a release's `path` is usually a full URL.  A `path` that
-//! isn't a full URL is under `lab/` on images.onerom.org.
+//! GitHub release.  An image is downloaded from its `url`.  An image without a
+//! `url` is downloaded from its release's `path` followed by its `filename`.  A
+//! `path` that isn't a full URL is under `lab/` on images.onerom.org.
 //!
 //! A release has one flat image per Fire board, and one without a board built
 //! in under the `no-board` key.  Each image carries its SHA-256, which is
@@ -99,14 +100,16 @@ impl LabRelease {
         self.images.iter().find(|image| image.name == name)
     }
 
-    /// Resolves each image's URL from the release's `path`.
+    /// Takes each image's URL from its `url`, or from the release's `path`.
     fn new(release: ReleaseJson) -> Self {
         let base = release_url(&release.path);
         let images = release
             .boards
             .into_iter()
             .map(|image| LabImage {
-                url: format!("{base}/{}", image.filename),
+                url: image
+                    .url
+                    .unwrap_or_else(|| format!("{base}/{}", image.filename)),
                 name: image.name,
                 sha256: image.sha256,
             })
@@ -192,6 +195,7 @@ struct ImageJson {
     name: String,
     filename: String,
     sha256: String,
+    url: Option<String>,
 }
 
 #[cfg(test)]
@@ -362,6 +366,27 @@ mod tests {
         assert_eq!(
             image.url,
             "https://images.onerom.org/lab/v0.3.0/onerom-lab-fire-28-a-0.3.0.bin"
+        );
+    }
+
+    /// An image's `url` is used as given, in place of its release's `path`.
+    /// In the same release, an image without one is still under `path`.
+    #[test]
+    fn image_url_is_used_when_present() {
+        const MOVED: &str = "https://example.com/lab/onerom-lab-fire-24-a-0.4.0.bin";
+        let json = EXAMPLE.replace(
+            r#""filename": "onerom-lab-fire-24-a-0.4.0.bin","#,
+            &format!(r#""filename": "onerom-lab-fire-24-a-0.4.0.bin", "url": "{MOVED}","#),
+        );
+        assert_eq!(json.matches(MOVED).count(), 1);
+
+        let releases = parse(&json);
+        let release = releases.release("0.4.0").unwrap();
+        let url = |board| release.image(board).map(|image| image.url.as_str());
+        assert_eq!(url(Some(Board::Fire24A)), Some(MOVED));
+        assert_eq!(
+            url(None),
+            Some(format!("{GITHUB}/onerom-lab-no-board-0.4.0.bin").as_str())
         );
     }
 

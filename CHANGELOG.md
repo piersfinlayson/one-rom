@@ -6,6 +6,19 @@ All notable changes between versions are documented in this file.
 
 In detail:
 - CLI:
+  - `self download` now downloads from the file's URL in the release manifest if it exists allowing CLI releases to be served from GitHub.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-fw 0.5.1
+  - onerom-cli 0.8.0
+  - onerom 0.7.2
+- CLI bin 0.7.2
+
+## 2026-12-13
+
+In detail:
+- CLI:
   - Add `lab program` which programs a One ROM with One ROM Lab.
   - Fix: `program` failed to program an L image onto an L board with One ROM Lab on it. `inspect info` now displays the board size while Lab is stopped.
   - The CLI is now published to crates.io as `onerom`. The `onerom-cli` crate is now just the client library.

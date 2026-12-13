@@ -1,5 +1,9 @@
 # CLI Changelog
 
+## v0.7.2 - 2026-12-13
+
+- `self download` now downloads from the file's URL in the release manifest if it exists allowing CLI releases to be served from GitHub.
+
 ## v0.7.1 - 2026-12-13
 
 - Add `lab program` which programs a One ROM with One ROM Lab.
