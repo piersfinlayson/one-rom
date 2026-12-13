@@ -9,6 +9,7 @@ use crate::utils::{get_supported_boards, parse_u8};
 use clap::{Args, Subcommand};
 use enum_dispatch::enum_dispatch;
 use onerom_config::hw::Board;
+use onerom_gen::{SizeHandling, Transform, parse_transform_list};
 
 #[derive(Debug, Args)]
 pub struct UpdateArgs {
@@ -164,8 +165,33 @@ pub struct UpdateSlotArgs {
     #[arg(long, value_name = "FILE")]
     pub image: String,
 
+    /// Transform the ROM image: swap_bytes,
+    /// deinterleave:<offset>/<stride>[/<bytes>]. Join several with + to apply
+    /// them in order.
+    #[arg(long, value_name = "LIST", value_parser = parse_transforms)]
+    pub transform: Option<::std::vec::Vec<Transform>>,
+
+    /// Fit a ROM image of a different size to the chip: none, duplicate (or
+    /// dup), truncate (or trunc), pad.
+    #[arg(
+        long,
+        value_name = "HANDLING",
+        default_value = "none",
+        value_parser = parse_size_handling
+    )]
+    pub size_handling: SizeHandling,
+
     #[command(flatten)]
     pub rebuild: RebuildArgs,
+}
+
+fn parse_transforms(value: &str) -> Result<Vec<Transform>, String> {
+    parse_transform_list(value).map_err(|e| e.to_string())
+}
+
+fn parse_size_handling(value: &str) -> Result<SizeHandling, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_string()))
+        .map_err(|_| "expected none, duplicate, truncate or pad".to_string())
 }
 
 impl CommandTrait for UpdateSlotArgs {

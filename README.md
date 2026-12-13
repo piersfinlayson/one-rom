@@ -327,7 +327,8 @@ published are on crates.io, for host-side Rust development.
 | [`onerom-lab-metadata`](rust/lab-metadata) | ✓ | One ROM Lab's metadata structures. |
 | [`onerom-lab-parser`](rust/lab-parser) | ✓ | Reads One ROM Lab's metadata structures from a device or an image. |
 | [`onerom-metadata-gen`](rust/metadata-gen) | ✓ | Turns a metadata schema into C headers and Rust source. |
-| [`onerom-cli`](rust/cli) | ✓ | Everything the CLI does, minus the command line parsing.  Build on it rather than reimplementing USB device logic. The CLI binary is released at [onerom.org/cli](https://onerom.org/cli). |
+| [`onerom`](rust/cli) | ✓ | The CLI available at [onerom.org/cli](https://onerom.org/cli). |
+| [`onerom-cli`](rust/cli-lib) | ✓ | The core CLI logic.  To build a One ROM client build on this crate. |
 | [`onerom-app`](rust/app) | ✓ | Transport-free logic shared by the CLI, Studio and the web tools. |
 | [`onerom-studio`](rust/studio) | | The desktop GUI, released at [onerom.org/studio](https://onerom.org/studio). |
 | [`onerom-lab`](rust/lab) | | One ROM Lab, above. |

@@ -9,7 +9,8 @@ use onerom_config::chip::ChipType;
 use super::{command_of, written_failure};
 use crate::args::Commands;
 use crate::inspect::read_live_line;
-use crate::utils::{live_range, print_hex_dump};
+use crate::utils::print_hex_dump;
+use onerom_cli::live::live_range;
 
 /// Prints the transcript of `line`, a `peek` on a One ROM serving half a
 /// 27C080.

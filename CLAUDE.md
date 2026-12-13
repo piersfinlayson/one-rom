@@ -251,7 +251,7 @@ intact when touching the code generators.
 ## Testing firmware on a device (CLI)
 
 Use the installed `onerom` CLI, or build this tree's with `cargo build -p
-onerom-cli`. Ask me before flashing, since it changes device state.
+onerom`. Ask me before flashing, since it changes device state.
 
 - `onerom scan` — read-only discovery, showing board, firmware version, state
   (`Running`/`Stopped`) and serial. Run it first, and again after flashing to

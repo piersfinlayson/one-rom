@@ -93,7 +93,7 @@ ONEROM="${target_dir}/debug/onerom"
 # From rust/, so the workspace's toolchain and host target build the CLI rather
 # than Lab's.
 echo "Building this tree's onerom CLI..."
-( cd "${ROOT}/rust" && cargo build -p onerom-cli )
+( cd "${ROOT}/rust" && cargo build -p onerom )
 
 # The value of one `Name: value` line of `onerom firmware inspect` output.
 field() {

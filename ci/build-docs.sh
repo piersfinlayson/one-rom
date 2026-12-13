@@ -9,7 +9,7 @@
 # stages what comes out.
 #
 # Each document is versioned as the thing it documents, not as the repository:
-# the CLI manual tracks the onerom-cli crate version, the chip compatibility and
+# the CLI manual tracks the onerom crate version, the chip compatibility and
 # chip type references track the firmware version.  Each is read from the
 # authoritative file at build time, so there is nothing to keep in step by hand.
 #
@@ -33,7 +33,7 @@
 #
 # --source names a version source from docs.toml, and so selects the documents
 # that ship on that release cycle.  This matters because the documents do not
-# all release together: the CLI manual moves with the onerom-cli crate, the chip
+# all release together: the CLI manual moves with the onerom crate, the chip
 # references with the firmware, and each is published by its own release.  Build
 # the whole set from one of them and you republish documents whose version has
 # not moved, overwriting bytes readers already have.

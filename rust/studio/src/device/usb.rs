@@ -7,10 +7,8 @@
 use dfu_rs::{DEFAULT_USB_TIMEOUT, Device as DfuDevice, DfuType, search_for_dfu};
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
-use onerom_app::FlashPlan;
 use onerom_cli::Error as CliError;
-use onerom_cli::device::flash_chips;
-use onerom_cli::error::plan_error;
+use onerom_cli::flash::plan_write;
 use onerom_cli::read_back::read_back_picoboot;
 use onerom_cli::usb::{read_board_size, read_chip_info, read_commissioning, run_flash_plan};
 use onerom_config::Model;
@@ -24,8 +22,7 @@ use std::time::Duration;
 use crate::app::AppMessage;
 use crate::device::probe::FIRE_ONLY;
 use crate::device::{
-    Address, BoardDetails, Client, Message, UNKNOWN_FLASH_STEP, check_commissioned_board,
-    load_error,
+    Address, BoardDetails, Client, Message, UNKNOWN_FLASH_STEP, load_error, plan_write_error,
 };
 use crate::hw::HardwareInfo;
 use crate::internal_error;
@@ -396,18 +393,15 @@ async fn flash_fire_async(
     debug!("Flash firmware to Fire USB");
     // An image for another board fails to flash to a commissioned board.
     // Where the commissioning can't be read the flash goes ahead.
-    let commissioned = read_commissioned_board(&picoboot).await;
-    if let Err(log) = check_commissioned_board(commissioned.as_deref(), image_board) {
-        warn!("{log}");
-        return Message::FlashFirmwareResult(client, Err(log)).into();
-    }
-
-    // The plan is for the flash chips of the board being written.
     let size = read_board_size(&picoboot).await;
-    let plan = match FlashPlan::new(&data, &flash_chips(size)) {
+    let plan = plan_write(&data, image_board, size, false, async || {
+        read_commissioned_board(&picoboot).await
+    })
+    .await;
+    let plan = match plan {
         Ok(plan) => plan,
         Err(e) => {
-            let log = plan_error(e, data.len(), size).to_string();
+            let log = plan_write_error(e);
             warn!("{log}");
             return Message::FlashFirmwareResult(client, Err(log)).into();
         }

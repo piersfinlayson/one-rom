@@ -12,8 +12,7 @@ use log::{Level, debug, log, warn};
 use nusb::DeviceInfo;
 use onerom_app::{FlashPlan, FlashStep, LocalOtpAccess};
 use onerom_config::mcu::{Rp235xChipId, RpVariant};
-use onerom_fw_parser::{ParsedDevice, Parser};
-use onerom_lab_parser::LabParser;
+use onerom_fw_parser::Parser;
 use onerom_metadata::otp::CommissioningArea;
 use onerom_metadata::{
     MaybeKnown, OTP_NUM_GPIOS_ROW, OneromBoardSize, USB_BOOTLOADER_PID, USB_BOOTLOADER_VID,
@@ -32,8 +31,10 @@ use std::time::Duration;
 use crate::Error;
 #[cfg(feature = "airfrog")]
 use crate::airfrog::{Reached, airfrog_error, reached, transport_failure};
-use crate::device::{Link, board_size, matches_serial, select_device_by_chip_id};
-use crate::otp::{Commissioning, PicobootOtp, read_otp_board_size};
+use crate::device::{
+    FirmwareParseError, Link, board_size, matches_serial, parse_firmware, select_device_by_chip_id,
+};
+use crate::otp::{Commissioning, PicobootOtp, lab_running, read_otp_board_size};
 use crate::picobootx::LedQueryArgs;
 pub use crate::picobootx::{
     Caps, GpioEntry, GpioSetArgs, GpioState, GpioUse, LedId, LedState, LedSubCmd, ServeSlotArgs,
@@ -46,7 +47,7 @@ use crate::picobootx::{
     ONEROM_FEAT_GPIO_SET, ONEROM_FEAT_GPIO_USES, ONEROM_FEAT_LED_ARGS, ONEROM_FEAT_SERVE_SLOT,
     ONEROM_FEAT_STANDBY, ONEROM_LED_STATE_LEN, ONEROM_MAGIC, PICOBOOT_DIR_IN, SetStandbyArgs,
 };
-use crate::{Device, DeviceState, Firmware, LIVE_ROM_BASE, LIVE_ROM_MAX_OFFSET, Options};
+use crate::{Device, DeviceState, LIVE_ROM_BASE, LIVE_ROM_MAX_OFFSET, Options};
 #[cfg(feature = "airfrog")]
 use airfrog_client::Airfrog;
 #[cfg(feature = "airfrog")]
@@ -666,9 +667,7 @@ pub async fn read_device_info(device: &mut Device) -> Result<(), AccessError> {
                 .map_err(AccessError::unreadable)?,
             failed: None,
         };
-        let parsed = Parser::with_base_flash_address(&mut reader, FLASH_BASE, RAM_BASE)
-            .parse_device()
-            .await;
+        let parsed = parse_firmware(&mut reader).await;
         if let Some(detail) = reader.failed {
             let failure = if in_use(reader.inner.last_status()) {
                 AccessFailure::InUse
@@ -677,17 +676,13 @@ pub async fn read_device_info(device: &mut Device) -> Result<(), AccessError> {
             };
             return Err(AccessError { failure, detail });
         }
-        if matches!(parsed, ParsedDevice::Lab) {
-            let lab = LabParser::new(&mut reader)
-                .parse()
-                .await
-                .map_err(AccessError::unreadable)?;
-            Ok(Firmware::Lab(lab))
-        } else if parsed.is_recognised() {
-            Ok(Firmware::OneRom(parsed))
-        } else {
-            debug!("Firmware not recognised: {:?}", parsed.parse_errors());
-            Err(parsed.parse_errors().to_vec())
+        match parsed {
+            Ok(firmware) => Ok(firmware),
+            Err(FirmwareParseError::Lab(e)) => return Err(AccessError::unreadable(e)),
+            Err(FirmwareParseError::Unrecognised(reasons)) => {
+                debug!("Firmware not recognised: {reasons:?}");
+                Err(reasons)
+            }
         }
     };
     device.set_firmware(firmware);
@@ -699,8 +694,8 @@ pub async fn read_device_info(device: &mut Device) -> Result<(), AccessError> {
     // Runtime info exists only while One ROM runs, so a stopped board's size
     // comes from OTP. Firmware before 0.8.0 doesn't record the size in runtime
     // info, so on that firmware the size comes from OTP through the USB plugin.
-    // One ROM Lab doesn't have a board size.
-    if !matches!(device.firmware, Some(Firmware::Lab(_))) {
+    // A running Lab refuses OTP reads, so its board's size isn't known.
+    if !lab_running(device) {
         device.board_size =
             board_size(device.onerom(), async || read_otp_board_size(device).await).await;
     }
@@ -795,7 +790,8 @@ pub(crate) fn command_error(
 }
 
 /// Reads the board size of the One ROM on `picoboot` by [`board_size`]'s rule.
-/// `None` for One ROM Lab and where neither runtime info nor OTP can be read.
+/// `None` for a running One ROM Lab and where neither runtime info nor OTP can
+/// be read.
 pub async fn read_board_size(picoboot: &Picoboot) -> Option<MaybeKnown<OneromBoardSize>> {
     let parsed = match PicobootReader::new(picoboot.clone()).await {
         Ok(mut reader) => Some(

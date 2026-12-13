@@ -892,7 +892,7 @@ pub async fn cmd_poke_live(
             );
         }
     } else {
-        write_memory(device, address, &data).await?;
+        onerom_cli::live::poke_live(device, args.address, &data).await?;
         println!(
             "{}",
             wrote_live_line(data.len(), args.address, device.in_standby())

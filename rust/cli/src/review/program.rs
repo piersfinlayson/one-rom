@@ -15,9 +15,9 @@ use onerom_metadata::{MaybeKnown, OneromBoardSize};
 use super::firmware_build::Files;
 use super::{command_of, failed, written_failure};
 use crate::firmware::{accept_image, build_rom_image};
-use crate::program::{plan_lines, verify_line};
 use crate::test_board::{image_file, move_slot};
 use onerom_cli::error::plan_error;
+use onerom_cli::program::{plan_lines, verify_line};
 
 /// The first flash chip's length.
 const FIRST_CHIP: usize = 2 * 1024 * 1024;
@@ -162,6 +162,7 @@ async fn a_set_that_doesnt_fit_an_m_one_rom() {
         false,
         &onerom_cli::CliFetch,
         |_| Ok(()),
+        onerom_cli::byte_order::reporter(false),
     )
     .await;
     match result {

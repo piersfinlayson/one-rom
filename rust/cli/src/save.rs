@@ -12,6 +12,7 @@ use onerom_cli::{Error, Options};
 
 use crate::args::save::SaveArgs;
 use crate::utils::check_device;
+use onerom_cli::update::chip_index;
 
 pub async fn cmd_save(options: &Options, args: &SaveArgs) -> Result<(), Error> {
     for line in save(options, args).await? {
@@ -61,17 +62,6 @@ fn read_file(file: &str) -> Result<Vec<u8>, Error> {
 
 fn chip(roms: &[Vec<u8>], slot: u8, chip: Option<u8>) -> Result<&[u8], Error> {
     Ok(&roms[chip_index(slot, roms.len(), chip)?])
-}
-
-/// The index of chip `chip` of slot `slot`, which holds `chips` chips.
-/// Without `chip`, the slot's only chip.
-pub(crate) fn chip_index(slot: u8, chips: usize, chip: Option<u8>) -> Result<usize, Error> {
-    match chip {
-        None if chips == 1 => Ok(0),
-        None => Err(Error::ChipNeeded { slot, chips }),
-        Some(chip) if usize::from(chip) < chips => Ok(usize::from(chip)),
-        Some(chip) => Err(Error::NoChip { slot, chip, chips }),
-    }
 }
 
 /// Writes `read_back`'s config and a file for each ROM to `dir`, which is
@@ -366,6 +356,7 @@ mod tests {
             false,
             &NoFetch,
             |_| Ok(()),
+            onerom_cli::byte_order::reporter(false),
         )
         .await
         .unwrap();
