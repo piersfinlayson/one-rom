@@ -5,6 +5,16 @@ All notable changes between versions are documented in this file.
 ## 2026-12-13
 
 In detail:
+- Plugins:
+  - USB 0.3.5
+    - Fix: One ROM would occasionally stop responding over USB until it was rebooted.
+
+To publish:
+- USB plugin 0.3.5
+
+## 2026-12-13
+
+In detail:
 - CLI:
   - `self download` now downloads from the file's URL in the release manifest if it exists allowing CLI releases to be served from GitHub.
 
