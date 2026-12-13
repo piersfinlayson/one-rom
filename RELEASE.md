@@ -22,12 +22,13 @@ To update the version:
   - [lab-metadata](/rust/lab-metadata/Cargo.toml)
   - [lab-parser](/rust/lab-parser/Cargo.toml)
   - [app](/rust/app/Cargo.toml)
+  - [cli-lib](/rust/cli-lib/Cargo.toml)
   - [cli](/rust/cli/Cargo.toml)
 - If the firmware metadata/image format version has changed, update the
   `MAX_VERSION_*` consts in [rust/fw-parser/src/lib.rs](/rust/fw-parser/src/lib.rs).
 - Regenerate Studio's manifest files by running `cargo run --release --bin
   gen-schema` and `cargo run --release --bin gen-manifest` in `rust/studio`.
-- If the `onerom-cli` version has changed, update the breaking changes in
+- If the `onerom` version has changed, update the breaking changes in
   [docs/CLI-MANUAL.md](/docs/CLI-MANUAL.md) following the conventions at the top
   of that file. List each one in the CLI and root CHANGELOGs too.
 
@@ -132,7 +133,7 @@ Latest.
     `ci/build-docs.sh ../one-rom-images --source firmware`
   - `--source firmware` builds only the documents on the firmware's release
     cycle - the chip compatibility and chip type references.  The CLI manual is
-    published by the CLI release instead, since it moves with the onerom-cli
+    published by the CLI release instead, since it moves with the onerom
     crate.  Without it the whole set is built, which would republish the manual
     at a version that had not moved
   - The script stages each document under `one-rom-images/docs/<slug>/v<x.y.z>/`
@@ -161,7 +162,7 @@ These five are hand edits, made once everything is published and serving:
 | `releases.json` | `latest` | the firmware version |
 | `docs/chip-types/releases.json` | `latest` | the firmware version |
 | `docs/compatibility/releases.json` | `latest` | the firmware version |
-| `docs/cli-manual/releases.json` | `latest` | the onerom-cli version |
+| `docs/cli-manual/releases.json` | `latest` | the onerom CLI version |
 | `studio.json` | `latest_app_version` | the Studio version |
 
 `studio.json` also carries a `revision`, which increments whenever anything in

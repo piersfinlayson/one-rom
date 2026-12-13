@@ -62,6 +62,7 @@ pub mod firmware;
 pub mod hardware;
 pub mod image;
 pub mod inspect;
+pub mod lab;
 pub mod monitor;
 pub mod plugin;
 pub mod program;
@@ -109,6 +110,7 @@ use inspect::{
     InspectPeekMemoryArgs, InspectRgbArgs, InspectSlotsArgs, InspectSocketArgs,
     InspectTelemetryArgs,
 };
+use lab::{LabArgs, LabCommands, LabProgramArgs};
 use monitor::{MonitorArgs, MonitorCommands, MonitorLogArgs};
 use plugin::PluginArgs;
 use program::ProgramArgs;
@@ -759,6 +761,13 @@ pub enum Commands {
         subcommand_help_heading = "Commands"
     )]
     Hardware(HardwareArgs),
+
+    /// Manage One ROM Lab.
+    #[command(
+        subcommand_value_name = "COMMAND",
+        subcommand_help_heading = "Commands"
+    )]
+    Lab(LabArgs),
 
     /// Manipulate ROM image files.
     ///

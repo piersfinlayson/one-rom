@@ -9,9 +9,9 @@
 use airfrog_rpc::io::Reader;
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
-use onerom_app::{FlashPlan, FlashStep, OtpAccess, OtpError};
-use onerom_cli::device::{board_size, flash_chips, known_board_size};
-use onerom_cli::error::plan_error;
+use onerom_app::{FlashStep, OtpAccess, OtpError};
+use onerom_cli::device::{board_size, known_board_size};
+use onerom_cli::flash::plan_write;
 use onerom_cli::read_back::device_read_back_error;
 use onerom_cli::usb::{FLASH_BASE, RAM_BASE};
 use onerom_config::hw::Board;
@@ -26,8 +26,7 @@ use tokio::task::spawn_blocking;
 
 use crate::app::AppMessage;
 use crate::device::{
-    Address, BoardDetails, Client, Message, UNKNOWN_FLASH_STEP, check_commissioned_board,
-    load_error,
+    Address, BoardDetails, Client, Message, UNKNOWN_FLASH_STEP, load_error, plan_write_error,
 };
 use crate::hw::HardwareInfo;
 
@@ -381,12 +380,12 @@ fn probe_flash_plan(
 
     // An image for another board fails to flash to a commissioned board.
     // Where the commissioning can't be read the flash goes ahead.
-    let commissioned = read_commissioned_board(&mut session);
-    check_commissioned_board(commissioned.as_deref(), image_board)?;
-
     let size = read_board_size(&mut session);
-    let plan = FlashPlan::new(data, &flash_chips(size))
-        .map_err(|e| plan_error(e, data.len(), size).to_string())?;
+    let plan =
+        futures::executor::block_on(plan_write(data, image_board, size, false, async || {
+            read_commissioned_board(&mut session)
+        }))
+        .map_err(plan_write_error)?;
 
     // A step this build doesn't know fails before anything is erased.
     #[allow(clippy::wildcard_enum_match_arm)]

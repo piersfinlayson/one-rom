@@ -3,7 +3,7 @@
 // MIT License
 
 //! `inspect info` on a running One ROM whose flash contains `onerom_info_t`
-//! but doesn't contain metadata.
+//! but doesn't contain metadata, and the lines above the JSON on a stopped Lab.
 
 use onerom_fw_parser::readers::{MemoryReader, RegionKind};
 use onerom_fw_parser::{Parser, SDRR_INFO_FW_OFFSET};
@@ -14,7 +14,14 @@ use onerom_metadata::{
     RUNTIME_INFO_VERSION,
 };
 
+use onerom_app::BoardSize;
+use onerom_cli::otp::Commissioning;
+use onerom_config::hw::Board;
+use onerom_metadata::MaybeKnown;
+
+use crate::commissioning::{board_size_value, device_lines};
 use crate::inspect::print_onerom_info;
+use crate::test_board::{commissioned_board, table};
 
 const RAM_BASE: u32 = 0x2008_0000;
 
@@ -49,4 +56,27 @@ async fn runtime_info() {
 
     println!("$ onerom inspect info");
     print_onerom_info(&parsed).unwrap();
+}
+
+/// The scan line for a stopped Lab on fire-40-a, from `Device`'s `Display`.
+const STOPPED_LAB: &str =
+    "One ROM Lab Fire 40 A - Firmware: v0.4.2 State: Stopped Serial: DE3F9C232F655B6B";
+
+/// The lines above the JSON for a stopped Lab on a commissioned L board. The
+/// size and commissioning lines come from running the code.
+#[tokio::test]
+async fn a_stopped_lab_on_an_l_board() {
+    let mut otp = commissioned_board("fire-40-a", BoardSize::L).await;
+    let size = onerom_app::read_board_size(&mut otp).await.unwrap();
+    let area = onerom_app::read_commissioning(&mut otp).await.unwrap();
+
+    println!("$ onerom inspect info");
+    println!("~ {STOPPED_LAB}");
+    let size = board_size_value(MaybeKnown::Known(size), area.current());
+    println!("  Board size: {size}");
+    let board = Board::try_from_str("fire-40-a");
+    let commissioning = Commissioning::Read(area);
+    for line in device_lines(board, &commissioning, (true, false), &table(None)) {
+        println!("  {line}");
+    }
 }

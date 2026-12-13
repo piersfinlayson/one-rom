@@ -1,0 +1,74 @@
+[package]
+name = "onerom-cli"
+version = "0.7.1"
+edition = "2024"
+authors = ["Piers Finlayson <piers@piers.rocks>"]
+license = "MIT"
+description = "Client library for One ROM - the most flexible retro ROM replacement"
+repository = "https://github.com/piersfinlayson/one-rom"
+homepage = "https://onerom.org"
+documentation = "https://docs.rs/onerom-cli"
+keywords = ["retro", "rom", "commodore", "embedded"]
+categories = ["embedded", "hardware-support"]
+
+[features]
+default = ["airfrog"]
+# Managing One ROM via Airfrog.
+airfrog = ["dep:airfrog-cli", "dep:airfrog-client", "dep:picoboot-airfrog"]
+
+[dependencies]
+onerom-app = { workspace = true }
+onerom-config = { workspace = true }
+onerom-fw = { workspace = true }
+onerom-gen = { workspace = true }
+onerom-fw-parser = { workspace = true, features = ["std"] }
+onerom-lab-parser = { workspace = true }
+onerom-metadata = { workspace = true }
+
+picoboot = { version = "0.4.0", features = ["reader"] }
+picoboot-nusb = { version = "0.1.0", features = ["tokio"] }
+airfrog-cli = { version = "0.1.0", features = ["recovery"], optional = true }
+airfrog-client = { version = "0.1.0", optional = true }
+picoboot-airfrog = { version = "0.1.0", optional = true }
+
+base64 = { version = "0.22" }
+clap = { version = "4.5", features = ["derive"] }
+ed25519-dalek = { version = "3", features = ["pem"] }
+hex = { version = "0.4" }
+log = "0.4"
+nusb = { version = "0.2.5", features = ["tokio"] }
+# encryption decrypts an encrypted --key file, as the signing server decrypts
+# its own keys.
+pkcs8 = { version = "0.11", features = ["encryption", "pem"] }
+# rustls-tls-native-roots adds the operating system's root certificates to the
+# bundled ones. A signing server can then use a certificate from a private CA
+# that the machine trusts.
+reqwest = { version = "0.12", default-features = false, features = ["json", "charset", "blocking", "rustls-tls", "rustls-tls-native-roots"] }
+semver = "1.0"
+serde = { version = "1.0", default-features = false, features = ["derive"] }
+serde_json = "1.0"
+# default-features = false drops the libudev dependency on Linux. The fallback
+# enumeration reads the same USB vendor, product and serial out of sysfs
+# directly, so nothing is lost, and the CLI keeps building with no system
+# libraries and cross-compiling to arm64 unchanged.
+#
+# usbportinfo-interface adds a field to UsbPortInfo, so whether it is on decides
+# the shape of that struct. probe-rs turns it on, and a build that takes in both
+# this crate and Studio unifies the two, which changes the struct under code
+# that never asked for the feature. Ask for it here so the shape is the same in
+# every build.
+serialport = { version = "4.9", default-features = false, features = ["usbportinfo-interface"] }
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+thiserror = "2.0"
+wildmatch = "2.6"
+
+[dev-dependencies]
+getrandom = "0.4"
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+# The fake Airfrog in the unit tests.
+airfrog-fake = "0.1.0"
+
+[lints]
+workspace = true

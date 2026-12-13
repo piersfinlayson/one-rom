@@ -2,6 +2,30 @@
 
 All notable changes between versions are documented in this file.
 
+## 2026-12-13
+
+In detail:
+- CLI:
+  - Add `lab program` which programs a One ROM with One ROM Lab.
+  - Fix: `program` failed to program an L image onto an L board with One ROM Lab on it. `inspect info` now displays the board size while Lab is stopped.
+  - The CLI is now published to crates.io as `onerom`. The `onerom-cli` crate is now just the client library.
+    - To install the CLI from cargo use `cargo install onerom`.
+  - Add `--transform` and `--size-handling` to `update slot`.
+  - Fix: the byte-order warning from `update slot` referred to `transform=swap_bytes`, which `update slot` didn't have an option for. It now refers to `--transform swap_bytes`.
+  - Fix: after a live write, `peek`, `poke` and `control poke live` failed with "This operation cannot be performed as the ROM type is unknown" until One ROM restarted. The ROM type is now read from One ROM's boot slot.
+  - Fix: onerom-cli from crates.io failed to build on Windows because the crate was missing the icon.
+- Studio:
+  - Fix: flashing an L image onto an L board with One ROM Lab on it failed.
+- Lab:
+  - `scripts/flash.sh` now programs Lab with `onerom lab program` because `picotool load` fails on L boards.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.7.1
+  - onerom 0.7.1
+- CLI bin 0.7.1
+- Studio 0.2.8
+
 ## v0.8.2 - 2026-12-10
 
 Headline changes in this release:

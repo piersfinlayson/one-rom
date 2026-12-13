@@ -9,7 +9,7 @@ use onerom_config::chip::ChipType;
 use super::{command_of, written_failure};
 use crate::args::Commands;
 use crate::control::{applied_live_line, poke_data, wrote_live_line};
-use crate::utils::live_range;
+use onerom_cli::live::live_range;
 
 /// Prints the transcript of `line`, a `poke` on a One ROM serving half a
 /// 27C080.

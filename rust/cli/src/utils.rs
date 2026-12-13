@@ -8,8 +8,8 @@ use log::debug;
 use std::io::Write;
 
 use crate::args::CommandTrait;
-use onerom_cli::{Device, DeviceState, Error, Firmware, LogLevel, Options};
-use onerom_cli::{LIVE_ROM_BASE, LIVE_ROM_MAX_OFFSET};
+use onerom_cli::live::live_access;
+use onerom_cli::{Device, Error, Firmware, LogLevel, Options};
 use onerom_config::chip::ChipType;
 use onerom_config::hw::{Board, Model};
 use onerom_gen::MAX_ADDR_MON_MIN_CS_ACT_NS;
@@ -406,14 +406,8 @@ pub fn print_hex_dump(address: u32, data: &[u8]) {
     }
 }
 
-/// Checks an address offset and length for validity against this particular
-/// device.
-///
-/// Checks the device is running and can accept live reads/writes.
-/// Checks that the offset is valid for the ROM currently being served by
-/// the device.
-///
-/// Returns the actual device start address to read/write and length.
+/// Checks the command's device, then [`live_access`] at `offset` for
+/// `length` bytes.
 pub fn check_live_read_write(
     options: &Options,
     offset: u32,
@@ -421,40 +415,7 @@ pub fn check_live_read_write(
     args: &impl CommandTrait,
 ) -> Result<(u32, u32), Error> {
     check_device(options, args, true)?;
-    let device = options.device.as_ref().unwrap();
-
-    if device.state != DeviceState::Running {
-        return Err(Error::NotRunning);
-    }
-
-    let rom_type = device.get_active_rom_type().ok_or(Error::UnknownRomType)?;
-    let chip_size = device.get_active_rom_size().ok_or(Error::UnknownRomType)?;
-    live_range(&rom_type, chip_size, offset, length)
-}
-
-/// The device address and length of a live ROM access of `length` bytes from
-/// `offset`, or to the end of the live image without a length.
-///
-/// The live image is as big as the chip, up to the largest image One ROM
-/// serves.
-pub fn live_range(
-    rom_type: &str,
-    chip_size: usize,
-    offset: u32,
-    length: Option<u32>,
-) -> Result<(u32, u32), Error> {
-    let size = chip_size.min(LIVE_ROM_MAX_OFFSET as usize);
-    let out_of_bounds = || Error::LiveOutOfBounds(rom_type.to_string(), size);
-
-    let length = match length {
-        Some(length) => length,
-        None if (offset as usize) < size => size as u32 - offset,
-        None => return Err(out_of_bounds()),
-    };
-    match offset.checked_add(length) {
-        Some(end) if end as usize <= size => Ok((LIVE_ROM_BASE + offset, length)),
-        _ => Err(out_of_bounds()),
-    }
+    live_access(options.device.as_ref().unwrap(), offset, length)
 }
 
 /// The suffix marking a line as describing One ROM in standby, empty where
@@ -615,6 +576,8 @@ pub fn read_char() -> Result<KeyEvent, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use onerom_cli::LIVE_ROM_BASE;
+    use onerom_cli::live::live_range;
     use onerom_config::hw::BOARDS;
 
     /// The targets and messages are nusb's own, from

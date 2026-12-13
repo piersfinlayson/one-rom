@@ -6,35 +6,29 @@ use log::{debug, trace};
 use std::io::Write;
 
 use onerom_config::chip::{CHIP_TYPE_NAMES_PLUGINS, ChipType, chip_type_names_for_pins};
-use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
+use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::{Board, BoardSize};
 use onerom_config::mcu::RP235X_BASE_FLASH;
 use onerom_config::mcu::Variant;
-use onerom_config::pin::ReservedPins;
-use onerom_fw::get_rom_files_async;
-use onerom_fw::net::{Release, Releases, fetch_license_async};
+use onerom_fw::net::{Release, Releases};
 use onerom_fw_parser::readers::MemoryReader;
 use onerom_fw_parser::{ParseError, ParsedDevice, SlotKind};
 use onerom_gen::ChipSetType;
 use onerom_gen::compat::{
     ChipCompat, check_chip_set_on_board, default_cs_config, format_size, supported_chips,
 };
-use onerom_gen::{
-    Builder, Config, ConfigOverrides, Error as GenError, FIRMWARE_SIZE, FlashChips, License,
-    second_chip_supported, supports_board_size,
-};
+use onerom_gen::{Config, FIRMWARE_SIZE, FlashChips, second_chip_supported, supports_board_size};
 use onerom_lab_parser::LabParser;
 use onerom_metadata::{ONEROM_INFO_METADATA_OFFSET, ONEROM_INFO_OFFSET};
 
 use crate::args;
 use crate::args::hardware::supported_size;
 use crate::utils::{check_fire_board, resolve_board, resolve_firmware_output};
-use onerom_app::{CheckedImage, ImageProblem, LocalFetch, PluginError, assemble_image};
-use onerom_cli::error::image_problem_warning;
+use onerom_app::{LocalFetch, PluginError, assemble_image};
 use onerom_cli::image::parse_firmware;
 use onerom_cli::plugin::{
-    Plugin, PluginNote, PluginSpec, PluginType, ResolvedPlugin, check_config_plugins, parse_plugin,
-    resolve_config_plugins, resolve_plugin, validate_resolved_plugin_types,
+    Plugin, PluginSpec, PluginType, ResolvedPlugin, parse_plugin, resolve_plugin,
+    validate_resolved_plugin_types,
 };
 use onerom_cli::slot::{
     ConfirmationsRequired, GlobalConfig, check_slot_chip_types, check_slot_confirmations,
@@ -42,6 +36,8 @@ use onerom_cli::slot::{
     slots_define_plugin, slots_to_config_json,
 };
 use onerom_cli::{Error, Options};
+
+pub use onerom_cli::program::{accept_image, build_rom_image, print_resolved_plugins};
 
 // ------------------------------- Config resolution -------------------------------
 
@@ -158,53 +154,6 @@ fn apply_global_overrides(json: String, global_config: &GlobalConfig) -> Result<
 
 // ------------------------------- Firmware parsing and sizing -------------------------------
 
-/// Returns the image and its parse, or fails on the first problem `checked`
-/// found. With `force` each problem prints as a warning instead. `board` is the
-/// board the image was checked for.
-pub fn accept_image(
-    options: &Options,
-    checked: CheckedImage,
-    force: bool,
-    board: Option<Board>,
-) -> Result<(Vec<u8>, ParsedDevice), Error> {
-    let CheckedImage {
-        image,
-        device,
-        problems,
-        ..
-    } = checked;
-    if options.verbose
-        && let (Some(expected), Some(actual)) = (board, device.get_board())
-        && actual == expected
-    {
-        println!("Board match confirmed: {}", expected.name());
-    }
-
-    // A clean parse is reported between the board check and the image file
-    // check, the order check_image runs them in.
-    let mut parsed = options.verbose && device.parse_errors().is_empty();
-    for problem in problems {
-        if parsed && !matches!(problem, ImageProblem::BoardMismatch { .. }) {
-            print_parsed(&device);
-            parsed = false;
-        }
-        if !force {
-            return Err(problem.into());
-        }
-        eprintln!("{}", image_problem_warning(&problem));
-    }
-    if parsed {
-        print_parsed(&device);
-    }
-    Ok((image, device))
-}
-
-fn print_parsed(device: &ParsedDevice) {
-    if let Some(version) = device.version() {
-        println!("Assembled firmware version {version} parsed successfully with no errors");
-    }
-}
-
 fn check_firmware_size(options: &Options, data: &[u8]) -> Result<(), Error> {
     if options.verbose {
         println!("Firmware size {} bytes", data.len());
@@ -311,197 +260,6 @@ async fn acquire_release_firmware(
         .await?;
     check_firmware_size(options, &data)?;
     Ok((data, version, version_str))
-}
-
-// ------------------------------- ROM image building -------------------------------
-
-/// Build a ROM image from a JSON configuration string.
-///
-/// Takes the config as an already-resolved JSON string (not a file path).
-/// Use [`resolve_config_json`] to obtain the JSON from any config source.
-///
-/// `size` is the size of board the image is for.
-///
-/// `force` accepts the config checks that are refused by default, reporting
-/// each one that fires as a warning instead.
-///
-/// The config's plugins are fetched through `fetch`.
-#[allow(clippy::too_many_arguments)]
-pub async fn build_rom_image<F: LocalFetch<Error = onerom_fw::Error>>(
-    options: &Options,
-    config_json: &str,
-    version: FirmwareVersion,
-    board: Board,
-    mcu: Variant,
-    size: BoardSize,
-    force: bool,
-    fetch: &F,
-    before_fetch: impl FnOnce(&Config) -> Result<(), Error>,
-) -> Result<(FirmwareProperties, Vec<u8>, Vec<u8>, String), Error> {
-    let overrides = ConfigOverrides::default().allow_turbo_boot_multi_slot(force);
-
-    let (mut builder, warnings) =
-        Builder::from_json_with_overrides(version, mcu.family(), config_json, &overrides).map_err(
-            |e| {
-                // Give the one check --force covers a message naming it;
-                // onerom-gen knows nothing about the CLI's flags.
-                if matches!(e, GenError::TurboBootMultiSlot { .. }) {
-                    Error::TurboBootMultiSlot(e)
-                } else {
-                    Error::Build(onerom_fw::Error::parse(e))
-                }
-            },
-        )?;
-
-    for warning in warnings {
-        eprintln!("Warning: {warning}\n  Continuing due to --force.");
-    }
-
-    // Checked before anything is fetched.
-    let reserved = builder
-        .config()
-        .reserved_pins_on(board)
-        .map_err(|e| Error::Build(onerom_fw::Error::parse(e)))?;
-    if let Some(warning) = unselectable_slots(builder.config(), board, reserved) {
-        eprintln!("Warning: {warning}");
-    }
-
-    for license in builder.licenses() {
-        accept_license(options, &license).await?;
-        builder
-            .accept_license(&license)
-            .map_err(onerom_fw::Error::license)?;
-    }
-
-    // Before any ROM image or plugin referred to by name is downloaded.
-    before_fetch(builder.config())?;
-
-    let plugins = resolve_config_plugins(&mut builder, &version, fetch).await?;
-    if options.verbose {
-        print_resolved_plugins(&plugins);
-    }
-
-    get_rom_files_async(&mut builder).await?;
-
-    // Before the image is assembled, so a 16-bit ROM supplied the wrong way
-    // round is reported before the user waits for a build.
-    onerom_cli::byte_order::report_slots(&builder, options.verbose);
-
-    // A plugin referred to by URL hasn't been checked against the manifest.
-    // The others have, and checking them again is harmless.
-    report_plugin_checks(
-        options,
-        check_config_plugins(&builder, &version, fetch).await?,
-    );
-
-    let fw_props = FirmwareProperties::new(version, board, mcu, ServeAlg::default(), true)?
-        .with_board_size(size);
-    let (metadata, roms) = builder.build(fw_props).map_err(|e| {
-        // `firmware build` adds advice to this one.
-        if matches!(e, GenError::SlotDoesNotFit { .. }) {
-            Error::SlotDoesNotFit {
-                error: onerom_fw::Error::build(e),
-                advise_second_chip: false,
-            }
-        } else {
-            Error::Build(onerom_fw::Error::build(e))
-        }
-    })?;
-
-    let desc = builder
-        .description_for_board(board)
-        .map_err(onerom_fw::Error::build)?;
-
-    Ok((fw_props, metadata, roms, desc))
-}
-
-/// The warning for ROM slots that can't be selected with the image select
-/// jumpers.
-///
-/// Slots are numbered from 0 excluding plugins, as in `inspect slots`. Turbo
-/// boot and a boot slot don't use the jumpers.
-pub(crate) fn unselectable_slots(
-    config: &Config,
-    board: Board,
-    reserved: ReservedPins,
-) -> Option<String> {
-    if config.turbo_boot || config.boot_slot.is_some() {
-        return None;
-    }
-    let slots = config
-        .chip_sets
-        .iter()
-        .filter(|set| !set.chips.iter().any(|c| c.chip_type.resolved().is_plugin()))
-        .count();
-    let pins: Vec<String> = reserved
-        .select_pins_read(&board)
-        .map(|pin| pin.silkscreen().to_string())
-        .collect();
-    let combinations = 1usize << pins.len();
-    if slots <= combinations {
-        return None;
-    }
-
-    let (first, last) = (combinations, slots - 1);
-    let which = match last - first {
-        0 => format!("slot {first} cannot"),
-        1 => format!("slots {first} and {last} cannot"),
-        _ => format!("slots {first} to {last} cannot"),
-    };
-    // Every Fire board has image select pins so an empty list means all are
-    // reserved.
-    let why = match pins.as_slice() {
-        [] => "Every image select pin is reserved.".to_string(),
-        [only] => format!("{only} provides 2 combinations for {slots} slots."),
-        [rest @ .., last] => format!(
-            "{} and {last} provide {combinations} combinations for {slots} slots.",
-            rest.join(", ")
-        ),
-    };
-    Some(format!("{which} be selected by jumpers. {why}"))
-}
-
-fn print_resolved_plugins(plugins: &[ResolvedPlugin]) {
-    for plugin in plugins {
-        println!(
-            "Resolved plugin: {}/{} v{} ({})",
-            plugin.plugin_type.short(),
-            plugin.name,
-            plugin.version,
-            plugin.file(),
-        );
-    }
-}
-
-/// Report the non-fatal outcomes of checking the plugins a config named.
-///
-/// A skipped check is always reported, whatever the verbosity: the published
-/// compatibility window is the only thing standing between a stale plugin and a
-/// device that hard faults on boot, so a build that could not consult it must
-/// say so.  A check that ran, and a plugin there was nothing to check, are
-/// detail for --verbose.
-fn report_plugin_checks(options: &Options, notes: Vec<PluginNote<onerom_fw::Error>>) {
-    for note in notes {
-        match note {
-            PluginNote::Checked { name, version } => {
-                if options.verbose {
-                    println!("Plugin '{name}' v{version} is compatible with firmware");
-                }
-            }
-            PluginNote::Unofficial { source } => {
-                if options.verbose {
-                    println!(
-                        "Plugin {source} is not an official One ROM plugin - no published compatibility to check"
-                    );
-                }
-            }
-            PluginNote::Unchecked { source, error } => {
-                eprintln!(
-                    "Warning: could not check plugin {source} for firmware compatibility\n  {error}"
-                );
-            }
-        }
-    }
 }
 
 // ------------------------------- firmware build command -------------------------------
@@ -638,6 +396,7 @@ pub async fn cmd_build(
         args.force,
         &onerom_cli::CliFetch,
         |_| Ok(()),
+        onerom_cli::byte_order::reporter(options.verbose),
     )
     .await
     .map_err(|e| advise_second_chip(e, board, mcu, size, version))?;
@@ -668,37 +427,6 @@ pub async fn cmd_build(
     }
 
     Ok(())
-}
-
-// ------------------------------- License acceptance -------------------------------
-
-pub async fn accept_license(options: &Options, license: &License) -> Result<(), Error> {
-    let text = fetch_license_async(&license.url).await?;
-
-    println!("License required:");
-    println!("---");
-    println!("{text}");
-    println!("---");
-
-    if options.yes {
-        println!("Auto-accepted (--yes)");
-        return Ok(());
-    }
-
-    print!("Do you accept this license? (y/N): ");
-    std::io::stdout()
-        .flush()
-        .map_err(|e| Error::Other(e.to_string()))?;
-
-    let mut input = String::new();
-    std::io::stdin()
-        .read_line(&mut input)
-        .map_err(|e| Error::Other(e.to_string()))?;
-
-    match input.trim().to_lowercase().as_str() {
-        "y" | "yes" => Ok(()),
-        _ => Err(Error::LicenseNotAccepted),
-    }
 }
 
 /// Prompt the user for confirmation if any slot overrides require it.
@@ -1463,7 +1191,9 @@ mod tests {
         Files, IMAGE_27C400, NoFetch, base_firmware, holds, image_addr_mon, image_file, in_turn,
         move_slot, original_image, published_plugin, shows,
     };
-    use onerom_app::check_image;
+    use onerom_app::{ImageProblem, check_image};
+    use onerom_cli::program::unselectable_slots;
+    use onerom_gen::Error as GenError;
     use onerom_metadata::FLASH_CS1_BASE_ADDR;
 
     /// A plugin with a type whose releases.json isn't found isn't published.

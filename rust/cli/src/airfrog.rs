@@ -147,7 +147,7 @@ impl airfrog_cli::recovery::OneRom for UsbOneRom<'_> {
             let at = (address - FLASH_BASE) as usize;
             image[at..at + data.len()].copy_from_slice(data);
         }
-        flash_device(self.options, &image, None, true, false)
+        flash_device(self.options, &image, None, true, false, false)
             .await
             .map_err(failure)?;
         // The recovery firmware doesn't have USB, so the reboot isn't waited

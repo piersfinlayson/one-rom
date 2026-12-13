@@ -17,7 +17,7 @@
 //! There's a file for each command and a test for each case. To run one
 //! command's cases:
 //!
-//!   cargo test -p onerom-cli --bin onerom review::set_size -- --nocapture --test-threads=1
+//!   cargo test -p onerom --bin onerom review::set_size -- --nocapture --test-threads=1
 
 #[cfg(feature = "airfrog")]
 mod airfrog;
@@ -41,6 +41,7 @@ mod inspect_info;
 mod inspect_otp;
 mod inspect_peek;
 mod inspect_slots;
+mod lab_program;
 mod monitor_log;
 mod program;
 mod request_signature;

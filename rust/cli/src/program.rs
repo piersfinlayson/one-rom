@@ -4,8 +4,7 @@
 
 //! Implementation of `onerom program`.
 
-use onerom_config::fw::FirmwareVersion;
-use onerom_config::hw::{Board, BoardSize};
+use onerom_config::hw::Board;
 use onerom_config::mcu::Variant;
 
 use crate::args;
@@ -14,21 +13,20 @@ use crate::firmware::{
     resolve_build_plugins, resolve_config_json, set_boot_slot,
 };
 use crate::utils::{check_device, check_fire_board_optional, resolve_board};
-use onerom_app::{
-    CheckedImage, FlashPlan, FlashStep, assemble_image, check_image, read_commissioning,
-};
+use onerom_app::{CheckedImage, assemble_image, check_image};
 use onerom_cli::device::select_device_by_chip_id;
-use onerom_cli::error::plan_error;
-use onerom_cli::otp::{PicobootOtp, check_board};
 use onerom_cli::pin::ResolvedPin;
 use onerom_cli::slot::{
     self, GlobalConfig, check_slot_confirmations, save_config, saved_config_json,
 };
-use onerom_cli::usb::{FLASH_BASE, RebootArgs, flash_program, flash_read, reboot};
-use onerom_cli::{Device, DeviceState, Error, Options};
+use onerom_cli::usb::{RebootArgs, reboot};
+use onerom_cli::{DeviceState, Error, Firmware, Options};
 use onerom_fw_parser::ParsedDevice;
-use onerom_gen::supports_board_size;
 use onerom_metadata::GPIO_RESET_DEFAULT_HOLD_MS;
+
+pub(crate) use onerom_cli::program::{
+    flash_device, image_size, plan_lines, reboot_and_rescan, reboot_to_stopped, restart,
+};
 
 // ------------------------------- Argument validation -------------------------------
 
@@ -165,6 +163,7 @@ async fn build_and_assemble(
         &onerom_cli::CliFetch,
         // Runs before any ROM image is downloaded.
         |config| refuse_unservable_request(args, slot::has_system_plugin(config)),
+        onerom_cli::byte_order::reporter(options.verbose),
     )
     .await?;
 
@@ -175,162 +174,6 @@ async fn build_and_assemble(
     }
 
     Ok(checked)
-}
-
-/// The size to build an image for a `size` One ROM with firmware `version`.
-/// It's M where the firmware doesn't support `size`.
-pub(crate) fn image_size(version: FirmwareVersion, size: BoardSize) -> BoardSize {
-    if supports_board_size(version, size) {
-        size
-    } else {
-        BoardSize::M
-    }
-}
-
-// ------------------------------- Flash operations -------------------------------
-
-/// Reads back each chip `plan` writes and compares it with what was written.
-async fn verify_flash(options: &Options, plan: &FlashPlan<'_>) -> Result<(), Error> {
-    let device = options.device.as_ref().unwrap();
-    for step in plan.steps() {
-        let FlashStep::Write { addr, data } = *step else {
-            continue;
-        };
-        if options.verbose {
-            println!("{}", verify_line(addr, data));
-        }
-        let readback = flash_read(device, addr, data.len() as u32).await?;
-        let offset = (addr - FLASH_BASE) as usize;
-        for (i, (expected, actual)) in data.iter().zip(readback.iter()).enumerate() {
-            if expected != actual {
-                return Err(Error::VerifyFailed(offset + i, *expected, *actual));
-            }
-        }
-    }
-    println!("Verification passed");
-    Ok(())
-}
-
-/// The line `--verbose` shows before reading back `data` from `addr`.
-pub(crate) fn verify_line(addr: u32, data: &[u8]) -> String {
-    format!("Verifying {} bytes at {addr:#010x}...", data.len())
-}
-
-/// Flashes `data` and reads it back where `verify`. `image_board` is the
-/// board the image is for. `force` programs a board commissioned as another
-/// board. A refused image leaves the One ROM as it was.
-pub(crate) async fn flash_device(
-    options: &mut Options,
-    data: &[u8],
-    image_board: Option<Board>,
-    force: bool,
-    verify: bool,
-) -> Result<(), Error> {
-    let stopped = reboot_to_stopped(options, &[DeviceState::Running]).await?;
-
-    let device = options.device.as_ref().unwrap();
-    if let Err(e) = check_commissioned_board(device, image_board, force).await {
-        return restart(options, stopped, Err(e)).await;
-    }
-    // The stopped One ROM's size comes from OTP through the bootloader.
-    let chips = device.flash_chips();
-    let plan = match FlashPlan::new(data, &chips) {
-        Ok(plan) => plan,
-        Err(e) => {
-            let error = plan_error(e, data.len(), device.board_size());
-            return restart(options, stopped, Err(error)).await;
-        }
-    };
-    // After the board and size checks, since a refused image isn't written.
-    println!("Programming device - DO NOT DISCONNECT");
-    if options.verbose {
-        for line in plan_lines(&plan) {
-            println!("{line}");
-        }
-    }
-    flash_program(device, &plan).await?;
-
-    if verify {
-        verify_flash(options, &plan).await?;
-    }
-    Ok(())
-}
-
-/// The lines `--verbose` shows for `plan`'s steps, one each.
-pub(crate) fn plan_lines(plan: &FlashPlan<'_>) -> Vec<String> {
-    plan.steps()
-        .iter()
-        .filter_map(|step| match *step {
-            FlashStep::Erase { addr, len } => {
-                Some(format!("Erasing {len} bytes at {addr:#010x}..."))
-            }
-            FlashStep::Write { addr, data } => {
-                Some(format!("Flashing {} bytes to {addr:#010x}...", data.len()))
-            }
-            // flash_program refuses a step it doesn't know.
-            _ => None,
-        })
-        .collect()
-}
-
-/// Reboots the device into the bootloader if its state is one of `states` and
-/// selects it again by its chip ID. Returns whether it rebooted it.
-pub(crate) async fn reboot_to_stopped(
-    options: &mut Options,
-    states: &[DeviceState],
-) -> Result<bool, Error> {
-    let device = options.device.as_ref().unwrap();
-    if !states.contains(&device.state) {
-        return Ok(false);
-    }
-
-    if options.verbose {
-        let state = if device.state == DeviceState::Limp {
-            "in limp mode"
-        } else {
-            "running"
-        };
-        println!("Device is {state}, rebooting into stopped mode...");
-    }
-    let chip_id = device.chip_id;
-    reboot(device, &RebootArgs::stopped(false, false), options).await?;
-
-    let new_device = select_device_by_chip_id(chip_id, options).await?;
-    if states.contains(&new_device.state) {
-        return Err(Error::DeviceStillRunning);
-    }
-    options.device = Some(new_device);
-    Ok(true)
-}
-
-/// Reboots a device that [`reboot_to_stopped`] stopped back into running
-/// mode.
-async fn reboot_to_running(options: &Options) -> Result<(), Error> {
-    let device = options.device.as_ref().unwrap();
-    if options.verbose {
-        println!("Rebooting device into running mode...");
-    }
-    reboot(device, &RebootArgs::running(false, false), options).await
-}
-
-/// Reboots a One ROM this command `stopped` back into running mode and
-/// returns `result`. A failed reboot is the error where `result` is `Ok`.
-pub(crate) async fn restart(
-    options: &Options,
-    stopped: bool,
-    result: Result<(), Error>,
-) -> Result<(), Error> {
-    if !stopped {
-        return result;
-    }
-    match (result, reboot_to_running(options).await) {
-        (Ok(()), rebooted) => rebooted,
-        (Err(e), Ok(())) => Err(e),
-        (Err(e), Err(reboot)) => {
-            eprintln!("Warning: couldn't reboot the One ROM into running mode.\n  {reboot}");
-            Err(e)
-        }
-    }
 }
 
 /// Reboots a stopped device into the bootloader again.
@@ -351,58 +194,9 @@ pub(crate) async fn reboot_stopped_and_select(options: &mut Options) -> Result<(
     Ok(())
 }
 
-/// Refuses to program a commissioned board with an image for another board
-/// unless `force`.
-///
-/// An image without a board isn't checked. Where OTP can't be read it warns and
-/// goes ahead.
-async fn check_commissioned_board(
-    device: &Device,
-    image_board: Option<Board>,
-    force: bool,
-) -> Result<(), Error> {
-    let Some(image_board) = image_board else {
-        return Ok(());
-    };
-    let area = match PicobootOtp::open(device).await {
-        Ok(mut otp) => read_commissioning(&mut otp).await.map_err(Error::from),
-        Err(e) => Err(e),
-    };
-    match area {
-        Ok(area) => check_board(area.current().and_then(|i| i.board()), image_board, force),
-        Err(e) => {
-            eprintln!(
-                "Warning: Commissioning information couldn't be read so unable to check whether the board type matches version being programmed\n  {e}"
-            );
-            Ok(())
-        }
-    }
-}
-
 fn write_firmware_file(path: &str, data: &[u8]) -> Result<(), Error> {
     std::fs::write(path, data).map_err(|e| Error::io(path, e))?;
     println!("Firmware written to {path}");
-    Ok(())
-}
-
-pub(crate) async fn reboot_and_rescan(
-    options: &mut Options,
-    reboot_args: &RebootArgs,
-) -> Result<(), Error> {
-    let device = options.device.as_ref().unwrap();
-    if options.verbose {
-        println!("Rebooting device...");
-    }
-    let chip_id = device.chip_id;
-    reboot(device, reboot_args, options).await?;
-
-    if !reboot_args.fast {
-        let device = select_device_by_chip_id(chip_id, options).await?;
-        if options.verbose {
-            println!("{device}");
-        }
-        options.device = Some(device);
-    }
     Ok(())
 }
 
@@ -467,6 +261,121 @@ pub async fn cmd_program(
     validate_program_args(args)?;
     check_device(options, args, false)?;
 
+    // A running Lab refuses OTP reads, so it's stopped before the board and
+    // its size are read.
+    let mut stopped = stop_running_lab(options).await?;
+    let Prepared {
+        board,
+        data,
+        image,
+        reset_host,
+        reboot_args,
+    } = match prepare(options, args).await {
+        Ok(prepared) => prepared,
+        Err(e) => return restart(options, stopped, Err(e)).await,
+    };
+
+    loop {
+        if let Some(out) = &args.output
+            && let Err(e) = write_firmware_file(out, &data)
+        {
+            return restart(options, stopped, Err(e)).await;
+        }
+
+        flash_device(
+            options,
+            &data,
+            image.get_board(),
+            args.force,
+            args.verify,
+            stopped,
+        )
+        .await?;
+        stopped = false;
+
+        reboot_and_rescan(options, &reboot_args).await?;
+        println!("Programming complete");
+
+        if args.scan_slots {
+            if let Some(device) = options.device.as_ref() {
+                println!("Reading device after programming...");
+                crate::inspect::output_slot_info(device, options, "", &[])
+                    .await
+                    .inspect_err(|_| log::error!("Failed to read slots after programming"))?;
+            } else {
+                eprintln!("Failed to read device after programming");
+                return Err(Error::NoDevice);
+            }
+        }
+
+        // Before --follow, which does not return until the user stops watching.
+        if let Some((pin, tolerance_confirmed)) = reset_host {
+            crate::control::pulse_reset(
+                options,
+                pin,
+                board.as_ref(),
+                GPIO_RESET_DEFAULT_HOLD_MS,
+                tolerance_confirmed,
+            )
+            .await?;
+        }
+
+        if args.follow {
+            let device = options.device.as_ref().ok_or(Error::NoDevice)?;
+            crate::monitor::follow(device, None, options.verbose).await?;
+        }
+
+        if !args.batch {
+            break;
+        }
+
+        println!("Press any key to program next device, q to exit...");
+        let key = crate::utils::read_char()?;
+        if key.code == crossterm::event::KeyCode::Char('q') {
+            println!("Exiting batch programming mode");
+            break;
+        }
+
+        // Try and get a new device
+        match onerom_cli::device::select_device(None, options).await {
+            Ok(device) => {
+                options.device = Some(device);
+            }
+            Err(e) => {
+                eprintln!("Error selecting next device for programming:\n  {e}");
+                println!("Exiting batch programming mode");
+                break;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// What `onerom program` flashes and how.
+struct Prepared {
+    board: Option<Board>,
+    data: Vec<u8>,
+    image: ParsedDevice,
+    reset_host: Option<(ResolvedPin, bool)>,
+    reboot_args: RebootArgs,
+}
+
+/// Stops the device where it's running One ROM Lab. Returns whether it did.
+async fn stop_running_lab(options: &mut Options) -> Result<bool, Error> {
+    let lab = options
+        .device
+        .as_ref()
+        .is_some_and(|device| matches!(device.firmware, Some(Firmware::Lab(_))));
+    if !lab {
+        return Ok(false);
+    }
+    reboot_to_stopped(options, &[DeviceState::Running]).await
+}
+
+/// Resolves the board and gets the image `onerom program` flashes, checking
+/// both. Nothing is written.
+async fn prepare(options: &Options, args: &args::program::ProgramArgs) -> Result<Prepared, Error> {
     // Board must be resolved before acquire_program_image so it is available
     // for chip type validation when parsing --slot arguments.
     let board = resolve_board(options, &args.board)?;
@@ -540,75 +449,22 @@ pub async fn cmd_program(
         reboot_args.fast |= unmanageable;
     }
 
-    loop {
-        if let Some(out) = &args.output {
-            write_firmware_file(out, &data)?;
-        }
-
-        flash_device(options, &data, image.get_board(), args.force, args.verify).await?;
-
-        reboot_and_rescan(options, &reboot_args).await?;
-        println!("Programming complete");
-
-        if args.scan_slots {
-            if let Some(device) = options.device.as_ref() {
-                println!("Reading device after programming...");
-                crate::inspect::output_slot_info(device, options, "", &[])
-                    .await
-                    .inspect_err(|_| log::error!("Failed to read slots after programming"))?;
-            } else {
-                eprintln!("Failed to read device after programming");
-                return Err(Error::NoDevice);
-            }
-        }
-
-        // Before --follow, which does not return until the user stops watching.
-        if let Some((pin, tolerance_confirmed)) = reset_host {
-            crate::control::pulse_reset(
-                options,
-                pin,
-                board.as_ref(),
-                GPIO_RESET_DEFAULT_HOLD_MS,
-                tolerance_confirmed,
-            )
-            .await?;
-        }
-
-        if args.follow {
-            let device = options.device.as_ref().ok_or(Error::NoDevice)?;
-            crate::monitor::follow(device, None, options.verbose).await?;
-        }
-
-        if !args.batch {
-            break;
-        }
-
-        println!("Press any key to program next device, q to exit...");
-        let key = crate::utils::read_char()?;
-        if key.code == crossterm::event::KeyCode::Char('q') {
-            println!("Exiting batch programming mode");
-            break;
-        }
-
-        // Try and get a new device
-        match onerom_cli::device::select_device(None, options).await {
-            Ok(device) => {
-                options.device = Some(device);
-            }
-            Err(e) => {
-                eprintln!("Error selecting next device for programming:\n  {e}");
-                println!("Exiting batch programming mode");
-                break;
-            }
-        }
-    }
-
-    Ok(())
+    Ok(Prepared {
+        board,
+        data,
+        image,
+        reset_host,
+        reboot_args,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use onerom_app::FlashPlan;
+    use onerom_cli::error::plan_error;
+    use onerom_config::fw::FirmwareVersion;
+    use onerom_config::hw::BoardSize;
     use onerom_gen::FlashChips;
     use onerom_metadata::{MaybeKnown, OneromBoardSize};
 

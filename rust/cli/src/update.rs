@@ -8,17 +8,18 @@
 //! config and programs it with `program`'s build and flash steps.
 
 use onerom_app::{
-    BoardSize, CheckedImage, FlashPlan, PluginType, ReadBack, ReadBackError, RecordedPlugin,
-    SECTOR_SIZE, assemble_image, published_plugins, validate_resolved_plugin_types,
+    FlashPlan, PluginType, ReadBack, ReadBackError, SECTOR_SIZE, validate_resolved_plugin_types,
+};
+use onerom_cli::byte_order::{
+    Finding, Intent, Message, SlotCheck, finding_message, print, reporter,
 };
 use onerom_cli::device::{DeviceState, matches_serial, select_device};
 use onerom_cli::plugin::{LocalFetch, ResolvedPlugin, parse_plugin, resolve_plugin};
-use onerom_cli::read_back::{
-    device_read_back_error, inline_files, problem_error, read_back, read_back_error,
-};
+use onerom_cli::read_back::{device_read_back_error, inline_files, read_back, read_back_error};
 use onerom_cli::slot::{
     SlotSpec, check_confirmations, check_slot_chip_types, parse_slots, slot_to_chip_set_config,
 };
+use onerom_cli::update::{SlotImage, build_slot, inline_slots, program, read_device, rebuild};
 use onerom_cli::usb::{RebootArgs, enumerate_devices, flash_program, flash_read};
 use onerom_cli::{Error, Options};
 use onerom_config::chip::ChipType;
@@ -33,21 +34,18 @@ use onerom_metadata::{
 };
 
 use crate::args::update::{
-    CloneArgs, RebuildArgs, UpdateAddSlotArgs, UpdateBootSlotArgs, UpdateCommitArgs,
-    UpdateFirmwareArgs, UpdatePluginArgs, UpdateSlotArgs,
+    CloneArgs, UpdateAddSlotArgs, UpdateBootSlotArgs, UpdateCommitArgs, UpdateFirmwareArgs,
+    UpdatePluginArgs, UpdateSlotArgs,
 };
-use crate::firmware::{
-    accept_image, acquire_firmware, build_rom_image, confirm_slot_overrides, plugin_error,
-};
-use crate::program::{
-    flash_device, image_size, plan_lines, reboot_and_rescan, reboot_to_stopped, restart,
-};
-use crate::save::chip_index;
+use crate::firmware::{acquire_firmware, confirm_slot_overrides, plugin_error};
+use crate::program::{plan_lines, reboot_and_rescan, reboot_to_stopped, restart};
 use crate::utils::{check_device, resolve_board};
+
+pub(crate) use onerom_cli::update::{Command, check_recovered, reused_firmware};
 
 pub async fn cmd_firmware(options: &mut Options, args: &UpdateFirmwareArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
-    let read_back = read_device(options).await?;
+    let read_back = read_device(options.device.as_ref().ok_or(Error::NoDevice)?).await?;
     let firmware = firmware(options, &args.base_firmware, &args.version, read_back.board).await?;
     let config = inline_files(&read_back);
     rebuild(
@@ -57,30 +55,69 @@ pub async fn cmd_firmware(options: &mut Options, args: &UpdateFirmwareArgs) -> R
         config,
         read_back.board,
         firmware,
-        &args.rebuild,
+        args.rebuild.force,
+        reporter(options.verbose),
     )
     .await
 }
 
 pub async fn cmd_slot(options: &mut Options, args: &UpdateSlotArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
-    let read_back = read_device(options).await?;
-    let config = replace_rom(&read_back, args.slot, args.chip, &args.image)?;
-    rebuild(
+    let verbose = options.verbose;
+    let rebuilt = build_slot(
         options,
-        Command::Update,
-        &read_back,
-        config,
-        read_back.board,
-        reused_firmware(&read_back),
-        &args.rebuild,
+        args.slot,
+        args.chip,
+        SlotImage::File(&args.image),
+        args.transform.as_deref().unwrap_or_default(),
+        args.size_handling.clone(),
+        args.rebuild.force,
+        |own| {
+            if let Some(check) = own {
+                print(slot_byte_order_message(check, verbose));
+            }
+        },
     )
-    .await
+    .await?;
+    program(options, rebuilt).await
+}
+
+/// The byte-order message for the image `update slot` supplies. It refers to
+/// `--transform` where `onerom program` refers to the `transform=` slot key.
+fn slot_byte_order_message(check: &SlotCheck, verbose: bool) -> Option<Message> {
+    let name = &check.name;
+    let warn = |text: String| {
+        Some(Message {
+            text,
+            warning: true,
+        })
+    };
+    match (check.intent, check.finding) {
+        (Intent::ServeAsIs | Intent::ServeSwapped, Finding::Unidentified) => {
+            verbose.then(|| Message {
+                text: format!(
+                    "Unable to tell which way around the byte pairs are in {name}.  If the slot\n  \
+                     does not work, try --transform swap_bytes."
+                ),
+                warning: false,
+            })
+        }
+        (Intent::ServeAsIs, Finding::Wrong(saw)) => warn(format!(
+            "Warning: {name} starts with {saw}, high byte of each pair first.\n  \
+             One ROM needs the low byte of each pair first.  Add --transform swap_bytes."
+        )),
+        (Intent::ServeSwapped, Finding::Wrong(saw)) => warn(format!(
+            "Warning: {name} starts with {saw} and was already the way One\n  \
+             ROM needs it.  --transform swap_bytes has swapped it the wrong way round.\n  \
+             Remove --transform swap_bytes."
+        )),
+        (intent, finding) => finding_message(name, intent, finding, verbose),
+    }
 }
 
 pub async fn cmd_add_slot(options: &mut Options, args: &UpdateAddSlotArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
-    let read_back = read_device(options).await?;
+    let read_back = read_device(options.device.as_ref().ok_or(Error::NoDevice)?).await?;
     let slots = parse_slots(&args.slot, &read_back.board)?;
     check_slot_chip_types(&slots, &read_back.board, &read_back.version)?;
     confirm_slot_overrides(options, &check_confirmations(&slots)).await?;
@@ -92,14 +129,15 @@ pub async fn cmd_add_slot(options: &mut Options, args: &UpdateAddSlotArgs) -> Re
         config,
         read_back.board,
         reused_firmware(&read_back),
-        &args.rebuild,
+        args.rebuild.force,
+        reporter(options.verbose),
     )
     .await
 }
 
 pub async fn cmd_plugin(options: &mut Options, args: &UpdatePluginArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
-    let read_back = read_device(options).await?;
+    let read_back = read_device(options.device.as_ref().ok_or(Error::NoDevice)?).await?;
     let config = plugin_config(
         &read_back,
         &args.plugin,
@@ -114,7 +152,8 @@ pub async fn cmd_plugin(options: &mut Options, args: &UpdatePluginArgs) -> Resul
         config,
         read_back.board,
         reused_firmware(&read_back),
-        &args.rebuild,
+        args.rebuild.force,
+        reporter(options.verbose),
     )
     .await
 }
@@ -234,27 +273,10 @@ pub async fn cmd_clone(options: &mut Options, args: &CloneArgs) -> Result<(), Er
         config,
         board,
         reused_firmware(&read_back),
-        &args.rebuild,
+        args.rebuild.force,
+        reporter(options.verbose),
     )
     .await
-}
-
-/// The command a rebuild is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Command {
-    Update,
-    Clone,
-}
-
-impl Command {
-    /// The One ROM or firmware file the command reads, as the subject of a
-    /// sentence.
-    fn source(self) -> &'static str {
-        match self {
-            Command::Update => "The One ROM",
-            Command::Clone => "The source",
-        }
-    }
 }
 
 /// Whether `clone --from` value `from` is a serial number rather than a file.
@@ -304,57 +326,6 @@ pub(crate) fn source_error(error: Error) -> Error {
         },
         error => error,
     }
-}
-
-/// Reads the selected One ROM back. Fails where part of its config couldn't be
-/// read back, as a rebuild would lose it.
-async fn read_device(options: &Options) -> Result<ReadBack, Error> {
-    let device = options.device.as_ref().ok_or(Error::NoDevice)?;
-    let read_back = read_back(device).await?;
-    check_recovered(&read_back)?;
-    Ok(read_back)
-}
-
-pub(crate) fn check_recovered(read_back: &ReadBack) -> Result<(), Error> {
-    match read_back.problems.first() {
-        Some(problem) => Err(problem_error(read_back, problem)),
-        None => Ok(()),
-    }
-}
-
-/// [`inline_slots`]'s config with chip `chip` of ROM slot `slot` replaced by
-/// `image`. Without `chip`, the slot's only chip.
-///
-/// An `image` with the name of one of `read_back`'s files is that file as
-/// `save --path` saved it, possibly edited. Its label is copied from that
-/// file's chip so the next save writes the same name and label. Any other
-/// `image` is labelled with its path.
-pub(crate) fn replace_rom(
-    read_back: &ReadBack,
-    slot: u8,
-    chip: Option<u8>,
-    image: &str,
-) -> Result<Config, Error> {
-    let set = read_back
-        .chip_set_of_slot(slot.into())
-        .ok_or_else(|| no_slot(read_back, slot.into()))?;
-    let name = std::path::Path::new(image)
-        .file_name()
-        .and_then(|name| name.to_str());
-    let label = read_back
-        .config
-        .chip_sets
-        .iter()
-        .flat_map(|set| &set.chips)
-        .find(|chip| Some(chip.file.as_str()) == name && read_back.file(&chip.file).is_some())
-        .and_then(|chip| chip.label.clone());
-    let mut config = inline_slots(read_back);
-    let chips = &mut config.chip_sets[set].chips;
-    let index = chip_index(slot, chips.len(), chip)?;
-    let chip = &mut chips[index];
-    chip.file = image.to_string();
-    chip.label = label;
-    Ok(config)
 }
 
 /// [`inline_slots`]'s config with `slots` added after the last ROM slot.
@@ -437,23 +408,6 @@ pub(crate) fn clone_config(read_back: &ReadBack, target: Option<&ParsedDevice>) 
     config
 }
 
-/// [`inline_files`]'s config with every plugin slot inlined as read,
-/// published or not, so the data each plugin stores in its slot is kept.
-/// `update firmware` builds from [`inline_files`]'s instead so a published
-/// plugin comes from its release for the new firmware.
-fn inline_slots(read_back: &ReadBack) -> Config {
-    let mut read_back = read_back.clone();
-    read_back.reuse_plugin_slots();
-    inline_files(&read_back)
-}
-
-fn no_slot(read_back: &ReadBack, slot: usize) -> Error {
-    let slots = (0..read_back.config.chip_sets.len())
-        .take_while(|&slot| read_back.chip_set_of_slot(slot).is_some())
-        .count();
-    Error::NoSlot { slot, slots }
-}
-
 fn set_plugin_type(set: &ChipSetConfig) -> Option<PluginType> {
     let chip_type = set.chips.first()?.chip_type.resolved();
     if chip_type == ChipType::SystemPlugin {
@@ -485,179 +439,6 @@ async fn firmware(
     Ok((firmware, version))
 }
 
-pub(crate) fn reused_firmware(read_back: &ReadBack) -> (Vec<u8>, FirmwareVersion) {
-    (read_back.base_firmware.clone(), read_back.version)
-}
-
-/// `error`, from building the config `command` read for `board`, as `update`
-/// and `clone` report it.
-#[allow(clippy::wildcard_enum_match_arm)]
-fn build_error(command: Command, board: Board, error: Error) -> Error {
-    use onerom_fw::Error as FwError;
-    use onerom_gen::Error as GenError;
-
-    let Error::Build(error) = error else {
-        return error;
-    };
-    match error {
-        FwError::Parse {
-            error:
-                GenError::FirmwareTooOld {
-                    feat,
-                    version,
-                    minimum,
-                },
-        }
-        | FwError::Build {
-            error:
-                GenError::FirmwareTooOld {
-                    feat,
-                    version,
-                    minimum,
-                },
-        } => Error::FirmwareTooOldFor {
-            feature: feat.to_string(),
-            version,
-            minimum,
-        },
-        // onerom-fw's parse error message is about a supplied config, and
-        // this config was read.
-        FwError::Parse { error } => Error::Build(FwError::build(error)),
-        FwError::Build {
-            error:
-                GenError::ImageTooSmall {
-                    chip_type,
-                    filename,
-                    expected,
-                    actual,
-                },
-        } => Error::ImageTooSmall {
-            file: filename,
-            chip_type: chip_type.name().to_string(),
-            expected,
-            actual,
-        },
-        FwError::Build {
-            error:
-                GenError::SlotUnsupported {
-                    slot,
-                    chip_type,
-                    reason,
-                    ..
-                },
-        } if command == Command::Clone => Error::DestinationUnsupported {
-            board: board.name().to_string(),
-            slot,
-            chip_type: chip_type.name().to_string(),
-            reason,
-        },
-        error => Error::Build(error),
-    }
-}
-
-/// Builds `config` for `board` with `firmware` and programs it onto the
-/// selected One ROM. `config` has `read_back`'s files inlined.
-async fn rebuild(
-    options: &mut Options,
-    command: Command,
-    read_back: &ReadBack,
-    config: Config,
-    board: Board,
-    (firmware, version): (Vec<u8>, FirmwareVersion),
-    args: &RebuildArgs,
-) -> Result<(), Error> {
-    let device = options.device.as_ref().ok_or(Error::NoDevice)?;
-    let size = device.flash_chips().size();
-    let installed = device.onerom().and_then(ParsedDevice::version);
-    let (checked, desc) = build_image(
-        options,
-        command,
-        &config,
-        board,
-        (firmware, version),
-        size,
-        args.force,
-    )
-    .await?;
-    if options.verbose && !desc.is_empty() {
-        println!("ROM configuration:\n---\n{desc}\n---");
-    }
-    if let Some(line) = firmware_change(installed, version) {
-        println!("{line}");
-    }
-    for line in plugin_changes(&read_back.plugins, &published_plugins(&checked.device)) {
-        println!("{line}");
-    }
-
-    let (data, image) = accept_image(options, checked, args.force, Some(board))?;
-    flash_device(options, &data, image.get_board(), args.force, false).await?;
-    reboot_and_rescan(options, &RebootArgs::running(false, false)).await?;
-    println!("Programming complete");
-    Ok(())
-}
-
-/// The image built from `config` and the description of its ROMs.
-pub(crate) async fn build_image(
-    options: &Options,
-    command: Command,
-    config: &Config,
-    board: Board,
-    (firmware, version): (Vec<u8>, FirmwareVersion),
-    size: BoardSize,
-    force: bool,
-) -> Result<(CheckedImage, String), Error> {
-    let json = config_json(config)?;
-    let (fw_props, metadata, roms, desc) = build_rom_image(
-        options,
-        &json,
-        version,
-        board,
-        Variant::RP2350,
-        image_size(version, size),
-        force,
-        &onerom_cli::CliFetch,
-        |_| Ok(()),
-    )
-    .await
-    .map_err(|e| build_error(command, board, e))?;
-    let checked = assemble_image(&fw_props, firmware, metadata, roms).await?;
-    Ok((checked, desc))
-}
-
-fn config_json(config: &Config) -> Result<String, Error> {
-    serde_json::to_string(config)
-        .map_err(|e| Error::Other(format!("Failed to serialize the config: {e}")))
-}
-
-/// The line for a rebuild that moves the One ROM from firmware `before` to
-/// another release, `after`.
-pub(crate) fn firmware_change(
-    before: Option<FirmwareVersion>,
-    after: FirmwareVersion,
-) -> Option<String> {
-    let release = |version: FirmwareVersion| (version.major(), version.minor(), version.patch());
-    let before = before.filter(|&before| release(before) != release(after))?;
-    Some(format!("Updating firmware from v{before} to v{after}"))
-}
-
-/// A line for each published plugin the rebuild moves to another release.
-pub(crate) fn plugin_changes(before: &[RecordedPlugin], after: &[RecordedPlugin]) -> Vec<String> {
-    after
-        .iter()
-        .filter_map(|new| {
-            let old = before
-                .iter()
-                .find(|old| old.plugin_type == new.plugin_type && old.name == new.name)?;
-            (old.version != new.version).then(|| {
-                format!(
-                    "Updating plugin {} from v{} to v{}",
-                    new.name, old.version, new.version
-                )
-            })
-        })
-        .collect()
-}
-
 /// The error `rebuild` returns for `config`.
 #[cfg(test)]
 pub(crate) async fn build_failure(
@@ -676,8 +457,8 @@ pub(crate) async fn build_failure(
         #[cfg(feature = "airfrog")]
         airfrog: None,
     };
-    let json = config_json(config).unwrap();
-    let result = build_rom_image(
+    let json = onerom_cli::update::config_json(config).unwrap();
+    let result = crate::firmware::build_rom_image(
         &options,
         &json,
         version,
@@ -687,9 +468,10 @@ pub(crate) async fn build_failure(
         false,
         &onerom_cli::CliFetch,
         |_| Ok(()),
+        onerom_cli::byte_order::reporter(false),
     )
     .await;
-    build_error(command, board, result.err().unwrap())
+    onerom_cli::update::build_error(command, board, result.err().unwrap())
 }
 
 #[cfg(test)]
@@ -702,16 +484,22 @@ mod tests {
     use onerom_cli::plugin::{PluginNote, PluginVersion, ResolvedSource, check_config_plugins};
     use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::mcu::Family;
-    use onerom_gen::{Builder, FIRMWARE_SIZE, FileData, INLINE_BASE64};
+    use onerom_gen::{Builder, FIRMWARE_SIZE, FileData, INLINE_BASE64, SizeHandling, Transform};
     use serde_json::json;
 
     use super::*;
     use crate::args::save::SaveArgs;
+    use crate::firmware::build_rom_image;
     use crate::save::save;
     use crate::test_board::{
         Files, HOST_CONTROL_URL, IMAGE_2364, NoFetch, USB_URL, base_firmware, config_2364,
         holds_in_order, image_2364, image_2364_sets, image_2364_version, image_with_plugins,
         image_with_plugins_version, image_with_usb, published_plugin, slot_range,
+    };
+    use onerom_app::{assemble_image, published_plugins};
+    use onerom_cli::update::{
+        boot_slot, build_image, config_json, firmware_change, plugin_changes, replace_rom,
+        served_slot,
     };
 
     const VERSION: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
@@ -763,6 +551,7 @@ mod tests {
             false,
             &NoFetch,
             |_| Ok(()),
+            onerom_cli::byte_order::reporter(false),
         )
         .await
         .unwrap();
@@ -802,7 +591,15 @@ mod tests {
         let kernal = dir.path().join("kernal.bin");
         std::fs::write(&kernal, [0xa5; IMAGE_2364 / 2]).unwrap();
         let kernal = kernal.to_string_lossy();
-        let config = replace_rom(&read_back().await, 1, None, &kernal).unwrap();
+        let config = replace_rom(
+            &read_back().await,
+            1,
+            None,
+            SlotImage::File(&kernal),
+            &[],
+            SizeHandling::None,
+        )
+        .unwrap();
 
         let e = build_failure(Command::Update, &config, VERSION, Board::Fire24F).await;
         assert!(
@@ -939,7 +736,15 @@ mod tests {
         std::fs::write(&kernal, [0xa5; IMAGE_2364]).unwrap();
         let kernal = kernal.to_string_lossy();
 
-        let config = replace_rom(&read_back, 1, None, &kernal).unwrap();
+        let config = replace_rom(
+            &read_back,
+            1,
+            None,
+            SlotImage::File(&kernal),
+            &[],
+            SizeHandling::None,
+        )
+        .unwrap();
         let after = rebuilt(config).await;
 
         assert_eq!(rom(&after, 1, 0), [0xa5; IMAGE_2364]);
@@ -979,7 +784,15 @@ mod tests {
 
         // `onerom update slot --slot 0 --image <name>` run in c64. The build
         // reads a relative path from the directory it runs in.
-        let mut config = replace_rom(&read_back, 0, None, &name).unwrap();
+        let mut config = replace_rom(
+            &read_back,
+            0,
+            None,
+            SlotImage::File(&name),
+            &[],
+            SizeHandling::None,
+        )
+        .unwrap();
         for chip in config
             .chip_sets
             .iter_mut()
@@ -1026,7 +839,15 @@ mod tests {
             let saved = dir.path().join(&file.name);
             std::fs::write(&saved, [0xa5; IMAGE_2364]).unwrap();
 
-            let config = replace_rom(&before, slot, chip, &saved.to_string_lossy()).unwrap();
+            let config = replace_rom(
+                &before,
+                slot,
+                chip,
+                SlotImage::File(&saved.to_string_lossy()),
+                &[],
+                SizeHandling::None,
+            )
+            .unwrap();
             let after = rebuilt(config).await;
 
             assert_eq!(rom(&after, slot.into(), index), [0xa5; IMAGE_2364]);
@@ -1126,7 +947,15 @@ mod tests {
     #[tokio::test]
     async fn a_chip_of_a_slot_holding_several_is_replaced() {
         let read_back = read_back().await;
-        let config = replace_rom(&read_back, 2, Some(1), "char.bin").unwrap();
+        let config = replace_rom(
+            &read_back,
+            2,
+            Some(1),
+            SlotImage::File("char.bin"),
+            &[],
+            SizeHandling::None,
+        )
+        .unwrap();
 
         let inlined = inline_slots(&read_back);
         let (old, new) = (&inlined.chip_sets[2].chips, &config.chip_sets[2].chips);
@@ -1139,7 +968,17 @@ mod tests {
     #[tokio::test]
     async fn a_slot_or_chip_it_doesnt_have_isnt_replaced() {
         let read_back = read_back().await;
-        let error = |slot, chip| replace_rom(&read_back, slot, chip, "a.bin").unwrap_err();
+        let error = |slot, chip| {
+            replace_rom(
+                &read_back,
+                slot,
+                chip,
+                SlotImage::File("a.bin"),
+                &[],
+                SizeHandling::None,
+            )
+            .unwrap_err()
+        };
 
         let e = error(3, None);
         assert!(matches!(e, Error::NoSlot { slot: 3, slots: 3 }), "{e:?}");
@@ -1484,7 +1323,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let kernal = dir.path().join("kernal.bin");
         std::fs::write(&kernal, [0x5a; IMAGE_2364]).unwrap();
-        let config = replace_rom(&read_back, 1, None, &kernal.to_string_lossy()).unwrap();
+        let config = replace_rom(
+            &read_back,
+            1,
+            None,
+            SlotImage::File(&kernal.to_string_lossy()),
+            &[],
+            SizeHandling::None,
+        )
+        .unwrap();
 
         let (checked, _) = build_image(
             &options(),
@@ -1494,6 +1341,7 @@ mod tests {
             reused_firmware(&read_back),
             BoardSize::M,
             false,
+            reporter(false),
         )
         .await
         .unwrap();
@@ -1526,6 +1374,7 @@ mod tests {
             reused_firmware(&read_back),
             BoardSize::M,
             false,
+            reporter(false),
         )
         .await
         .unwrap();
@@ -1551,7 +1400,15 @@ mod tests {
         let kernal = dir.path().join("kernal.bin");
         std::fs::write(&kernal, [0x5a; IMAGE_2364]).unwrap();
 
-        let config = replace_rom(&read_back, 0, None, &kernal.to_string_lossy()).unwrap();
+        let config = replace_rom(
+            &read_back,
+            0,
+            None,
+            SlotImage::File(&kernal.to_string_lossy()),
+            &[],
+            SizeHandling::None,
+        )
+        .unwrap();
         let after = rebuilt_image(config).await;
 
         for slot in [0, 1] {
@@ -1660,6 +1517,7 @@ mod tests {
             false,
             &NoFetch,
             |_| Ok(()),
+            onerom_cli::byte_order::reporter(false),
         )
         .await
         .unwrap();
@@ -1689,5 +1547,223 @@ mod tests {
         for slot in [0, 1] {
             assert!(same_slot(&image, &after, slot).await, "{slot}");
         }
+    }
+
+    /// `image` parsed as a running One ROM's, with runtime info recording
+    /// slot `served` as served and slot `boot` as booted. Both count plugins.
+    async fn running(mut image: Vec<u8>, served: u8, boot: u8) -> ParsedDevice {
+        use onerom_cli::usb::FLASH_BASE;
+        use onerom_fw_parser::Parser;
+        use onerom_fw_parser::readers::{MemoryReader, RegionKind};
+        use onerom_metadata::{
+            ONEROM_INFO_OFFSET, ONEROM_INFO_RUNTIME_OFFSET,
+            ONEROM_RUNTIME_INFO_BOOT_SLOT_INDEX_OFFSET, ONEROM_RUNTIME_INFO_SIZE,
+            RUNTIME_INFO_MAGIC, RUNTIME_INFO_VERSION,
+        };
+        const RAM: u32 = 0x2008_0000;
+        // onerom_runtime_info_t's rom_slot_index. The schema doesn't fix its
+        // offset, so it has no constant.
+        const ROM_SLOT_INDEX_OFFSET: usize = 11;
+
+        let at = ONEROM_INFO_OFFSET as usize + ONEROM_INFO_RUNTIME_OFFSET;
+        image[at..at + 4].copy_from_slice(&RAM.to_le_bytes());
+        let mut ram = vec![0u8; ONEROM_RUNTIME_INFO_SIZE];
+        ram[0..4].copy_from_slice(RUNTIME_INFO_MAGIC.as_bytes());
+        ram[4..8].copy_from_slice(&RUNTIME_INFO_VERSION.to_le_bytes());
+        ram[ROM_SLOT_INDEX_OFFSET] = served;
+        ram[ONEROM_RUNTIME_INFO_BOOT_SLOT_INDEX_OFFSET] = boot;
+        let mut reader = MemoryReader::new(image, FLASH_BASE);
+        reader.add_region(RegionKind::Ram, ram, RAM);
+        Parser::with_base_flash_address(&mut reader, FLASH_BASE, RAM)
+            .parse_device()
+            .await
+    }
+
+    /// The boot and served slots are numbered without plugins.
+    #[tokio::test]
+    async fn slots_are_numbered_without_plugins() {
+        let image = image_with_plugins(&[USB_URL, HOST_CONTROL_URL]).await;
+        let onerom = running(image, 2, 2).await;
+        assert_eq!(boot_slot(&onerom), Some(0));
+        assert_eq!(served_slot(&onerom), Some(0));
+    }
+
+    /// One ROM serves the slot it booted with after a reboot, whatever it
+    /// serves now.
+    #[tokio::test]
+    async fn the_boot_slot_isnt_the_served_slot() {
+        let image = image_2364_sets(Board::Fire24F, &["single", "single", "single"], &[]).await;
+        let onerom = running(image, 2, 0).await;
+        assert_eq!(boot_slot(&onerom), Some(0));
+        assert_eq!(served_slot(&onerom), Some(2));
+    }
+
+    /// Firmware before 0.8.2 doesn't record the boot slot, and the slot it
+    /// serves is the one it booted with.
+    #[tokio::test]
+    async fn without_a_boot_slot_the_served_slot_is_used() {
+        let image = image_2364_sets(Board::Fire24F, &["single", "single", "single"], &[]).await;
+        let onerom = running(image, 1, 0xFF).await;
+        assert_eq!(boot_slot(&onerom), Some(1));
+    }
+
+    /// A served image that isn't a slot's, and a plugin slot, aren't ROM
+    /// slots.
+    #[tokio::test]
+    async fn an_image_that_isnt_a_rom_slot_has_no_number() {
+        let image = image_with_plugins(&[USB_URL]).await;
+        let onerom = running(image, 0xFF, 0).await;
+        assert_eq!(served_slot(&onerom), None);
+        assert_eq!(boot_slot(&onerom), None);
+    }
+
+    /// Flash alone, without runtime info, has neither slot.
+    #[tokio::test]
+    async fn a_one_rom_that_isnt_running_has_no_slots() {
+        let image = image_2364_sets(Board::Fire24F, &["single"], &[]).await;
+        let parsed = parse_firmware(&image).await;
+        assert_eq!(boot_slot(&parsed), None);
+        assert_eq!(served_slot(&parsed), None);
+    }
+
+    /// An image supplied as bytes is recorded under the name supplied with it,
+    /// and served with the transform supplied.
+    #[tokio::test]
+    async fn a_slot_is_updated_with_bytes_and_a_transform() {
+        let read_back = read_back().await;
+        let data: Vec<u8> = (0..IMAGE_2364).map(|n| n as u8).collect();
+        let image = SlotImage::Data {
+            data: &data,
+            name: "kernal.bin",
+        };
+        let config = replace_rom(
+            &read_back,
+            1,
+            None,
+            image,
+            &[Transform::SwapBytes],
+            SizeHandling::None,
+        )
+        .unwrap();
+        let after = rebuilt(config).await;
+        let swapped: Vec<u8> = data.chunks(2).flat_map(|w| [w[1], w[0]]).collect();
+        assert_eq!(rom(&after, 1, 0), swapped);
+        let set = after.chip_set_of_slot(1).unwrap();
+        let chip = &after.config.chip_sets[set].chips[0];
+        assert_eq!(chip.label.as_deref(), Some("kernal.bin"));
+    }
+
+    #[tokio::test]
+    async fn a_slot_is_updated_with_size_handling() {
+        let read_back = read_back().await;
+        let dir = tempfile::tempdir().unwrap();
+        let half = dir.path().join("half.bin");
+        let data: Vec<u8> = (0..IMAGE_2364 / 2).map(|n| n as u8).collect();
+        std::fs::write(&half, &data).unwrap();
+        let image = half.to_string_lossy();
+        let config = replace_rom(
+            &read_back,
+            1,
+            None,
+            SlotImage::File(&image),
+            &[],
+            SizeHandling::Duplicate,
+        )
+        .unwrap();
+        let after = rebuilt(config).await;
+        assert_eq!(rom(&after, 1, 0), [data.clone(), data].concat());
+    }
+
+    /// `words`, which start `onerom update slot`, parsed.
+    fn slot_args(words: &str) -> UpdateSlotArgs {
+        use clap::Parser;
+        let cli = crate::args::Cli::try_parse_from(words.split_whitespace()).unwrap();
+        let crate::args::Commands::Update(update) = cli.command else {
+            panic!("not update");
+        };
+        let crate::args::update::UpdateCommands::Slot(args) = update.command else {
+            panic!("not update slot");
+        };
+        args
+    }
+
+    #[test]
+    fn update_slot_takes_a_transform_and_size_handling() {
+        let args = slot_args("onerom update slot --slot 0 --image k.rom");
+        assert_eq!(args.transform, None);
+        assert!(matches!(args.size_handling, SizeHandling::None));
+        let args = slot_args(
+            "onerom update slot --slot 0 --image k.rom --transform deinterleave:1/2+swap_bytes \
+             --size-handling dup",
+        );
+        assert_eq!(
+            args.transform.unwrap(),
+            [
+                Transform::Deinterleave {
+                    offset: 1,
+                    stride: 2,
+                    bytes: 1
+                },
+                Transform::SwapBytes
+            ]
+        );
+        assert!(matches!(args.size_handling, SizeHandling::Duplicate));
+        use clap::Parser;
+        for bad in ["--transform reverse", "--size-handling double"] {
+            let words = format!("onerom update slot --slot 0 --image k.rom {bad}");
+            assert!(
+                crate::args::Cli::try_parse_from(words.split_whitespace()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    fn slot_check(intent: Intent, finding: Finding) -> SlotCheck {
+        SlotCheck {
+            index: 0,
+            name: "kick.rom".to_string(),
+            intent,
+            finding,
+        }
+    }
+
+    /// The image `update slot` supplies gets advice about `--transform`.
+    #[test]
+    fn update_slot_byte_order_advice_refers_to_its_option() {
+        use onerom_cli::byte_order::Evidence;
+        let header = Finding::Wrong(Evidence::AmigaRomHeader);
+        let text = |intent, finding, verbose| {
+            slot_byte_order_message(&slot_check(intent, finding), verbose)
+        };
+
+        let m = text(Intent::ServeAsIs, header, false).unwrap();
+        assert!(m.warning);
+        assert_eq!(
+            m.text,
+            "Warning: kick.rom starts with an Amiga ROM header, high byte of each pair first.\n  \
+             One ROM needs the low byte of each pair first.  Add --transform swap_bytes."
+        );
+        let m = text(Intent::ServeSwapped, header, false).unwrap();
+        assert!(m.warning);
+        assert_eq!(
+            m.text,
+            "Warning: kick.rom starts with an Amiga ROM header and was already the way One\n  \
+             ROM needs it.  --transform swap_bytes has swapped it the wrong way round.\n  \
+             Remove --transform swap_bytes."
+        );
+        assert_eq!(text(Intent::ServeAsIs, Finding::Unidentified, false), None);
+        let m = text(Intent::ServeAsIs, Finding::Unidentified, true).unwrap();
+        assert!(!m.warning);
+        assert!(
+            m.text.ends_with("try --transform swap_bytes."),
+            "{}",
+            m.text
+        );
+        let right = Finding::Right(Evidence::AmigaRomHeader);
+        assert_eq!(text(Intent::ServeAsIs, right, false), None);
+        assert_eq!(
+            text(Intent::ServeAsIs, right, true),
+            finding_message("kick.rom", Intent::ServeAsIs, right, true)
+        );
     }
 }

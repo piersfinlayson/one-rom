@@ -3,7 +3,7 @@
 // MIT License
 
 mod common;
-use crate::common::{fails, onerom, succeeds};
+use crate::common::{NO_DEVICE, fails, onerom, succeeds};
 
 #[test]
 fn scan_help_succeeds() {
@@ -13,7 +13,7 @@ fn scan_help_succeeds() {
 #[test]
 fn scan_with_serial_wildcard_succeeds() {
     // No match expected, but shouldn't error
-    succeeds(onerom().args(["scan", "--serial", "*"]));
+    succeeds(onerom().args(NO_DEVICE).args(["scan", "--serial", "*"]));
 }
 
 #[test]
@@ -33,17 +33,16 @@ fn scan_with_duplicate_vid_pid_fails() {
 
 #[test]
 fn scan_with_unrecognised_flag_succeeds() {
-    succeeds(onerom().args(["--unrecognised", "scan"]));
+    succeeds(onerom().args(NO_DEVICE).args(["--unrecognised", "scan"]));
 }
 
 #[test]
 fn scan_no_devices_output() {
-    let out = onerom().args(["scan"]).output().unwrap();
+    let out = onerom().args(NO_DEVICE).args(["scan"]).output().unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // Handle both no devices (CI) and at least one device (local dev)
     assert!(
-        stdout.contains("No matching devices found") || stdout.contains("found "),
+        stdout.contains("No matching devices found"),
         "unexpected output: {stdout}"
     );
 }
