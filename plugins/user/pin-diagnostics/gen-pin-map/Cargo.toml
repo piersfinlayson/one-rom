@@ -1,0 +1,11 @@
+[package]
+name = "gen-pin-map"
+version = "0.1.0"
+edition = "2024"
+publish = false
+authors = ["Piers Finlayson <piers@piers.rocks>"]
+license = "MIT"
+description = "Generates the pin diagnostics plugin's pin map"
+
+[dependencies]
+onerom-config = ">=0.7.2"

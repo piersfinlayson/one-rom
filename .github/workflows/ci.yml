@@ -464,6 +464,7 @@ jobs:
         make -C plugins/user/blink
         make -C plugins/user/ext-flash
         make -C plugins/user/host-control
+        make -C plugins/user/pin-diagnostics
         make -C plugins/user/rgb
         make -C plugins/user/slot-colour
         make -C firmware/ora/examples
