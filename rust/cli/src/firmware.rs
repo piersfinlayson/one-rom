@@ -12,12 +12,15 @@ use onerom_config::mcu::RP235X_BASE_FLASH;
 use onerom_config::mcu::Variant;
 use onerom_fw::net::{Release, Releases};
 use onerom_fw_parser::readers::MemoryReader;
-use onerom_fw_parser::{ParseError, ParsedDevice, SlotKind};
+use onerom_fw_parser::{OneRom, ParseError, ParsedDevice, SlotKind};
 use onerom_gen::ChipSetType;
 use onerom_gen::compat::{
     ChipCompat, check_chip_set_on_board, default_cs_config, format_size, supported_chips,
 };
-use onerom_gen::{Config, FIRMWARE_SIZE, FlashChips, second_chip_supported, supports_board_size};
+use onerom_gen::{
+    Config, FIRMWARE_SIZE, FlashChips, MAX_SUPPORTED_FIRMWARE_VERSION_V2, second_chip_supported,
+    supports_board_size,
+};
 use onerom_lab_parser::LabParser;
 use onerom_metadata::{ONEROM_INFO_METADATA_OFFSET, ONEROM_INFO_OFFSET};
 
@@ -164,6 +167,13 @@ fn check_firmware_size(options: &Options, data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_release_version(version: FirmwareVersion) -> Result<(), Error> {
+    if version > MAX_SUPPORTED_FIRMWARE_VERSION_V2 {
+        return Err(Error::ReleaseTooNew { version });
+    }
+    Ok(())
+}
+
 // ------------------------------- Release resolution -------------------------------
 
 /// Release `version` of the firmware for `board`, or the latest release where
@@ -224,8 +234,15 @@ async fn acquire_local_firmware(
         println!("Using local firmware: {firmware}");
     }
     let data = std::fs::read(firmware).map_err(|e| Error::io(firmware, e))?;
-    check_firmware_size(options, &data)?;
     let info = parse_firmware(&data).await;
+    // Before the size check because newer firmware can be larger.
+    if let Some(version) = info.as_schema().and_then(OneRom::newer_version) {
+        return Err(Error::FirmwareTooNew {
+            what: firmware.to_string(),
+            version,
+        });
+    }
+    check_firmware_size(options, &data)?;
     let version = info
         .version()
         .ok_or_else(|| Error::Other("Could not determine firmware version".to_string()))?;
@@ -248,6 +265,7 @@ async fn acquire_release_firmware(
     let releases = Releases::from_network_async().await?;
     let release = resolve_release(&releases, version_arg, board, mcu)?;
     let version = release.firmware_version()?;
+    check_release_version(version)?;
     let version_str = release.version.clone();
     if options.verbose {
         println!(
@@ -1019,6 +1037,7 @@ pub async fn cmd_download(
     let releases = Releases::from_network_async().await?;
     let release = resolve_release(&releases, &args.version, &board, &mcu)?;
     let version = release.firmware_version()?;
+    check_release_version(version)?;
 
     if options.verbose {
         println!(
@@ -1269,6 +1288,54 @@ mod tests {
         let e = resolve("0.5.10").unwrap_err();
         assert!(
             matches!(&e, Error::ReleaseNotForBoard { version, board } if version == "0.5.10" && board == "fire-32-b"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_release_newer_than_this_build_supports_fails() {
+        let max = MAX_SUPPORTED_FIRMWARE_VERSION_V2;
+        let supported = FirmwareVersion::new(max.major(), max.minor(), 0, 0);
+        let newer = FirmwareVersion::new(max.major(), max.minor() + 1, 0, 0);
+        assert!(check_release_version(supported).is_ok());
+        let e = check_release_version(newer).unwrap_err();
+        assert!(
+            matches!(e, Error::ReleaseTooNew { version } if version == newer),
+            "{e:?}"
+        );
+    }
+
+    /// The version is checked before the size.
+    #[tokio::test]
+    async fn a_newer_base_firmware_file_fails_with_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("base.bin").display().to_string();
+        let acquire = async |minor: u16, len: usize| {
+            let mut firmware = base_firmware(minor);
+            firmware.resize(len, 0xff);
+            std::fs::write(&path, firmware).unwrap();
+            acquire_local_firmware(&options(), &path).await
+        };
+        let minor = MAX_SUPPORTED_FIRMWARE_VERSION_V2.minor();
+        let too_large = FIRMWARE_SIZE + 1;
+
+        for len in [FIRMWARE_SIZE, too_large] {
+            let e = acquire(minor + 1, len).await.unwrap_err();
+            assert!(
+                matches!(
+                    &e,
+                    Error::FirmwareTooNew { what, version }
+                        if *what == path && version.minor() == minor + 1
+                ),
+                "{len}: {e:?}"
+            );
+        }
+
+        let (_, version, _) = acquire(minor, FIRMWARE_SIZE).await.unwrap();
+        assert_eq!(version.minor(), minor);
+        let e = acquire(minor, too_large).await.unwrap_err();
+        assert!(
+            matches!(e, Error::BaseFirmwareTooLarge(len, FIRMWARE_SIZE) if len == too_large),
             "{e:?}"
         );
     }

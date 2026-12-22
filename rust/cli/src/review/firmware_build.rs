@@ -160,6 +160,30 @@ async fn an_image_larger_than_the_flash() {
     written_failure(&error.into());
 }
 
+#[tokio::test]
+async fn base_firmware_newer_than_this_build_supports() {
+    use onerom_config::fw::FirmwareVersion;
+    use onerom_gen::FIRMWARE_SIZE;
+
+    let files = Files::new(9, 1);
+    let line = "onerom firmware build --board fire-40-a --config sets.json --base-firmware base.bin --no-plugin";
+    println!("### a v0.9.0 file");
+    build(line, &files).await;
+
+    println!();
+    println!("### a v0.9.0 file larger than the firmware region");
+    let mut firmware = base_firmware(9);
+    firmware.resize(FIRMWARE_SIZE + 4096, 0xff);
+    std::fs::write(files.dir.path().join("base.bin"), firmware).unwrap();
+    build(line, &files).await;
+
+    println!();
+    println!("### the v0.9.0 release");
+    written_failure(&onerom_cli::Error::ReleaseTooNew {
+        version: FirmwareVersion::new(0, 9, 0, 0),
+    });
+}
+
 /// Three sets for L with v0.7.0 firmware, which supports only M. They'd fit
 /// an M board.
 #[tokio::test]

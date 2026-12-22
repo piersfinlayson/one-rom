@@ -169,6 +169,9 @@ pub enum Error {
         version: FirmwareVersion,
     },
 
+    #[error("Firmware v{version} is newer than this version of onerom supports.\n  Update onerom.")]
+    ReleaseTooNew { version: FirmwareVersion },
+
     #[error("--from and --to are the same One ROM.")]
     CloneOntoItself,
 

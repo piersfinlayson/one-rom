@@ -1,5 +1,9 @@
 # CLI Changelog
 
+## v0.7.3 - 2026-12-22
+
+- Fix: `program`, `firmware build`, `update firmware` and `firmware download` now display "Update onerom" when the firmware is too new for the CLI. Previously the error was that the firmware was too large or its version couldn't be determined.
+
 ## v0.7.2 - 2026-12-13
 
 - `self download` now downloads from the file's URL in the release manifest if it exists allowing CLI releases to be served from GitHub.

@@ -2,6 +2,18 @@
 
 All notable changes between versions are documented in this file.
 
+## 2026-12-22
+
+In detail:
+- CLI:
+  - Fix: `program`, `firmware build`, `update firmware` and `firmware download` now display "Update onerom" when the firmware is too new for the CLI. Previously the error was that the firmware was too large or its version couldn't be determined.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.8.1
+  - onerom 0.7.3
+- CLI bin 0.7.3
+
 ## 2026-12-13
 
 In detail:
