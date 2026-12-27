@@ -1,0 +1,9 @@
+# Scripts, and the files they and make read, are checked out with LF line ends
+# everywhere. With core.autocrlf=true a CR would otherwise end up in them.
+*.sh text eol=lf
+Makefile text eol=lf
+*.mk text eol=lf
+ci/*-version text eol=lf
+ci/*.txt text eol=lf
+rust/*/scripts/maintainer/post* text eol=lf
+rust/studio/scripts/linux/maintainer/post* text eol=lf
