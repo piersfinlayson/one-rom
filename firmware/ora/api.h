@@ -1208,7 +1208,7 @@ typedef struct {
  * @param knock_len Number of entries in the knock sequence
  */
 #define ORA_KNOCK_DECLARE(name, knock_len)                          \
-    uint8_t name##_storage[ORA_KNOCK_SIZE(knock_len)];              \
+    uint32_t name##_storage[ORA_KNOCK_SIZE(knock_len) / 4u];        \
     ora_knock_t *name = (ora_knock_t *)name##_storage
 
 /**
