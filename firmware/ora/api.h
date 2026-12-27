@@ -1248,7 +1248,7 @@ typedef struct {
  * Example:
  * @code
  * ORA_RING_BUF_DECLARE_32BIT(ring_buf, 6);  // 64 entry uint32_t ring buffer
- * setup_address_monitor(ring_buf, 6, ORA_MONITOR_MODE_CONTROL, NULL);
+ * setup_address_monitor(ring_buf, 6, ORA_MONITOR_MODE_CONTROL, 32, NULL);
  * @endcode
  *
  * Under a host-side test build (@c ORA_HOST_TEST) these declare a pointer
