@@ -9,6 +9,7 @@
         "c64",
         "rbcp"
     ],
+    "addr_mon_min_cs_act_ns": 200,
     "chip_sets": [
         {
             "type": "single",

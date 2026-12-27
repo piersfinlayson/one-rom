@@ -10,6 +10,7 @@
         "rbcp"
     ],
     "detail": "Install One ROM in the kernal socket. Connect the BASIC ROM socket's CS pin (20) to X1 and the character ROM socket's CS1 pin (20) to X2.",
+    "addr_mon_min_cs_act_ns": 200,
     "chip_sets": [
         {
             "type": "single",
