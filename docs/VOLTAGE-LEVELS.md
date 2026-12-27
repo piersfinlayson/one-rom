@@ -11,9 +11,10 @@ Therefore the STM32F4 series was initially chosen, followed by the RP2350, both 
 > **The RP2350 ADC pins are the one exception.** Almost every RP2350 GPIO is 5V
 > tolerant, but the ADC-capable GPIOs are **not** - they are 3.3V-only and must
 > not exceed the 3.3V IO supply. These are GPIO26-29 on the RP2350A (the QFN-60,
-> used by the 24/28-pin Fire boards) and GPIO40-47 on the RP2350B (the QFN-80,
-> used by the 32/40-pin Fire boards). One ROM never routes a 5V ROM-bus signal to
-> one of these pins; where they are used it is for image-select, status-LED or USB
+> used by the 24-pin and Fire 28 A and B boards) and GPIO40-47 on the RP2350B
+> (the QFN-80, used by Fire 28 C and later and the 32/40-pin boards). One ROM
+> never routes a 5V ROM-bus signal to one of these pins; where they are used it
+> is for image-select, status-LED or USB
 > signals on the top-edge header, which stay within 3.3V. The CLI's
 > `onerom board header --board <board>` view flags each such pin as `!!3V3!!` so it is
 > obvious which header pins must be kept at or below 3.3V.
