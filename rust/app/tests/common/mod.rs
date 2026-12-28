@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use onerom_app::LocalFetch;
 
@@ -63,7 +64,18 @@ impl LocalFetch for MockFetch {
     }
 }
 
+/// How long [`HttpFetch`] waits before each retry. It gives up after the last.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
 /// A real HTTP-backed fetcher. Only the live canaries use it.
+///
+/// The canaries check that what the servers hold still parses. A server that's
+/// briefly unavailable says nothing about that, so those errors are retried.
+/// Any other error, such as a 404 for a file that's moved, fails at once.
 pub struct HttpFetch;
 
 impl LocalFetch for HttpFetch {
@@ -74,11 +86,34 @@ impl LocalFetch for HttpFetch {
         // runtime.
         let url = source.to_string();
         tokio::task::spawn_blocking(move || {
-            let mut resp = ureq::get(&url).call().map_err(|e| e.to_string())?;
-            let bytes = resp.body_mut().read_to_vec().map_err(|e| e.to_string())?;
-            Ok::<Vec<u8>, String>(bytes)
+            for delay in RETRY_DELAYS {
+                match get(&url) {
+                    Err(e) if is_transient(&e) => {
+                        eprintln!("{url}: {e}, retrying in {delay:?}");
+                        std::thread::sleep(delay);
+                    }
+                    result => return result.map_err(|e| e.to_string()),
+                }
+            }
+            get(&url).map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())?
     }
+}
+
+/// Makes one attempt at downloading `url`.
+fn get(url: &str) -> Result<Vec<u8>, ureq::Error> {
+    ureq::get(url).call()?.body_mut().read_to_vec()
+}
+
+/// Whether the same request could succeed if it's made again shortly.
+fn is_transient(error: &ureq::Error) -> bool {
+    matches!(
+        error,
+        ureq::Error::StatusCode(429 | 500..=599)
+            | ureq::Error::Io(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+    )
 }

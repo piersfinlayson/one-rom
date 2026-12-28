@@ -66,7 +66,7 @@ impl Frames {
             return None;
         }
         let mean: f32 = self.intervals.iter().sum::<f32>() / self.intervals.len() as f32;
-        (mean > 0.0).then(|| 1000.0 / mean)
+        (mean > 0.0).then_some(1000.0 / mean)
     }
 
     /// The 95th-percentile frame interval over the window, in milliseconds.
