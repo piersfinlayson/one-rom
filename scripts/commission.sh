@@ -29,6 +29,10 @@
 #   ONEROM                 The onerom binary. Defaults to onerom on PATH.
 set -euo pipefail
 
+# The first version that reads ONEROM_PIN and can commission several One ROMs
+# simultaneously.
+MIN_CLI_VERSION="0.7.4"
+
 usage() {
     echo "usage: $0 [-y] [--count COUNT] --board BOARD --size SIZE" \
         "--batch BATCH --rev REV" >&2
@@ -58,6 +62,12 @@ for tool in jq "$ONEROM"; do
         exit 1
     fi
 done
+version=$("$ONEROM" --version)
+version=${version##* v}
+printf '%s\n' "$MIN_CLI_VERSION" "$version" | sort -V -C || {
+    echo "$(command -v "$ONEROM") is $version. Commissioning requires $MIN_CLI_VERSION or later." >&2
+    exit 1
+}
 # Used by onerom hardware commission. --pin would display the PIN in process
 # listings.
 export ONEROM_PIN

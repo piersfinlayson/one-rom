@@ -31,7 +31,7 @@ The CLI has two release channels:
 1. Check whether [the CLI manual](/docs/CLI-MANUAL.md) needs updating for this
     release, including its "as of release vX.Y.Z" banner.  The manual's PDF also
     contains [the overview](/docs/OVERVIEW.md), so check that too.  Do this
-    first — step 7 renders the manual to PDF, so any correction has to be in
+    first — step 5 renders the manual to PDF, so any correction has to be in
     before then.
 
 2. Build the release artifacts for all platforms:
@@ -50,25 +50,15 @@ The CLI has two release channels:
     git push origin cli-vX.Y.Z
     ```
 
-4. Copy a fine-grained GitHub token for `one-rom`, with Contents set to "Read and write", and log in with it:
+4. Upload the artifacts to the `cli-vX.Y.Z` GitHub release, with this version's section of [CHANGELOG.md](CHANGELOG.md) as its notes, and update the CLI release manifest in the One ROM images repo.  Assuming ../../../one-rom-images exists, copy a fine-grained GitHub token for `one-rom`, with Contents set to "Read and write", then run:
 
     ```bash
-    pbpaste | gh auth login -h github.com --with-token
+    GH_TOKEN=$(pbpaste) scripts/release.py --input-dir dist --output-dir ../../../one-rom-images; pbcopy </dev/null
     ```
 
-5. Upload the artifacts to the `cli-vX.Y.Z` GitHub release, with this version's section of [CHANGELOG.md](CHANGELOG.md) as its notes, and update the CLI release manifest in the One ROM images repo.  Assuming ../../../one-rom-images exists:
+    `pbcopy </dev/null` clears the token from the clipboard.
 
-    ```bash
-    scripts/release.py --input-dir dist --output-dir ../../../one-rom-images
-    ```
-
-6. Log out of GitHub:
-
-    ```bash
-    gh auth logout
-    ```
-
-7. Build and stage the CLI manual PDF, so the manual is published with the
+5. Build and stage the CLI manual PDF, so the manual is published with the
     binary it documents.  From the repository root:
 
     ```bash
@@ -85,7 +75,7 @@ The CLI has two release channels:
     `releases.json`.  The script does not set `latest` - review the diff and set
     it there.
 
-8. Commit the changes to the one-rom-images repo and push:
+6. Commit the changes to the one-rom-images repo and push:
     ```bash
     cd ../../../one-rom-images
     git add .
@@ -93,4 +83,4 @@ The CLI has two release channels:
     git push
     ```
 
-9. Check new releases appear at https://onerom.org/cli/
+7. Check new releases appear at https://onerom.org/cli/
