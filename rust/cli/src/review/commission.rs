@@ -187,7 +187,7 @@ async fn commission_with_table(
     // the One ROM and shows the device line. A signing server's key is found
     // by its ID and checked against the manufacturer before its public key is
     // fetched, so a refused key doesn't reach the network.
-    let signing = match signing(&args) {
+    let signing = match signing(&args, None) {
         Ok(signing) => signing,
         Err(e) => return failed(e),
     };
@@ -498,7 +498,7 @@ fn refused_signing(line: &str, files: &[(&str, &str)]) {
     let (args, _) = args_of(&words);
     println!("$ {line}");
     let prefix = format!("{}/", dir.path().display());
-    match signing(&args) {
+    match signing(&args, None) {
         Ok(_) => println!("~ accepted"),
         Err(e) => failed(e.to_string().replace(&prefix, "")),
     }
@@ -566,7 +566,7 @@ async fn no_pin_without_a_terminal() {
     let signer = format!("{line} --signer {SIGNER} --key-id 1");
     let (args, _) = args_of(&signer.split_whitespace().collect::<Vec<_>>());
     println!("$ {signer}");
-    match signing(&args) {
+    match signing(&args, None) {
         Ok(_) => println!("~ accepted"),
         Err(e) => failed(e),
     }

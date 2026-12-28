@@ -610,15 +610,15 @@ pub fn matches_serial(serial: Option<&str>, pattern: &str) -> bool {
 /// - No selector, one device found: returns that device.
 /// - No selector, multiple devices found: returns an error listing serials.
 /// - Selector provided: matches against serial number, errors if not found.
+///   Other devices aren't opened.
 pub async fn select_device(selector: Option<&str>, options: &Options) -> Result<Device, Error> {
-    let (devices, skipped) = enumerate_devices_and_skipped(options).await?;
-
-    if devices.is_empty() {
-        debug!("No devices found");
-        return Err(Error::NoDevices);
-    }
+    let (devices, skipped) = enumerate_devices_and_skipped(options, selector).await?;
 
     match selector {
+        None if devices.is_empty() => {
+            debug!("No devices found");
+            Err(Error::NoDevices)
+        }
         None => {
             if devices.len() > 1 {
                 let serials: Vec<String> = devices
@@ -661,6 +661,10 @@ pub async fn select_device(selector: Option<&str>, options: &Options) -> Result<
 /// or programming a serial override. Unlike [`select_device`], this does not
 /// rely on the serial string, which is not stable across those transitions.
 ///
+/// Tries the device whose USB serial is the chip ID first, to avoid opening the
+/// others. If it isn't found, every device is opened, because a device with a
+/// serial override has a different USB serial.
+///
 /// If `chip_id` is `None` (the chip ID was never read), this falls back to
 /// auto-selecting a single connected device, erroring if more than one is
 /// present.
@@ -668,6 +672,17 @@ pub async fn select_device_by_chip_id(
     chip_id: Option<Rp235xChipId>,
     options: &Options,
 ) -> Result<Device, Error> {
+    if let Some(id) = chip_id {
+        let serial = id.to_string();
+        let (devices, skipped) = enumerate_devices_and_skipped(options, Some(&serial)).await?;
+        if let Some(device) = devices.into_iter().find(|d| d.chip_id == Some(id)) {
+            return Ok(device);
+        }
+        if !skipped.is_empty() {
+            return Err(serial_not_found(&serial, &skipped));
+        }
+    }
+
     let devices = enumerate_devices(options).await?;
 
     if devices.is_empty() {

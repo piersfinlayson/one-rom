@@ -10,9 +10,9 @@
 # release, with each file's download URL, to the manifest in the images
 # repository.
 #
-# The studio-vX.Y.Z tag must already be pushed.  It requires gh, logged in.  A run
-# that stops partway can be run again, and files already on the release are
-# checked rather than uploaded again.
+# The studio-vX.Y.Z tag must already be pushed.  It requires gh, and a GitHub
+# token in GH_TOKEN.  A run that stops partway can be run again, and files
+# already on the release are checked rather than uploaded again.
 #
 # Usage:
 #   python release.py --input-dir <path_to_release_files> --output-dir <output_repo_root>
@@ -42,7 +42,6 @@ SCHEMA_SRC = "manifest/app-schema.json"
 SCHEMA_DEST = "studio/app-schema.json"
 REPO = "piersfinlayson/one-rom"
 CHANGELOG = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
-LOGIN = "pbpaste | gh auth login -h github.com --with-token"
 
 # Characters GitHub keeps unchanged in an uploaded file's name.
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -176,6 +175,10 @@ def main():
     parser.add_argument('--output-dir', required=True, help='Output directory (repo root)')
     args = parser.parse_args()
 
+    # Without GH_TOKEN gh uses its stored login.
+    if not os.environ.get("GH_TOKEN"):
+        error("GH_TOKEN isn't set.  See rust/studio/README.md.")
+
     input_dir = Path(args.input_dir)
     output_dir = Path(args.output_dir)
 
@@ -246,14 +249,7 @@ def main():
         print(f"{info['filename']} SHA256: {info['sha256']}")
         files.append(info)
 
-    if subprocess.run(["gh", "auth", "status", "--hostname", "github.com"],
-                      capture_output=True).returncode != 0:
-        error(f"Not logged in to GitHub.  Run `{LOGIN}`, then run this again.")
-
-    try:
-        urls = upload(f"studio-v{version}", f"One ROM Studio v{version}", notes, files)
-    finally:
-        print("Log out of GitHub with `gh auth logout`.")
+    urls = upload(f"studio-v{version}", f"One ROM Studio v{version}", notes, files)
 
     platforms = [{
         'target': target,

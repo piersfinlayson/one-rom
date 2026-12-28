@@ -206,8 +206,9 @@ pub struct HardwareCommissionArgs {
     #[arg(long, value_name = "ID", value_parser = clap::value_parser!(u16).range(1..))]
     pub key_id: Option<u16>,
 
-    /// The PIN of the signing server's key or of an encrypted key file. It is
-    /// asked for interactively if omitted.
+    /// The PIN of the signing server's key or of an encrypted key file.
+    /// Defaults to the ONEROM_PIN environment variable. Requested interactively
+    /// if neither is set.
     #[arg(long, value_name = "PIN", value_parser = parse_pin)]
     pub pin: Option<String>,
 
@@ -461,8 +462,9 @@ pub struct HardwareSignArgs {
     #[arg(long, value_name = "ID", value_parser = clap::value_parser!(u16).range(1..))]
     pub key_id: Option<u16>,
 
-    /// The PIN of the signing server's key or of an encrypted key file. It is
-    /// asked for interactively if omitted.
+    /// The PIN of the signing server's key or of an encrypted key file.
+    /// Defaults to the ONEROM_PIN environment variable. Requested interactively
+    /// if neither is set.
     #[arg(long, value_name = "PIN", value_parser = parse_pin)]
     pub pin: Option<String>,
 

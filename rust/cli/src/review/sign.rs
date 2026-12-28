@@ -70,7 +70,7 @@ async fn sign_run(line: &str, typed: &str, table: &SignerTable, server: Option<&
         match key_source(
             (args.signer.as_deref(), args.key_id),
             args.key.as_deref(),
-            args.pin.as_deref(),
+            (args.pin.as_deref(), None),
             &mut screen.clone(),
         ) {
             Ok(signing) => Some(signing),
