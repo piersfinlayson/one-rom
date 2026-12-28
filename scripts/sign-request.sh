@@ -8,7 +8,8 @@
 # filled in with the One ROM's Chip ID, board type, board size and
 # manufacturer, and the CLI's version. This script reads the issue and signs
 # it with piers.rocks's Community key through onerom hardware sign, which
-# prompts for the key's PIN unless --pin is used, and for confirmation.
+# prompts for confirmation, and for the key's PIN if neither --pin nor
+# ONEROM_PIN is set.
 # Once signed it posts the hardware commission command the owner runs and
 # the hardware validate command that checks the result, then closes the issue
 # as completed.
@@ -239,7 +240,8 @@ reject() {
 [ ${#reasons[@]} -eq 0 ] || reject "${reasons[@]}"
 
 # hardware sign prints the values and prompts for confirmation on the
-# terminal, and for the PIN unless --pin is used. Only the JSON goes to stdout.
+# terminal, and for the PIN if neither --pin nor ONEROM_PIN is set. Only the
+# JSON goes to stdout.
 # An invalid value on its command line makes it exit with code 2, and the only
 # values from the issue not checked above are the board type and size. The
 # member doesn't see the CLI's error message, which is written for whoever ran

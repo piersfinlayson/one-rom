@@ -4,8 +4,20 @@ Helper scripts for commissioning, testing, debugging and signing.
 
 ## commission.sh
 
-Used by piers.rocks to program, test and commission a One ROM. It displays the
+Used by piers.rocks to program, test and commission One ROMs. It displays the
 values to be programmed and asks for confirmation before proceeding.
+
+Use `--count` to commission several One ROMs of the same board type
+simultaneously. The default is 1.
+
+The RGB LED on each One ROM indicates its status:
+- Yellow: not commissioned yet
+- Green: commissioned successfully
+- Red: failed (off if the One ROM isn't running)
+
+Requires:
+- jq
+- onerom v0.7.4 or later
 
 Set the following in `~/.config/onerom/commission.env`:
 - `ONEROM_SIGNING_SERVER`
@@ -16,7 +28,7 @@ Set the following in `~/.config/onerom/commission.env`:
 For example:
 
 ```bash
-scripts/commission.sh --board fire-24-f --size M --batch 2026111001 --rev A1
+scripts/commission.sh --count 4 --board fire-24-f --size M --batch 2026111001 --rev A1
 ```
 
 ## run-single-test-emu.sh
@@ -50,8 +62,8 @@ Requires:
 The two variables can be set in the environment or in
 `~/.config/onerom/sign-request.env`.
 
-`--pin PIN` is the signing key's PIN. Without it `onerom hardware sign`
-prompts for the PIN.
+`--pin PIN` is the signing key's PIN. Defaults to the `ONEROM_PIN` environment
+variable. Requested if neither is set.
 
 For example, to answer issue 323:
 
