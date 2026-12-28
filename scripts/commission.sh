@@ -8,7 +8,7 @@
 #
 # Operation:
 # - Programs a test ROM image and the host-control plugin.
-# - Cycles the RGB LED.
+# - Sets the RGB LED to yellow.
 # - Commissions the board.
 # - Checks the commissioning is valid and the values are correct.
 # - Lists the connected One ROMs.
@@ -197,11 +197,8 @@ commission_one() {
     local onerom=("$ONEROM" --serial "$1")
     echo "Programming"
     "${onerom[@]}" "${program[@]}" || return
-    echo "Cycling RGB LED"
+    echo "Setting RGB LED to yellow"
     "${onerom[@]}" control rgb on --colour yellow || return
-    # Returns to yellow after 5 seconds, unless commissioning reboots the One
-    # ROM first.
-    "${onerom[@]}" control rgb cycle --hold 5000 || return
     echo "Commissioning"
     "${onerom[@]}" "${commission[@]}" || return
     echo "Validating"
