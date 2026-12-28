@@ -127,7 +127,7 @@ pub async fn cmd_commission(
 
     // The PIN and the signing key are checked before the One ROM is stopped so
     // a missing PIN or a refused key leaves it as it was.
-    let signing = signing(args)?;
+    let signing = signing(args, environment_pin().as_deref())?;
     let (table, keys) = signer_table().await;
     let signer = signer_for(&table, &signing, &args.manufacturer).await?;
 
@@ -197,10 +197,13 @@ pub(crate) async fn check_commissioned_otp<
     Ok(())
 }
 
-/// The signature's source that `args` asks for. It asks the user for the PIN
-/// of a signing server's key or an encrypted key file where `--pin` doesn't
-/// provide one.
-pub(crate) fn signing(args: &HardwareCommissionArgs) -> Result<Signing, Error> {
+/// The signature's source that `args` asks for. `environment` is the PIN from
+/// [`environment_pin`]. The PIN is requested in the terminal if it's required
+/// and neither `--pin` nor `environment` is set.
+pub(crate) fn signing(
+    args: &HardwareCommissionArgs,
+    environment: Option<&str>,
+) -> Result<Signing, Error> {
     if let Some(signature) = args.signature {
         // clap requires --key-id with --signature.
         return Ok(Signing::Given {
@@ -211,19 +214,21 @@ pub(crate) fn signing(args: &HardwareCommissionArgs) -> Result<Signing, Error> {
     key_source(
         (args.signer.as_deref(), args.key_id),
         args.key.as_deref(),
-        args.pin.as_deref(),
+        (args.pin.as_deref(), environment),
         &mut std::io::stdout(),
     )
 }
 
 /// The signing server's key or the key file that `--signer` and `--key-id`
-/// or `--key` identify. `pin` is `--pin`. Where it doesn't provide the PIN of
-/// the server's key or of an encrypted key file, the terminal is asked for it
-/// and `prompt` shows the question.
+/// or `--key` identify. `pin` is `--pin` and `environment` is the PIN from
+/// [`environment_pin`]. If the key requires a PIN and neither is set, it's
+/// requested in the terminal, with the question written to `prompt`.
+///
+/// With an unencrypted key file, `pin` is an error and `environment` is ignored.
 pub(crate) fn key_source(
     (signer, key_id): (Option<&str>, Option<u16>),
     key: Option<&Path>,
-    pin: Option<&str>,
+    (pin, environment): (Option<&str>, Option<&str>),
     prompt: &mut impl Write,
 ) -> Result<Signing, Error> {
     if let Some(path) = key {
@@ -231,6 +236,7 @@ pub(crate) fn key_source(
         let pin = match pin {
             Some(pin) => Some(pin.to_string()),
             None if KeyFile::is_encrypted(path)? => Some(read_pin(
+                environment,
                 &name,
                 Error::KeyFileEncrypted(name.clone()),
                 prompt,
@@ -245,7 +251,12 @@ pub(crate) fn key_source(
     let id = key_id.unwrap_or_default();
     let pin = match pin {
         Some(pin) => pin.to_string(),
-        None => read_pin(&format!("signing key #{id}"), Error::NoPin, prompt)?,
+        None => read_pin(
+            environment,
+            &format!("signing key #{id}"),
+            Error::NoPin,
+            prompt,
+        )?,
     };
     Ok(Signing::Server(SigningServer::new(address, id, &pin)?))
 }
@@ -716,11 +727,31 @@ fn ask(question: &str, out: &mut impl Write, input: &mut impl BufRead) -> Result
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
-/// Asks the terminal for the PIN of `key`, such as `signing key #2` or a key
-/// file, without echoing it. `prompt` shows the question. `no_terminal` is the
-/// error where there isn't a terminal to ask. An empty PIN counts as not
-/// entered.
-fn read_pin(key: &str, no_terminal: Error, prompt: &mut impl Write) -> Result<String, Error> {
+/// The PIN from the `ONEROM_PIN` environment variable, or `None` if it's empty
+/// or not set.
+///
+/// This doesn't use clap's `env` because clap handles the variable as if
+/// `--pin` was used. `--signature` and unencrypted key files would then fail
+/// whenever `ONEROM_PIN` is set.
+fn environment_pin() -> Option<String> {
+    std::env::var("ONEROM_PIN")
+        .ok()
+        .filter(|pin| !pin.is_empty())
+}
+
+/// Returns `environment` if it's set. Otherwise requests the PIN of `key`, for
+/// example `signing key #2` or a key file, in the terminal without echoing it.
+/// The question is written to `prompt`. `no_terminal` is the error if there
+/// isn't a terminal. An empty PIN counts as not entered.
+fn read_pin(
+    environment: Option<&str>,
+    key: &str,
+    no_terminal: Error,
+    prompt: &mut impl Write,
+) -> Result<String, Error> {
+    if let Some(pin) = environment {
+        return Ok(pin.to_string());
+    }
     if !std::io::stdin().is_terminal() {
         return Err(no_terminal);
     }
@@ -886,7 +917,7 @@ pub async fn cmd_sign(options: &Options, args: &HardwareSignArgs) -> Result<(), 
     let signing = key_source(
         (args.signer.as_deref(), args.key_id),
         args.key.as_deref(),
-        args.pin.as_deref(),
+        (args.pin.as_deref(), environment_pin().as_deref()),
         &mut ui,
     )?;
     let (table, _) = signer_table().await;
@@ -3097,7 +3128,7 @@ mod tests {
         args: &HardwareCommissionArgs,
         table: &SignerTable,
     ) -> (Result<bool, Error>, String) {
-        let signing = signing(args).unwrap();
+        let signing = signing(args, None).unwrap();
         let signer = match signer_for(table, &signing, &args.manufacturer).await {
             Ok(signer) => signer,
             Err(e) => return (Err(e), String::new()),
@@ -3214,7 +3245,7 @@ mod tests {
 
         let refusing = test_board::table_allowing(&["onerom.org"]);
         for args in [&key_file, &server, &signature] {
-            let signing = signing(args).unwrap();
+            let signing = signing(args, None).unwrap();
             let result = signer_for(&refusing, &signing, &args.manufacturer).await;
             assert!(piers_rocks_not_allowed(&result), "{:?}", result.err());
         }
@@ -3225,7 +3256,7 @@ mod tests {
 
         let allowing = test_board::table_allowing(&["onerom.org", "piers.rocks"]);
         for args in [&key_file, &signature] {
-            let signing = signing(args).unwrap();
+            let signing = signing(args, None).unwrap();
             let signer = signer_for(&allowing, &signing, &args.manufacturer).await;
             assert_eq!(signer.unwrap().id(), 1);
         }
@@ -3611,13 +3642,62 @@ mod tests {
             let signing = key_source(
                 (args.signer.as_deref(), args.key_id),
                 args.key.as_deref(),
-                args.pin.as_deref(),
+                (args.pin.as_deref(), None),
                 &mut std::io::sink(),
             )
             .unwrap();
             let result = signer_for(&table, &signing, &args.manufacturer).await;
             assert!(piers_rocks_not_allowed(&result), "{:?}", result.err());
         }
+    }
+
+    fn key_file_source(
+        path: &Path,
+        pin: Option<&str>,
+        environment: Option<&str>,
+    ) -> Result<Signing, Error> {
+        key_source(
+            (None, None),
+            Some(path),
+            (pin, environment),
+            &mut std::io::sink(),
+        )
+    }
+
+    #[test]
+    fn the_environments_pin_is_used_without_the_option() {
+        let (_dir, path) = test_board::acme_key_file();
+        assert!(key_file_source(&path, None, Some(test_board::ACME_PIN)).is_ok());
+        assert!(matches!(
+            key_file_source(&path, None, Some("wrong")),
+            Err(Error::KeyFileWrongPin(_))
+        ));
+        let server = key_source(
+            (Some("https://example.invalid"), Some(1)),
+            None,
+            (None, Some("1234")),
+            &mut std::io::sink(),
+        );
+        assert!(matches!(server, Ok(Signing::Server(_))));
+    }
+
+    #[test]
+    fn the_pin_option_is_used_before_the_environments() {
+        let (_dir, path) = test_board::acme_key_file();
+        assert!(key_file_source(&path, Some(test_board::ACME_PIN), Some("wrong")).is_ok());
+        assert!(matches!(
+            key_file_source(&path, Some("wrong"), Some(test_board::ACME_PIN)),
+            Err(Error::KeyFileWrongPin(_))
+        ));
+    }
+
+    /// `--pin` with an unencrypted key file is an error. `ONEROM_PIN` isn't, as
+    /// it may be set permanently.
+    #[test]
+    fn an_unencrypted_key_file_ignores_the_environments_pin() {
+        let (_dir, path) = key_file();
+        assert!(key_file_source(&path, None, Some("1234")).is_ok());
+        assert!(key_file_source(&path, Some("1234"), None).is_err());
     }
 
     #[test]

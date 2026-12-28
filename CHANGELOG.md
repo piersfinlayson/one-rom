@@ -2,6 +2,20 @@
 
 All notable changes between versions are documented in this file.
 
+## 2026-12-28
+
+In detail:
+- CLI:
+  - `hardware commission` and `hardware sign` support setting the PIN using the `ONEROM_PIN` environment variable.
+  - Fix: running commands on several One ROMs simultaneously using `--serial` could fail.
+  - Fix: `--serial` failed with "No One ROMs found" when the only connected One ROM couldn't be opened.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.8.2
+  - onerom 0.7.4
+- CLI bin 0.7.4
+
 ## 2026-12-22
 
 In detail:

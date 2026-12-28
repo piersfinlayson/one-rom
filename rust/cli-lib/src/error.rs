@@ -830,7 +830,9 @@ pub enum Error {
     PackageUnknown { board: String },
 
     /// An encrypted key file without a PIN.
-    #[error("Key file {0} is encrypted.\n  Use --pin or run the command in a terminal.")]
+    #[error(
+        "Key file {0} is encrypted.\n  Use --pin, set ONEROM_PIN or run the command in a terminal."
+    )]
     KeyFileEncrypted(String),
 
     #[error("The PIN doesn't decrypt key file {0}.")]
@@ -845,7 +847,9 @@ pub enum Error {
     #[error("Key file {0} isn't a PKCS#8 PEM private key.")]
     KeyFileNotPkcs8(String),
 
-    #[error("The signing server requires a PIN.\n  Use --pin or run the command in a terminal.")]
+    #[error(
+        "The signing server requires a PIN.\n  Use --pin, set ONEROM_PIN or run the command in a terminal."
+    )]
     NoPin,
 
     /// The signing server replied with an error status and a one-line reason.
