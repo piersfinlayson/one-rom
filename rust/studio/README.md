@@ -15,28 +15,29 @@ Steps:
 
     Artifacts are placed in the `dist/` directory.
 
-2. Run the release script to upload the files and update the manifest - assumes you have the images.onerom.org github repo at ../../../one-rom-images:
+2. Tag the current commit in `one-rom` and push.  Tags are signed, so they
+    take a message:
 
     ```bash
-    scripts/release.py --input-dir dist --output-dir ../../../one-rom-images
+    git tag -s -a studio-vX.Y.Z -m "One ROM Studio vX.Y.Z"
+    git push origin studio-vX.Y.Z
     ```
 
-3. Commit one-rom-images changes and push:
+3. Run the release script.  It uploads the files in `dist/` to the `studio-vX.Y.Z` GitHub release, with this version's section of [CHANGELOG.md](CHANGELOG.md) as its notes, and adds the release to the manifest - assumes you have the images.onerom.org github repo at ../../../one-rom-images.  Copy a fine-grained GitHub token for `one-rom`, with Contents set to "Read and write", then run:
+
+    ```bash
+    GH_TOKEN=$(pbpaste) scripts/release.py --input-dir dist --output-dir ../../../one-rom-images; pbcopy </dev/null
+    ```
+
+    `pbcopy </dev/null` clears the token from the clipboard.
+
+4. Commit one-rom-images changes and push:
 
     ```bash
     cd ../../../one-rom-images
     git add .
     git commit -m "Update One ROM Studio releases"
     git push
-    ```
-
-4. Tag the current commit in `one-rom` and push.  Tags are signed, so they
-    take a message:
-
-    ```bash
-    cd ../one-rom
-    git tag -s -a studio-vX.Y.Z -m "One ROM Studio vX.Y.Z"
-    git push origin studio-vX.Y.Z
     ```
 
 5. Check new releases appear at https://onerom.org/studio/

@@ -1,0 +1,9 @@
+{
+    "name": "pin-diagnostics",
+    "display_name": "One ROM Pin Diagnostics",
+    "description": "Helps detect shorted and badly soldered pins on all One ROM models",
+    "author": "Piers Finlayson",
+    "source": "https://github.com/piersfinlayson/one-rom",
+    "license": "MIT",
+    "build_output": "build/plugin_user.bin"
+}

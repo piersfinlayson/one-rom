@@ -81,7 +81,7 @@ DIST_DIR="dist"
 VERSION=$(grep "^version" Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
 
 # Set DMG filename
-DMG_FILE="One ROM Studio_${VERSION}.dmg"
+DMG_FILE="One_ROM_Studio_${VERSION}.dmg"
 DMG_PATH="${DIST_DIR}/${DMG_FILE}"
 
 #

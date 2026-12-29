@@ -2,6 +2,55 @@
 
 All notable changes between versions are documented in this file.
 
+## 2026-12-28
+
+In detail:
+- CLI:
+  - `hardware commission` and `hardware sign` support setting the PIN using the `ONEROM_PIN` environment variable.
+  - Fix: running commands on several One ROMs simultaneously using `--serial` could fail.
+  - Fix: `--serial` failed with "No One ROMs found" when the only connected One ROM couldn't be opened.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.8.2
+  - onerom 0.7.4
+- CLI bin 0.7.4
+
+## 2026-12-22
+
+In detail:
+- CLI:
+  - Fix: `program`, `firmware build`, `update firmware` and `firmware download` now display "Update onerom" when the firmware is too new for the CLI. Previously the error was that the firmware was too large or its version couldn't be determined.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-cli 0.8.1
+  - onerom 0.7.3
+- CLI bin 0.7.3
+
+## 2026-12-13
+
+In detail:
+- Plugins:
+  - USB 0.3.5
+    - Fix: One ROM would occasionally stop responding over USB until it was rebooted.
+
+To publish:
+- USB plugin 0.3.5
+
+## 2026-12-13
+
+In detail:
+- CLI:
+  - `self download` now downloads from the file's URL in the release manifest if it exists allowing CLI releases to be served from GitHub.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-fw 0.5.1
+  - onerom-cli 0.8.0
+  - onerom 0.7.2
+- CLI bin 0.7.2
+
 ## 2026-12-13
 
 In detail:

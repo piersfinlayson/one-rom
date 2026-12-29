@@ -3,8 +3,7 @@
 
 Each --row is one board design, repeated --cols times.  Rows are listed from
 the top of the panel.  Every board must be the same width.  Boards abut with no
-gap so each V-cut runs straight across the panel.  Board corners are square in
-the panel.
+gap so each V-cut runs straight across the panel.
 
 Each row's directory holds, for a single board:
 
@@ -20,8 +19,8 @@ The output directory contains:
 - gerbers/ - the gerbers, the drill file and a zip of both
 - fab/<panel>-all-pos.csv and fab/<panel>-bom.csv for the whole panel
 
-Each designator in the panel's fab files has _<n> added for board n.  Boards
-are numbered from 1, left to right along each row, starting at the top row.
+Designators have the board number added, for example R1_3 for R1 on board 3.
+Boards are numbered left to right and top to bottom from 1.
 
 The panel's gerbers use the first board's plot settings.  The board files are
 left unchanged.  Requires kicad-cli.
@@ -74,6 +73,9 @@ RAIL_TEXT_GAP = 0.5
 # JLCPCB accepts at most 200 designators on a BOM line.
 BOM_LINE_MAX = 200
 
+# JLCPCB charges more for a board with this many pads or more.
+PAD_PRICE_STEP = 8000
+
 HEADER_BLOCKS = {
     "version", "generator", "generator_version", "general", "paper",
     "title_block", "layers", "setup", "property",
@@ -82,6 +84,7 @@ HEADER_BLOCKS = {
 COORD = re.compile(r"\((xy|start|end|mid|center|at) (-?[\d.]+) (-?[\d.]+)")
 NET_REF = re.compile(r"\(net (\d+)(\)| \")")
 UUID = re.compile(r'\(uuid "([0-9a-fA-F-]+)"\)')
+PAD = re.compile(r'^\t\t\(pad "[^"]*" (?!np_thru_hole)', re.M)
 
 
 def fmt(v):
@@ -167,12 +170,15 @@ def shift(text, dx, dy):
 def place(block, dx, dy, netmap, n):
     """Return a copy of a board item moved by dx, dy for board n."""
     if kind(block) == "footprint":
-        # Everything in a footprint except its own position is relative to it.
+        # A footprint's zones are in board coordinates. Everything else in it
+        # is relative to its position.
         lines = block.split("\n")
-        for i, line in enumerate(lines):
-            if line.startswith("\t\t(at "):
-                lines[i] = shift(line, dx, dy)
-                break
+        zone = False
+        for i, s in enumerate(lines):
+            zone = zone or s == "\t\t(zone"
+            if zone or s.startswith("\t\t(at "):
+                lines[i] = shift(s, dx, dy)
+            zone = zone and s != "\t\t)"
         block = "\n".join(lines)
     else:
         block = shift(block, dx, dy)
@@ -460,6 +466,11 @@ def main():
     print(f"panel outline: {w:.4f} x {h:.4f} mm")
     ew, eh = gerber_extent(gerbers / f"{name}-Edge_Cuts.gbr")
     print(f"Edge.Cuts gerber, with labels and line width: {ew:.4f} x {eh:.4f} mm")
+    pads = len(PAD.findall(pcb.read_text()))
+    print(f"pads: {pads}")
+    if pads >= PAD_PRICE_STEP:
+        print(f"warning: JLCPCB charges more from {PAD_PRICE_STEP} pads",
+              file=sys.stderr)
 
 
 def gerber_extent(path):

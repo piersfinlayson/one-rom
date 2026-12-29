@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.5] - 2026-12-13
+
+Requires firmware 0.8.1.
+
+Fix: One ROM would occasionally stop responding over USB until it was rebooted. This happened when the USB host sent a control request while One ROM's reply to the previous one was still waiting to be collected.
+
 ## [0.3.4] - 2026-12-10
 
 Requires firmware 0.8.1.

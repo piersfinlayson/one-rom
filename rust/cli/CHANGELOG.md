@@ -1,5 +1,19 @@
 # CLI Changelog
 
+## v0.7.4 - 2026-12-28
+
+- `hardware commission` and `hardware sign` support setting the PIN using the `ONEROM_PIN` environment variable.
+- Fix: running commands on several One ROMs simultaneously using `--serial` could fail.
+- Fix: `--serial` failed with "No One ROMs found" when the only connected One ROM couldn't be opened.
+
+## v0.7.3 - 2026-12-22
+
+- Fix: `program`, `firmware build`, `update firmware` and `firmware download` now display "Update onerom" when the firmware is too new for the CLI. Previously the error was that the firmware was too large or its version couldn't be determined.
+
+## v0.7.2 - 2026-12-13
+
+- `self download` now downloads from the file's URL in the release manifest if it exists allowing CLI releases to be served from GitHub.
+
 ## v0.7.1 - 2026-12-13
 
 - Add `lab program` which programs a One ROM with One ROM Lab.

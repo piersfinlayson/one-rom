@@ -270,14 +270,18 @@ fn include_device(answered: bool, recognised: bool, unrecognised: bool) -> bool 
 /// on a scan target that could not be read is left out and reported after the
 /// loop, at a level that depends on whether anything else was found.
 pub async fn enumerate_devices(options: &Options) -> Result<Vec<Device>, Error> {
-    enumerate_devices_and_skipped(options)
+    enumerate_devices_and_skipped(options, None)
         .await
         .map(|(devices, _)| devices)
 }
 
 /// [`enumerate_devices`], plus the devices that could not be read.
+///
+/// `serial` is a [`matches_serial`] pattern. USB devices that don't match it
+/// aren't opened, so other processes can use them.
 pub(crate) async fn enumerate_devices_and_skipped(
     options: &Options,
+    serial: Option<&str>,
 ) -> Result<(Vec<Device>, Vec<SkippedDevice>), Error> {
     #[cfg(feature = "airfrog")]
     if let Some(airfrog) = &options.airfrog {
@@ -311,6 +315,10 @@ pub(crate) async fn enumerate_devices_and_skipped(
             info.bus_id(),
             info.device_address(),
         );
+        if serial.is_some_and(|pattern| !matches_serial(info.serial_number(), pattern)) {
+            debug!("Not opening device with serial {:?}", info.serial_number());
+            continue;
+        }
 
         let mut device = Device::new(
             info.vendor_id(),

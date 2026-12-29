@@ -12,6 +12,11 @@
 //! macOS - along with the SHA-256 of the file as published, which is verified
 //! on download.
 //!
+//! An artifact is downloaded from its `url`. An artifact without a `url` is
+//! downloaded from its release's `path` followed by its `filename`, under
+//! images.onerom.org. CLI versions before 0.7.2 read only `path` and
+//! `filename`, so the manifest keeps both.
+//!
 //! The manifest is deliberately parsed leniently: an unknown field added
 //! server-side must not stop an older CLI reading it, exactly as for the
 //! firmware manifest.
@@ -81,6 +86,10 @@ pub struct Artifact {
 
     /// SHA-256 of the file as published, lower-case hex.
     pub sha256: String,
+
+    /// The file's full download URL, which ends in `filename`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// How the running CLI compares with the newest published release.
@@ -261,7 +270,10 @@ impl Release {
 
     /// URL of one of this release's artifacts.
     pub fn url(&self, artifact: &Artifact) -> String {
-        format!("{SITE_BASE}/{}/{}", self.path, artifact.filename)
+        match &artifact.url {
+            Some(url) => url.clone(),
+            None => format!("{SITE_BASE}/{}/{}", self.path, artifact.filename),
+        }
     }
 
     /// Download an artifact, verifying it against the manifest's digest.
@@ -414,6 +426,30 @@ mod tests {
         assert!(release.targets_str().contains("x86_64-pc-windows-msvc"));
     }
 
+    /// An artifact's `url` is used as given. In the same release, an artifact
+    /// without one is still under the site base.
+    #[test]
+    fn artifact_url_is_used_when_present() {
+        const GITHUB: &str = "https://github.com/piersfinlayson/one-rom/releases/download/cli-v0.3.0/onerom-cli_0.3.0-1_amd64.deb";
+        let json = MANIFEST_JSON.replace(
+            r#""filename": "onerom-cli_0.3.0-1_amd64.deb","#,
+            &format!(r#""filename": "onerom-cli_0.3.0-1_amd64.deb", "url": "{GITHUB}","#),
+        );
+        assert_eq!(json.matches(GITHUB).count(), 1);
+
+        let releases = Releases::from_json("test", &json).expect("manifest parses");
+        let release = releases.release("0.3.0").unwrap();
+
+        let artifact = release.artifact("x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(release.url(artifact), GITHUB);
+
+        let artifact = release.artifact("aarch64-unknown-linux-gnu").unwrap();
+        assert_eq!(
+            release.url(artifact),
+            "https://images.onerom.org/cli/v0.3.0/onerom-cli_0.3.0-1_arm64.deb"
+        );
+    }
+
     #[test]
     fn status_distinguishes_older_matching_and_newer_builds() {
         let releases = releases();
@@ -514,6 +550,7 @@ mod tests {
             target: "x86_64-unknown-linux-gnu".to_string(),
             filename: "onerom-cli_0.3.0-1_amd64.deb".to_string(),
             sha256: hex::encode(Sha256::digest(data)),
+            url: None,
         };
 
         assert!(verify(&artifact, data).is_ok());
