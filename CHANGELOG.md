@@ -9,6 +9,8 @@ In detail:
   - Fix: One ROM could fail to start or serve wrong bytes after a power cycle when overclocked. An overclocked One ROM may still require a higher `cpu-vreg`.
   - Fix: the system clock could glitch at boot when it switched to the PLL.
   - Fix: the temperature logged at boot when overclocked above 300MHz was wrong on boards with an RP235xB.
+- Plugin APIs:
+  - Fix: `ORA_KNOCK_DECLARE` storage could be misaligned, which could fault a plugin.
 
 ## 2026-12-28
 

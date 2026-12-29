@@ -1194,21 +1194,21 @@ typedef struct {
  * @brief Declare a correctly sized knock structure and a pointer to it
  *
  * Declares a backing store named @p name##_storage of the correct size for
- * @p knock_len entries, zero-initialised, and an @ref ora_knock_t pointer
- * named @p name pointing to it. The pointer is suitable for passing to
- * @ref ora_init_knock_fn_t and @ref ora_wait_for_knock_fn_t.
+ * @p knock_len entries and an @ref ora_knock_t pointer named @p name pointing
+ * to it. The pointer is suitable for passing to @ref ora_init_knock_fn_t and
+ * @ref ora_wait_for_knock_fn_t.
  *
  * Example:
  * @code
  * ORA_KNOCK_DECLARE(knock, 7);
- * init_knock(seq, 7, 8, knock);
+ * init_knock(seq, 7, 8, 32, knock);
  * @endcode
  *
  * @param name      Name for the pointer variable and backing store
  * @param knock_len Number of entries in the knock sequence
  */
 #define ORA_KNOCK_DECLARE(name, knock_len)                          \
-    uint8_t name##_storage[ORA_KNOCK_SIZE(knock_len)];              \
+    uint32_t name##_storage[ORA_KNOCK_SIZE(knock_len) / 4u];        \
     ora_knock_t *name = (ora_knock_t *)name##_storage
 
 /**
@@ -1248,7 +1248,7 @@ typedef struct {
  * Example:
  * @code
  * ORA_RING_BUF_DECLARE_32BIT(ring_buf, 6);  // 64 entry uint32_t ring buffer
- * setup_address_monitor(ring_buf, 6, ORA_MONITOR_MODE_CONTROL, NULL);
+ * setup_address_monitor(ring_buf, 6, ORA_MONITOR_MODE_CONTROL, 32, NULL);
  * @endcode
  *
  * Under a host-side test build (@c ORA_HOST_TEST) these declare a pointer
