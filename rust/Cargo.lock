@@ -5410,7 +5410,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-studio"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "airfrog-rpc",
  "arc-swap",

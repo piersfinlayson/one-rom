@@ -24,7 +24,11 @@ To publish:
   - onerom-fw-parser 0.11.1
   - onerom-cli 0.9.0
   - onerom 0.7.5
+- Config schema
 - CLI bin 0.7.5
+- Studio 0.2.9
+- one-rom-wasm 0.6.4: rebuild against the published Rust crates
+- one-rom-site: pick up wasm 0.6.4
 
 ## 2026-12-28
 

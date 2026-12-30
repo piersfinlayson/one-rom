@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.9 - unreleased
+
+- Supports `data_slew` and `data_drive` in ROM configs, which set the data pins' slew rate and drive strength.
+
 ## v0.2.8 - 2026-12-13
 
 - Fix: flashing an L image onto an L board with One ROM Lab on it failed.
