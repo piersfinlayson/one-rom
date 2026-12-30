@@ -19,7 +19,7 @@ fn set_value(overrides: Option<&FirmwareConfig>) -> Option<u16> {
     overrides?.fire.as_ref()?.addr_mon_min_cs_act_ns
 }
 
-fn plugin_name(chip: &ChipConfig) -> String {
+pub(crate) fn plugin_name(chip: &ChipConfig) -> String {
     if let Some(name) = &chip.plugin {
         return name.clone();
     }

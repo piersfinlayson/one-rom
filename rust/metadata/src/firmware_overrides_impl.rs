@@ -2,9 +2,10 @@
 //
 // MIT License
 
-//! Handwritten accessor methods for [`OneromFirmwareOverrides`].
+//! Handwritten accessor methods for [`OneromFirmwareOverrides`], and for the
+//! settings in [`OneromMetadataHeader`] it overrides.
 //!
-//! The struct itself is auto-generated from `firmware/metadata_schema.toml`
+//! The structs themselves are auto-generated from `rust/metadata/metadata_schema.toml`
 //! and must not be edited. The bit layout encoded here is the authoritative
 //! definition from that schema:
 //!
@@ -21,9 +22,43 @@
 //!   - bit 3: SWD enabled
 
 use crate::{
-    FireFreq, FireVreg, MaybeKnown, OneromFirmwareOverrides, OverrideState,
-    addr_mon_min_cs_act_to_ns,
+    DataDrive, DataSlew, FireFreq, FireVreg, MaybeKnown, OneromFirmwareOverrides,
+    OneromMetadataHeader, OneromRuntimeInfo, OverrideState, addr_mon_min_cs_act_to_ns,
 };
+
+/// `slew`, or `None` where it isn't set.
+fn set_slew(slew: Option<MaybeKnown<DataSlew>>) -> Option<MaybeKnown<DataSlew>> {
+    slew.filter(|slew| *slew != MaybeKnown::Known(DataSlew::DataSlewNotSet))
+}
+
+/// `drive`, or `None` where it isn't set.
+fn set_drive(drive: Option<MaybeKnown<DataDrive>>) -> Option<MaybeKnown<DataDrive>> {
+    drive.filter(|drive| *drive != MaybeKnown::Known(DataDrive::DataDriveNotSet))
+}
+
+impl OneromMetadataHeader {
+    /// Global data pin slew rate, or `None` if not set.
+    pub fn data_slew(&self) -> Option<MaybeKnown<DataSlew>> {
+        set_slew(self.data_slew_drive.slew)
+    }
+
+    /// Global data pin drive strength, or `None` if not set.
+    pub fn data_drive(&self) -> Option<MaybeKnown<DataDrive>> {
+        set_drive(self.data_slew_drive.drive)
+    }
+}
+
+impl OneromRuntimeInfo {
+    /// Data pin slew rate, or `None` if not recorded.
+    pub fn data_slew(&self) -> Option<MaybeKnown<DataSlew>> {
+        set_slew(self.data_slew_drive.slew)
+    }
+
+    /// Data pin drive strength, or `None` if not recorded.
+    pub fn data_drive(&self) -> Option<MaybeKnown<DataDrive>> {
+        set_drive(self.data_slew_drive.drive)
+    }
+}
 
 impl OneromFirmwareOverrides {
     // override_present[0] bit positions
@@ -51,6 +86,16 @@ impl OneromFirmwareOverrides {
         self.override_states
             .standby
             .filter(|state| *state != MaybeKnown::Known(OverrideState::OverrideStateNotSet))
+    }
+
+    /// Data pin slew rate override, or `None` if not overridden.
+    pub fn data_slew(&self) -> Option<MaybeKnown<DataSlew>> {
+        set_slew(self.override_states.data_slew)
+    }
+
+    /// Data pin drive strength override, or `None` if not overridden.
+    pub fn data_drive(&self) -> Option<MaybeKnown<DataDrive>> {
+        set_drive(self.override_states.data_drive)
     }
 
     /// Address monitor minimum CS-active time override in nanoseconds, or
@@ -217,6 +262,54 @@ mod tests {
     #[test]
     fn any_present_standby_only() {
         assert!(overrides_with_standby(OverrideState::OverrideStateOn).any_present());
+    }
+
+    #[test]
+    fn data_slew_and_drive_absent() {
+        let mut o = overrides_with(0, 0);
+        assert_eq!((o.data_slew(), o.data_drive()), (None, None));
+        o.override_states.data_slew = Some(MaybeKnown::Known(DataSlew::DataSlewNotSet));
+        o.override_states.data_drive = Some(MaybeKnown::Known(DataDrive::DataDriveNotSet));
+        assert_eq!((o.data_slew(), o.data_drive()), (None, None));
+        assert!(!o.any_present());
+
+        let mut header = OneromMetadataHeader::default();
+        assert_eq!((header.data_slew(), header.data_drive()), (None, None));
+        header.data_slew_drive.slew = Some(MaybeKnown::Known(DataSlew::DataSlewNotSet));
+        header.data_slew_drive.drive = Some(MaybeKnown::Known(DataDrive::DataDriveNotSet));
+        assert_eq!((header.data_slew(), header.data_drive()), (None, None));
+    }
+
+    /// Each is read without the other set.
+    #[test]
+    fn data_slew_and_drive_present() {
+        for slew in [DataSlew::DataSlewSlow, DataSlew::DataSlewFast] {
+            let slew = Some(MaybeKnown::Known(slew));
+            let mut o = overrides_with(0, 0);
+            o.override_states.data_slew = slew;
+            assert_eq!((o.data_slew(), o.data_drive()), (slew, None));
+            assert!(o.any_present());
+
+            let mut header = OneromMetadataHeader::default();
+            header.data_slew_drive.slew = slew;
+            assert_eq!((header.data_slew(), header.data_drive()), (slew, None));
+        }
+        for drive in [
+            DataDrive::DataDrive2ma,
+            DataDrive::DataDrive4ma,
+            DataDrive::DataDrive8ma,
+            DataDrive::DataDrive12ma,
+        ] {
+            let drive = Some(MaybeKnown::Known(drive));
+            let mut o = overrides_with(0, 0);
+            o.override_states.data_drive = drive;
+            assert_eq!((o.data_slew(), o.data_drive()), (None, drive));
+            assert!(o.any_present());
+
+            let mut header = OneromMetadataHeader::default();
+            header.data_slew_drive.drive = drive;
+            assert_eq!((header.data_slew(), header.data_drive()), (None, drive));
+        }
     }
 
     fn overrides_with_addr_mon_min_cs_act(value: u8) -> OneromFirmwareOverrides {

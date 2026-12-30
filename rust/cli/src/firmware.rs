@@ -150,6 +150,12 @@ fn apply_global_overrides(json: String, global_config: &GlobalConfig) -> Result<
     if let Some(v) = global_config.addr_mon_min_cs_act_ns {
         obj.insert("addr_mon_min_cs_act_ns".to_string(), v.into());
     }
+    if let Some(v) = global_config.data_slew {
+        obj.insert("data_slew".to_string(), v.name().into());
+    }
+    if let Some(v) = global_config.data_drive {
+        obj.insert("data_drive".to_string(), v.name().into());
+    }
 
     serde_json::to_string(&value)
         .map_err(|e| Error::Other(format!("Failed to re-serialize config JSON: {e}")))
@@ -384,6 +390,8 @@ pub async fn cmd_build(
             turbo_boot: args.turbo_boot,
             reserved_pins: args.reserve_pin.clone(),
             addr_mon_min_cs_act_ns: args.addr_mon_min_cs_act_ns,
+            data_slew: args.data_slew,
+            data_drive: args.data_drive,
         })
     };
     let config_json = resolve_config_json(
@@ -736,6 +744,9 @@ fn schema_summary(
         lines.push(format!("  {line}"));
     }
     if let Some(line) = crate::inspect::addr_mon_min_cs_act_line(parsed) {
+        lines.push(format!("  {line}"));
+    }
+    for line in crate::inspect::global_data_pin_lines(parsed) {
         lines.push(format!("  {line}"));
     }
     for slot in &rom_slots {
@@ -1674,6 +1685,8 @@ mod tests {
             turbo_boot: None,
             reserved_pins,
             addr_mon_min_cs_act_ns: None,
+            data_slew: None,
+            data_drive: None,
         };
         let reserved = |json: String| -> serde_json::Value {
             serde_json::from_str::<serde_json::Value>(&json).unwrap()["reserved_pins"].clone()
@@ -1843,6 +1856,8 @@ mod tests {
             turbo_boot: None,
             reserved_pins: Vec::new(),
             addr_mon_min_cs_act_ns,
+            data_slew: None,
+            data_drive: None,
         };
         let value = |json: String| -> serde_json::Value {
             serde_json::from_str::<serde_json::Value>(&json).unwrap()["addr_mon_min_cs_act_ns"]
@@ -1898,6 +1913,147 @@ mod tests {
         assert_eq!(metadata.addr_mon_min_cs_act, 14);
         let overrides = metadata.rom_slots[0].firmware_overrides.as_ref().unwrap();
         assert_eq!(overrides.addr_mon_min_cs_act, 30);
+    }
+
+    // -- data_slew and data_drive ------------------------------------------
+
+    /// `firmware build` of a fire-24-f, with `options`.
+    fn build_words<'a>(options: &[&'a str]) -> Vec<&'a str> {
+        ["onerom", "firmware", "build", "--board", "fire-24-f"]
+            .into_iter()
+            .chain(options.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn data_slew_and_drive_parse_under_either_name() {
+        use onerom_gen::{DataDrive, DataSlew};
+        let slot = "file=a.bin,type=2364,cs1=active-low";
+        for name in ["--data-slew", "--data_slew"] {
+            for &slew in DataSlew::supported_values() {
+                let args = build_args(&build_words(&["--slot", slot, name, slew.name()]));
+                assert_eq!((args.data_slew, args.data_drive), (Some(slew), None));
+            }
+        }
+        for name in ["--data-drive", "--data_drive"] {
+            for &drive in DataDrive::supported_values() {
+                let args = build_args(&build_words(&["--slot", slot, name, drive.name()]));
+                assert_eq!((args.data_slew, args.data_drive), (None, Some(drive)));
+            }
+        }
+    }
+
+    /// An unsupported value fails with every supported one in the error, and
+    /// the options conflict with `--no-config`.
+    #[test]
+    fn data_slew_and_drive_fail_where_they_cant_apply() {
+        use clap::Parser;
+        use onerom_gen::{DataDrive, DataSlew};
+        let slot = "file=a.bin,type=2364,cs1=active-low";
+        let error = |options: &[&str]| {
+            crate::args::Cli::try_parse_from(build_words(options))
+                .err()
+                .unwrap_or_else(|| panic!("{options:?} parsed"))
+        };
+        let slew = error(&["--slot", slot, "--data-slew", "medium"]).to_string();
+        for value in DataSlew::supported_values() {
+            assert!(slew.contains(value.name()), "{slew}");
+        }
+        let drive = error(&["--slot", slot, "--data-drive", "6mA"]).to_string();
+        for value in DataDrive::supported_values() {
+            assert!(drive.contains(value.name()), "{drive}");
+        }
+        for option in [["--data-slew", "slow"], ["--data-drive", "4mA"]] {
+            let error = error(&["--no-config", option[0], option[1]]);
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    /// Each option replaces its own key and leaves the other.
+    #[test]
+    fn data_slew_and_drive_replace_the_configs_values() {
+        use onerom_gen::{DataDrive, DataSlew};
+        let json = r#"{ "version": 1, "description": "d", "data_slew": "fast", "data_drive": "2mA", "chip_sets": [] }"#;
+        let values = |data_slew: Option<DataSlew>, data_drive: Option<DataDrive>| {
+            let global = GlobalConfig {
+                config_name: None,
+                config_description: None,
+                instance_name: None,
+                serial_override: None,
+                boot_logging: None,
+                disable_swd: None,
+                turbo_boot: None,
+                reserved_pins: Vec::new(),
+                addr_mon_min_cs_act_ns: None,
+                data_slew,
+                data_drive,
+            };
+            let json = apply_global_overrides(json.to_string(), &global).unwrap();
+            let config: Config = serde_json::from_str(&json).unwrap();
+            (config.data_slew.unwrap(), config.data_drive.unwrap())
+        };
+        assert_eq!(values(None, None), (DataSlew::Fast, DataDrive::Ma2));
+        assert_eq!(
+            values(Some(DataSlew::Slow), None),
+            (DataSlew::Slow, DataDrive::Ma2)
+        );
+        assert_eq!(
+            values(None, Some(DataDrive::Ma12)),
+            (DataSlew::Fast, DataDrive::Ma12)
+        );
+    }
+
+    /// The options and a slot's own values reach the image.
+    #[tokio::test]
+    async fn data_slew_and_drive_reach_the_image() {
+        use crate::test_board::{IMAGE_2364, base_firmware_patch};
+        use onerom_metadata::{DataDrive, DataSlew, MaybeKnown};
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.bin");
+        let rom = dir.path().join("0.bin");
+        let out = dir.path().join("out.bin");
+        std::fs::write(&base, base_firmware_patch(8, 3)).unwrap();
+        std::fs::write(&rom, vec![0; IMAGE_2364]).unwrap();
+        let slot = format!(
+            "file={},type=2364,cs1=active-low,data-slew=fast,data-drive=12mA",
+            rom.display()
+        );
+        let args = build_args(&build_words(&[
+            "--slot",
+            &slot,
+            "--base-firmware",
+            base.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--data-slew",
+            "slow",
+            "--data-drive",
+            "2mA",
+            "--no-plugin",
+        ]));
+        cmd_build(&options(), &args).await.unwrap();
+
+        let image = onerom_cli::image::parse_firmware(&std::fs::read(&out).unwrap()).await;
+        assert_eq!(
+            (image.data_slew(), image.data_drive()),
+            (
+                Some(MaybeKnown::Known(DataSlew::DataSlewSlow)),
+                Some(MaybeKnown::Known(DataDrive::DataDrive2ma))
+            )
+        );
+        let metadata = image
+            .as_schema()
+            .and_then(|onerom| onerom.metadata())
+            .unwrap();
+        let overrides = metadata.rom_slots[0].firmware_overrides.as_ref().unwrap();
+        assert_eq!(
+            (overrides.data_slew(), overrides.data_drive()),
+            (
+                Some(MaybeKnown::Known(DataSlew::DataSlewFast)),
+                Some(MaybeKnown::Known(DataDrive::DataDrive12ma))
+            )
+        );
     }
 
     // -- boot_slot ---------------------------------------------------------

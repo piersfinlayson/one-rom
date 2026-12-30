@@ -55,6 +55,10 @@ uint8_t ffi_board_size(void) {
     return (uint8_t)RUNTIME->board_size;
 }
 
+onerom_data_slew_drive_t ffi_runtime_data_slew_drive(void) {
+    return RUNTIME->data_slew_drive;
+}
+
 // See ffi.h.
 uint32_t ffi_firmware_states(void) {
     return RUNTIME->firmware_states;
@@ -243,6 +247,14 @@ void ffi_set_boot_slot_override(uint8_t boot_slot) {
 
 void ffi_set_turbo_boot(uint8_t turbo_boot) {
     *(uint8_t *)(uintptr_t)&_metadata_start.turbo_boot = turbo_boot;
+}
+
+onerom_data_slew_drive_t ffi_data_slew_drive(void) {
+    return _metadata_start.data_slew_drive_stored;
+}
+
+void ffi_set_data_slew_drive(onerom_data_slew_drive_t data_slew_drive) {
+    *(onerom_data_slew_drive_t *)(uintptr_t)&_metadata_start.data_slew_drive_stored = data_slew_drive;
 }
 
 // See ffi.h.

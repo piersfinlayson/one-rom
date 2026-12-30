@@ -240,6 +240,11 @@ version = 5
 first_release = "0.8.2"
 
 [[versions]]
+struct_name = "onerom_metadata_header_t"
+version = 6
+first_release = "0.8.3"
+
+[[versions]]
 struct_name = "onerom_runtime_info_t"
 version = 2
 first_release = "0.7.0"
@@ -258,6 +263,11 @@ first_release = "0.8.1"
 struct_name = "onerom_runtime_info_t"
 version = 5
 first_release = "0.8.2"
+
+[[versions]]
+struct_name = "onerom_runtime_info_t"
+version = 6
+first_release = "0.8.3"
 
 # ===========================================================================
 # Constants
@@ -298,14 +308,14 @@ comment = "Magic string identifying the metadata header (16 bytes including null
 [[constants]]
 name = "CURRENT_METADATA_VERSION"
 type = "u32"
-value = 5
-comment = "Current metadata structure version (v0.8.2+)"
+value = 6
+comment = "Current metadata structure version (v0.8.3+)"
 
 [[constants]]
 name = "RUNTIME_INFO_VERSION"
 type = "u32"
-value = 5
-comment = "Version of the onerom_runtime_info_t structure (v0.8.2+)"
+value = 6
+comment = "Version of the onerom_runtime_info_t structure (v0.8.3+)"
 
 [[constants]]
 name = "RUNTIME_INFO_MAGIC"
@@ -1507,6 +1517,68 @@ comment = "On"
 # ---
 
 [[enums]]
+name = "data_slew_t"
+size = 1
+packed = true
+comment = "The data pins' slew rate."
+strip_prefix = "DATA_SLEW_"
+
+[[enums.variants]]
+name = "DATA_SLEW_NOT_SET"
+value = 0
+comment = "Not set"
+
+[[enums.variants]]
+name = "DATA_SLEW_SLOW"
+value = 1
+comment = "Slow"
+
+[[enums.variants]]
+name = "DATA_SLEW_FAST"
+value = 2
+comment = "Fast"
+
+# ---
+
+[[enums]]
+name = "data_drive_t"
+size = 1
+packed = true
+comment = "The data pins' drive strength."
+strip_prefix = "DATA_DRIVE_"
+
+[[enums.variants]]
+name = "DATA_DRIVE_NOT_SET"
+value = 0
+comment = "Not set"
+
+[[enums.variants]]
+name = "DATA_DRIVE_2MA"
+value = 1
+comment = "2mA"
+display = "2mA"
+
+[[enums.variants]]
+name = "DATA_DRIVE_4MA"
+value = 2
+comment = "4mA"
+display = "4mA"
+
+[[enums.variants]]
+name = "DATA_DRIVE_8MA"
+value = 3
+comment = "8mA"
+display = "8mA"
+
+[[enums.variants]]
+name = "DATA_DRIVE_12MA"
+value = 4
+comment = "12mA"
+display = "12mA"
+
+# ---
+
+[[enums]]
 name = "onerom_irq_t"
 size = 1
 comment = """An RP2350 interrupt taken from the RP2350 datasheet's interrupt table."""
@@ -2078,7 +2150,7 @@ comment = "The chip select state machine's number within its PIO block."
 [[bitfields]]
 name = "onerom_override_states_t"
 size = 1
-comment = "Per-slot overrides, each an override_state_t. A value of 0 sets none of them."
+comment = "Per-slot overrides. A value of 0 sets none of them."
 strip_prefix = "OVERRIDE_"
 first_release = "0.8.0"
 
@@ -2088,6 +2160,43 @@ bit = 0
 width = 2
 type = "override_state_t"
 comment = "Whether One ROM boots into standby when this slot is selected."
+
+[[bitfields.members]]
+name = "OVERRIDE_DATA_SLEW"
+bit = 2
+width = 2
+type = "data_slew_t"
+first_release = "0.8.3"
+comment = "The data pins' slew rate when this slot is selected."
+
+[[bitfields.members]]
+name = "OVERRIDE_DATA_DRIVE"
+bit = 4
+width = 3
+type = "data_drive_t"
+first_release = "0.8.3"
+comment = "The data pins' drive strength when this slot is selected."
+
+[[bitfields]]
+name = "onerom_data_slew_drive_t"
+size = 1
+comment = "The data pins' slew rate and drive strength. A value of 0 sets neither."
+strip_prefix = "DATA_SLEW_DRIVE_"
+first_release = "0.8.3"
+
+[[bitfields.members]]
+name = "DATA_SLEW_DRIVE_SLEW"
+bit = 0
+width = 2
+type = "data_slew_t"
+comment = "The slew rate."
+
+[[bitfields.members]]
+name = "DATA_SLEW_DRIVE_DRIVE"
+bit = 2
+width = 3
+type = "data_drive_t"
+comment = "The drive strength."
 
 # ===========================================================================
 # Structs
@@ -2338,9 +2447,17 @@ expected_offset = 39
 comment = "Index in rom_slots of the ROM slot to boot from instead of using the image select jumpers, or BOOT_SLOT_OVERRIDE_NOT_SET."
 
 [[structs.fields]]
+name = "data_slew_drive"
+kind = "bitfield"
+type = "onerom_data_slew_drive_t"
+since_metadata_version = 6
+default_if_absent = 0
+comment = "The data pins' global slew rate and drive strength."
+
+[[structs.fields]]
 name = "reserved"
 kind = "padding"
-size = 216
+size = 215
 comment = "Reserved for future expansion. Set to 0xFF."
 
 # ---
@@ -3223,9 +3340,17 @@ slots like rom_slot_index. Set at boot and not changed afterwards. Initialised t
 0xFF."""
 
 [[structs.fields]]
+name = "data_slew_drive"
+kind = "bitfield"
+type = "onerom_data_slew_drive_t"
+since_runtime_version = 6
+default_if_absent = 0
+comment = "The data pins' slew rate and drive strength. Set at boot. Initialised to 0."
+
+[[structs.fields]]
 name = "reserved"
 kind = "padding"
-size = 3
+size = 2
 comment = "Reserved. Set to 0."
 
 # ===========================================================================

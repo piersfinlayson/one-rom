@@ -30,6 +30,7 @@ use onerom_gen::Config;
 
 mod boot_slot;
 mod commissioning;
+mod data_slew_drive;
 mod exclusive_serial;
 mod flash_range;
 mod log_channels;

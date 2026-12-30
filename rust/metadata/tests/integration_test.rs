@@ -15,11 +15,11 @@ use onerom_config::fw::FirmwareVersion;
 use onerom_config::mcu::{RP235X_BASE_FLASH, RP235X_BASE_SRAM, RP235X_END_SRAM};
 use onerom_metadata::{
     ADDR_MON_MIN_CS_ACT_NOT_SET, BOOT_SLOT_OVERRIDE_NOT_SET, BitModes, CURRENT_METADATA_VERSION,
-    DeviceMemoryView, FireVreg, GPIO_NONE, Generations, MaybeKnown, ONEROM_INFO_BUILD_DATE_OFFSET,
-    ONEROM_INFO_MAGIC, ONEROM_INFO_MAGIC_OFFSET, ONEROM_INFO_MAJOR_VERSION_OFFSET,
-    ONEROM_INFO_METADATA_OFFSET, ONEROM_INFO_MINOR_VERSION_OFFSET,
-    ONEROM_INFO_PATCH_VERSION_OFFSET, ONEROM_INFO_RUNTIME_OFFSET, ONEROM_INFO_SIZE,
-    ONEROM_METADATA_HEADER_BOOT_SLOT_OVERRIDE_OFFSET,
+    DataDrive, DataSlew, DeviceMemoryView, FireVreg, GPIO_NONE, Generations, MaybeKnown,
+    ONEROM_INFO_BUILD_DATE_OFFSET, ONEROM_INFO_MAGIC, ONEROM_INFO_MAGIC_OFFSET,
+    ONEROM_INFO_MAJOR_VERSION_OFFSET, ONEROM_INFO_METADATA_OFFSET,
+    ONEROM_INFO_MINOR_VERSION_OFFSET, ONEROM_INFO_PATCH_VERSION_OFFSET, ONEROM_INFO_RUNTIME_OFFSET,
+    ONEROM_INFO_SIZE, ONEROM_METADATA_HEADER_BOOT_SLOT_OVERRIDE_OFFSET,
     ONEROM_RUNTIME_INFO_SYSTEM_PLUGIN_CONTEXT_OFFSET,
     ONEROM_RUNTIME_INFO_USER_PLUGIN_CONTEXT_OFFSET, OneromAlgAddrConfig, OneromAlgConfig,
     OneromAlgCsConfig, OneromAlgDataConfig, OneromAlgDmaConfig, OneromAlgOverrideConfig,
@@ -524,6 +524,141 @@ fn a_set_addr_mon_min_cs_act_fails_in_older_metadata() {
 }
 
 // ===========================================================================
+// Data pin slew rate and drive strength
+// ===========================================================================
+
+/// The first release with the data pins' slew rate and drive strength.
+const DATA_SLEW_DRIVE_RELEASE: FirmwareVersion = FirmwareVersion::new(0, 8, 3, 0);
+
+const DATA_SLEWS: [(DataSlew, u8); 3] = [
+    (DataSlew::DataSlewNotSet, 0),
+    (DataSlew::DataSlewSlow, 1),
+    (DataSlew::DataSlewFast, 2),
+];
+
+const DATA_DRIVES: [(DataDrive, u8); 5] = [
+    (DataDrive::DataDriveNotSet, 0),
+    (DataDrive::DataDrive2ma, 1),
+    (DataDrive::DataDrive4ma, 2),
+    (DataDrive::DataDrive8ma, 3),
+    (DataDrive::DataDrive12ma, 4),
+];
+
+type DataSlewDrive = (DataSlew, DataDrive);
+
+const DATA_SLEW_DRIVE_NOT_SET: DataSlewDrive =
+    (DataSlew::DataSlewNotSet, DataDrive::DataDriveNotSet);
+
+/// A header with `global`, whose one slot has `slot` and standby on.
+fn header_with_data_slew_drive(global: DataSlewDrive, slot: DataSlewDrive) -> OneromMetadataHeader {
+    let mut header = header_with_standby();
+    header.data_slew_drive.slew = Some(MaybeKnown::Known(global.0));
+    header.data_slew_drive.drive = Some(MaybeKnown::Known(global.1));
+    let states = &mut header.rom_slots[0]
+        .firmware_overrides
+        .as_mut()
+        .expect("the slot has overrides")
+        .override_states;
+    states.data_slew = Some(MaybeKnown::Known(slot.0));
+    states.data_drive = Some(MaybeKnown::Known(slot.1));
+    header
+}
+
+/// Every pair of values is written as its bits, globally and for a slot, and
+/// the slot's standby bits are kept.
+#[test]
+fn data_slew_drive_are_written_as_their_bits() {
+    let standby = OverrideState::OverrideStateOn as u8;
+    for (slew, slew_bits) in DATA_SLEWS {
+        for (drive, drive_bits) in DATA_DRIVES {
+            let buf = do_serialize(&header_with_data_slew_drive(
+                (slew, drive),
+                DATA_SLEW_DRIVE_NOT_SET,
+            ));
+            assert_eq!(buf[40], slew_bits | (drive_bits << 2), "{slew:?} {drive:?}");
+            assert_eq!(buf[first_overrides_off(&buf) + 24], standby);
+
+            let buf = do_serialize(&header_with_data_slew_drive(
+                DATA_SLEW_DRIVE_NOT_SET,
+                (slew, drive),
+            ));
+            assert_eq!(buf[40], 0);
+            assert_eq!(
+                buf[first_overrides_off(&buf) + 24],
+                standby | (slew_bits << 2) | (drive_bits << 4),
+                "{slew:?} {drive:?}"
+            );
+        }
+    }
+}
+
+/// A host reads back what was written, for the release with the values.
+#[test]
+fn data_slew_drive_read_back() {
+    let global = (DataSlew::DataSlewSlow, DataDrive::DataDrive2ma);
+    let slot = (DataSlew::DataSlewFast, DataDrive::DataDrive12ma);
+    let buf = do_serialize(&header_with_data_slew_drive(global, slot));
+    let view = DeviceMemoryView::new(&buf, METADATA_BASE);
+    let parsed = OneromMetadataHeader::parse(
+        &view,
+        METADATA_BASE,
+        Generations::UNKNOWN.with_firmware_release(DATA_SLEW_DRIVE_RELEASE),
+    )
+    .expect("parse failed");
+    let known = |(slew, drive)| {
+        (
+            Some(MaybeKnown::Known(slew)),
+            Some(MaybeKnown::Known(drive)),
+        )
+    };
+    assert_eq!((parsed.data_slew(), parsed.data_drive()), known(global));
+    let overrides = parsed.rom_slots[0].firmware_overrides.as_ref().unwrap();
+    assert_eq!((overrides.data_slew(), overrides.data_drive()), known(slot));
+}
+
+/// Generation 5 metadata doesn't have the header's byte, so whatever it
+/// contains reads as not set.
+#[test]
+fn generation_5_metadata_reads_data_slew_drive_as_not_set() {
+    let mut header = header_with_data_slew_drive(DATA_SLEW_DRIVE_NOT_SET, DATA_SLEW_DRIVE_NOT_SET);
+    header.version = 5;
+    let mut buf = do_serialize(&header);
+    assert_eq!(buf[40], 0xFF);
+    for byte in [0xFF, 1 | (1 << 2)] {
+        buf[40] = byte;
+        let view = DeviceMemoryView::new(&buf, METADATA_BASE);
+        let parsed = OneromMetadataHeader::parse(
+            &view,
+            METADATA_BASE,
+            Generations::UNKNOWN.with_firmware_release(DATA_SLEW_DRIVE_RELEASE),
+        )
+        .expect("parse failed");
+        assert_eq!(parsed.version, 5);
+        assert_eq!((parsed.data_slew(), parsed.data_drive()), (None, None));
+    }
+}
+
+/// Generation 5 metadata has nowhere to put a global value that is set.
+#[test]
+fn a_set_global_data_pin_value_fails_in_older_metadata() {
+    for global in [
+        (DataSlew::DataSlewSlow, DataDrive::DataDriveNotSet),
+        (DataSlew::DataSlewNotSet, DataDrive::DataDrive4ma),
+    ] {
+        let mut header = header_with_data_slew_drive(global, DATA_SLEW_DRIVE_NOT_SET);
+        header.version = 5;
+        let mut buf = vec![0u8; METADATA_SIZE];
+        assert_eq!(
+            serialize(&header, METADATA_BASE, &mut buf),
+            Err(SerializeError::FieldTooNew {
+                field: "onerom_metadata_header_t.data_slew_drive",
+                minimum: DATA_SLEW_DRIVE_RELEASE,
+            }),
+        );
+    }
+}
+
+// ===========================================================================
 // Structural byte checks (9–13)
 // ===========================================================================
 
@@ -541,7 +676,8 @@ fn a_set_addr_mon_min_cs_act_fails_in_older_metadata() {
 //  37      reserved_x_pins u8
 //  38      addr_mon_min_cs_act u8
 //  39      boot_slot_override u8
-//  40..256 reserved (216 bytes, must be 0xFF)
+//  40      data_slew_drive u8
+//  41..256 reserved (215 bytes, must be 0xFF)
 //
 // OneromRomSlot layout (32 bytes, offsets relative to slot start):
 //   0..4   data (opaque_ptr, u32)
@@ -638,7 +774,7 @@ fn byte_check_object_dedup() {
     );
 }
 
-/// 12. The 216-byte reserved region in OneromMetadataHeader (offsets 40–255)
+/// 12. The 215-byte reserved region in OneromMetadataHeader (offsets 41–255)
 ///     is all 0xFF after serialization.
 #[test]
 fn byte_check_header_padding_is_ff() {
@@ -648,7 +784,7 @@ fn byte_check_header_padding_is_ff() {
     header.boot_slot_override = 0;
     let buf = do_serialize(&header);
     #[allow(clippy::needless_range_loop)]
-    for offset in 40..256 {
+    for offset in 41..256 {
         assert_eq!(
             buf[offset], 0xFF,
             "header reserved byte at offset {offset} should be 0xFF, got 0x{:02X}",

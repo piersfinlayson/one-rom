@@ -8,6 +8,7 @@
 
 #include "include.h"
 #include "test/stub.h"
+#include <apio.h>
 
 #define APIO_LOG_IMPL
 #define APIO_LOG_ENABLE(fmt, ...) printf(fmt "\n", ##__VA_ARGS__)
@@ -427,8 +428,34 @@ void platform_logging(void) {
     STUB_LOG("platform_logging");
 }
 
+static uint8_t stub_boot_pads_set;
+static uint8_t stub_boot_pads_drive;
+static uint8_t stub_boot_pads_slew_fast;
+
+void stub_set_boot_pads(uint8_t drive, uint8_t slew_fast) {
+    stub_boot_pads_set = 1;
+    stub_boot_pads_drive = drive;
+    stub_boot_pads_slew_fast = slew_fast;
+}
+
+void stub_clear_boot_pads(void) {
+    stub_boot_pads_set = 0;
+}
+
 void setup_xosc(void) {
     STUB_LOG("setup_xosc");
+
+    // Called after setup_initial_gpios() and before the serving setup.
+    if (stub_boot_pads_set) {
+        for (uint8_t ii = 0; ii < stub_max_gpios(); ii++) {
+            APIO_GPIO_DRIVE(ii, stub_boot_pads_drive);
+            if (stub_boot_pads_slew_fast) {
+                APIO_GPIO_SLEW_FAST(ii);
+            } else {
+                APIO_GPIO_SLEW_SLOW(ii);
+            }
+        }
+    }
 }
 
 uint8_t logging_enabled = 1;

@@ -5040,7 +5040,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "onerom"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
@@ -5102,7 +5102,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-cli"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
@@ -5199,7 +5199,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-fw-parser"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "airfrog-rpc",
  "deku 0.19.1",
@@ -5230,7 +5230,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-gen"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "onerom-config",
  "onerom-metadata",
@@ -5324,7 +5324,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-metadata"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "hashbrown 0.17.1",
  "onerom-config",

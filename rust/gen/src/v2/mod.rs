@@ -28,6 +28,7 @@ pub(crate) mod alg_preference;
 pub(crate) mod boot_slot;
 pub(crate) mod cs_data_layout;
 mod cs_overrides;
+pub(crate) mod data_slew_drive;
 pub(crate) mod firmware_config;
 mod gpio_pull_config;
 pub(crate) mod gpio_use;

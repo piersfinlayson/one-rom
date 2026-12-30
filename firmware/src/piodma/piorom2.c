@@ -261,6 +261,12 @@ ora_result_t pio_get_gpio_use(
     return ORA_RESULT_OK;
 }
 
+STATIC_ASSERT(
+    ((DATA_DRIVE_4MA - DATA_DRIVE_2MA) == (APIO_DRIVE_4MA - APIO_DRIVE_2MA)) &&
+    ((DATA_DRIVE_8MA - DATA_DRIVE_2MA) == (APIO_DRIVE_8MA - APIO_DRIVE_2MA)) &&
+    ((DATA_DRIVE_12MA - DATA_DRIVE_2MA) == (APIO_DRIVE_12MA - APIO_DRIVE_2MA)),
+    "data_drive_t and the pad register must have the same order");
+
 // This function first initializes any GPIOs used by this ROM slot, then
 // configures any pull-ups or downs, and any pin overrides.
 //
@@ -282,15 +288,28 @@ int setup_serving_gpios(const onerom_rom_slot_t *slot) {
         gpio_init.num_pulls,
         gpio_init.num_overrides);
 
-    // Data pins: PIO-controlled input/output, 8 mA drive, fast slew
+    onerom_data_slew_drive_t slew_drive = RUNTIME->data_slew_drive;
+    uint8_t slew = (slew_drive & DATA_SLEW_DRIVE_SLEW) >> DATA_SLEW_DRIVE_SLEW_SHIFT;
+    uint8_t drive = ((slew_drive & DATA_SLEW_DRIVE_DRIVE) >> DATA_SLEW_DRIVE_DRIVE_SHIFT)
+        - DATA_DRIVE_2MA + APIO_DRIVE_2MA;
+#if (ONEROM_VERSION_MAJOR > 0) || (ONEROM_VERSION_MINOR >= 9) || !REAL_HARDWARE
+    // Doesn't fit in v0.8's 48KB firmware region.
+    LOG("Data pins: drive=%u slew=%u", drive, slew);
+#endif
+
+    // Data pins: PIO-controlled input/output
     for (int ii = 0; ii < gpio_init.num_data_pins; ii++) {
         uint8_t pin = ii + gpio_init.base_data_pin;
         if (pin < MAX_GPIOS) {
             // Clear pulls - pull-down enabled by default on output pins
             APIO_GPIO_PULL_NONE(pin);
             APIO_GPIO_INPUT_OUTPUT(pin, BLOCK_CS_DATA);
-            APIO_GPIO_DRIVE(pin, APIO_DRIVE_8MA);
-            APIO_GPIO_SLEW_FAST(pin);
+            APIO_GPIO_DRIVE(pin, drive);
+            if (slew == DATA_SLEW_SLOW) {
+                APIO_GPIO_SLEW_SLOW(pin);
+            } else {
+                APIO_GPIO_SLEW_FAST(pin);
+            }
         }
     }
 

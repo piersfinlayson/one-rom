@@ -36,15 +36,15 @@ use onerom_config::chip::{ChipType, ControlLineType};
 use onerom_config::hw::Board;
 use onerom_config::pin::{Pin, ReservedPins};
 use onerom_metadata::{
-    FireVreg as MetadataFireVreg, MaybeKnown, OneromAlgAddrConfig, OneromAlgConfig,
-    OneromAlgCsConfig, OneromAlgDataConfig, OneromAlgDmaConfig, OneromFirmwareOverrides,
-    OneromMetadataHeader, OneromRomInfo, OneromRomSlot, OverrideState, RomSlotType,
-    addr_mon_min_cs_act_to_ns,
+    DataDrive, DataSlew, FireVreg as MetadataFireVreg, MaybeKnown, OneromAlgAddrConfig,
+    OneromAlgConfig, OneromAlgCsConfig, OneromAlgDataConfig, OneromAlgDmaConfig,
+    OneromFirmwareOverrides, OneromMetadataHeader, OneromRomInfo, OneromRomSlot, OverrideState,
+    RomSlotType, addr_mon_min_cs_act_to_ns,
 };
 
 use crate::builder::check_cs_v2;
-use crate::v2::boot_slot;
 use crate::v2::rom_slot::build_rom_slot;
+use crate::v2::{boot_slot, data_slew_drive};
 use crate::{
     Chip, ChipConfig, ChipSetConfig, ChipSetType, ChipTypeSpec, Config, CsConfig, CsLogic,
     DebugConfig, FireConfig, FireCpuFreq, FireVreg, FirmwareConfig, LedConfig, UnscrambleError,
@@ -204,6 +204,13 @@ pub enum RecoverError {
         /// The field, by its config name where it has one.
         field: &'static str,
     },
+
+    /// A global value recovery reads is unrecognised. Newer firmware writes
+    /// these.
+    UnknownGlobalValue {
+        /// The field's config name.
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for RecoverError {
@@ -223,6 +230,9 @@ impl fmt::Display for RecoverError {
             Self::Unscramble { slot, error } => write!(f, "{slot}: {error}"),
             Self::UnknownValue { slot, field } => {
                 write!(f, "{slot}'s {field} value isn't recognised")
+            }
+            Self::UnknownGlobalValue { field } => {
+                write!(f, "The global {field} value isn't recognised")
             }
         }
     }
@@ -264,6 +274,8 @@ pub fn recover_config(
     config.swd_enabled = header.swd_enabled != 0;
     config.turbo_boot = header.turbo_boot != 0;
     config.addr_mon_min_cs_act_ns = addr_mon_min_cs_act_to_ns(header.addr_mon_min_cs_act);
+    config.data_slew = data_slew_drive::recover_slew(header.data_slew());
+    config.data_drive = data_slew_drive::recover_drive(header.data_drive());
     config.reserved_pins =
         ReservedPins::from_bits(header.reserved_sel_pins, header.reserved_x_pins)
             .pins()
@@ -281,6 +293,9 @@ pub fn recover_config(
 /// Fails with [`RecoverError::UnknownValue`] where a value
 /// [`recover_config`] reads from `header` is unrecognised.
 pub fn check_known(header: &OneromMetadataHeader) -> Result<(), RecoverError> {
+    if let Some(field) = unknown_data_pin_field(header.data_slew(), header.data_drive()) {
+        return Err(RecoverError::UnknownGlobalValue { field });
+    }
     for (index, slot) in header.rom_slots.iter().enumerate() {
         if let Some(field) = unknown_field(slot) {
             return Err(RecoverError::UnknownValue {
@@ -290,6 +305,20 @@ pub fn check_known(header: &OneromMetadataHeader) -> Result<(), RecoverError> {
         }
     }
     Ok(())
+}
+
+/// The first of `slew` and `drive` with an unrecognised value.
+fn unknown_data_pin_field(
+    slew: Option<MaybeKnown<DataSlew>>,
+    drive: Option<MaybeKnown<DataDrive>>,
+) -> Option<&'static str> {
+    if slew.is_some_and(|slew| !slew.is_known()) {
+        return Some("data_slew");
+    }
+    if drive.is_some_and(|drive| !drive.is_known()) {
+        return Some("data_drive");
+    }
+    None
 }
 
 /// The first field recovery reads from `slot` with an unrecognised value.
@@ -325,7 +354,7 @@ fn unknown_field(slot: &OneromRomSlot) -> Option<&'static str> {
     {
         return Some("standby");
     }
-    None
+    unknown_data_pin_field(overrides.data_slew(), overrides.data_drive())
 }
 
 /// Each chip's bytes in one chip set, `None` for a chip without an image.
@@ -484,6 +513,8 @@ fn firmware_config(
         }
     }
     fire.addr_mon_min_cs_act_ns = overrides.addr_mon_min_cs_act_ns();
+    fire.data_slew = data_slew_drive::recover_slew(overrides.data_slew());
+    fire.data_drive = data_slew_drive::recover_drive(overrides.data_drive());
 
     let mut config = FirmwareConfig::default();
     if fire != FireConfig::default() {
@@ -920,6 +951,20 @@ mod tests {
         assert_eq!(recovered(not_set, not_set), (None, None));
     }
 
+    /// An unrecognised global value fails with its field.
+    #[test]
+    fn an_unknown_global_data_pin_value_is_reported() {
+        let mut slew = OneromMetadataHeader::default();
+        slew.data_slew_drive.slew = Some(MaybeKnown::Unknown(3));
+        let mut drive = OneromMetadataHeader::default();
+        drive.data_slew_drive.drive = Some(MaybeKnown::Unknown(5));
+        for (header, field) in [(slew, "data_slew"), (drive, "data_drive")] {
+            let error = RecoverError::UnknownGlobalValue { field };
+            assert_eq!(check_known(&header), Err(error.clone()));
+            assert_eq!(recover_config(&header, &[]).err(), Some(error));
+        }
+    }
+
     /// Each unrecognised value recovery reads fails with its slot and field.
     #[test]
     fn an_unknown_value_is_reported() {
@@ -928,7 +973,7 @@ mod tests {
             change(&mut slot);
             slot
         };
-        let cases: [(OneromRomSlot, &str); 7] = [
+        let cases: [(OneromRomSlot, &str); 9] = [
             (
                 unknown(|slot| slot.slot_type = MaybeKnown::Unknown(99)),
                 "slot_type",
@@ -1005,6 +1050,20 @@ mod tests {
                     overrides.override_states.standby = Some(MaybeKnown::Unknown(3));
                 }),
                 "standby",
+            ),
+            (
+                unknown(|slot| {
+                    let overrides = slot.firmware_overrides.as_mut().unwrap();
+                    overrides.override_states.data_slew = Some(MaybeKnown::Unknown(3));
+                }),
+                "data_slew",
+            ),
+            (
+                unknown(|slot| {
+                    let overrides = slot.firmware_overrides.as_mut().unwrap();
+                    overrides.override_states.data_drive = Some(MaybeKnown::Unknown(5));
+                }),
+                "data_drive",
             ),
         ];
 

@@ -15,9 +15,9 @@ use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::{Board, Model};
 use onerom_gen::compat::{check_chip_set_on_board, default_cs_config, supported_chips};
 use onerom_gen::{
-    ChipConfig, ChipSetConfig, ChipSetType, ChipTypeSpec, Config, CsLogic, FileFormat, FireConfig,
-    FireCpuFreq, FireVreg, FirmwareConfig, LedConfig, LoadAddress, SizeHandling, Transform,
-    parse_transform_list, requires_half_select_cs1,
+    ChipConfig, ChipSetConfig, ChipSetType, ChipTypeSpec, Config, CsLogic, DataDrive, DataSlew,
+    FileFormat, FireConfig, FireCpuFreq, FireVreg, FirmwareConfig, LedConfig, LoadAddress,
+    SizeHandling, Transform, parse_transform_list, requires_half_select_cs1,
 };
 use onerom_gen::{MAX_ADDR_MON_MIN_CS_ACT_NS, MIN_SUPPORTED_FIRMWARE_VERSION_V2};
 
@@ -35,6 +35,10 @@ pub struct GlobalConfig {
     pub reserved_pins: Vec<Pin>,
     /// Replaces the config's `addr_mon_min_cs_act_ns` where set.
     pub addr_mon_min_cs_act_ns: Option<u16>,
+    /// Replaces the config's `data_slew` where set.
+    pub data_slew: Option<DataSlew>,
+    /// Replaces the config's `data_drive` where set.
+    pub data_drive: Option<DataDrive>,
 }
 
 /// The result of checking whether any slot specifications require user
@@ -108,6 +112,8 @@ pub struct SlotSpec {
     pub force_16bit: Option<bool>,
     pub standby: Option<bool>,
     pub addr_mon_min_cs_act_ns: Option<u16>,
+    pub data_slew: Option<DataSlew>,
+    pub data_drive: Option<DataDrive>,
     pub format: Option<FileFormat>,
     pub load_address: Option<LoadAddress>,
     pub transform: Vec<Transform>,
@@ -298,6 +304,35 @@ fn parse_addr_mon_min_cs_act_ns(slot: &str, key: &str, value: &str) -> Result<u1
         })
 }
 
+fn parse_data_slew(slot: &str, value: &str) -> Result<DataSlew, Error> {
+    DataSlew::try_from_str(value).ok_or_else(|| {
+        let supported = DataSlew::supported_values().iter().map(DataSlew::name);
+        unsupported_value("data pin slew", slot, value, supported)
+    })
+}
+
+fn parse_data_drive(slot: &str, value: &str) -> Result<DataDrive, Error> {
+    DataDrive::try_from_str(value).ok_or_else(|| {
+        let supported = DataDrive::supported_values().iter().map(DataDrive::name);
+        unsupported_value("data pin drive", slot, value, supported)
+    })
+}
+
+fn unsupported_value<'a>(
+    what: &str,
+    slot: &str,
+    value: &str,
+    supported: impl Iterator<Item = &'a str>,
+) -> Error {
+    let supported = supported.collect::<Vec<_>>().join(", ");
+    Error::InvalidArgument(
+        "--slot".to_string(),
+        format!(
+            "Unsupported {what} '{value}'\n    --slot '{slot}'\n  Supported values: {supported}"
+        ),
+    )
+}
+
 /// The slot keys advertised when an unrecognised one is given.
 ///
 /// Spelled kebab-case, matching the CLI's own convention for argument names.
@@ -322,6 +357,8 @@ const SLOT_KEYS: &[&str] = &[
     "force-16-bit",
     "standby",
     "addr-mon-min-cs-act-ns",
+    "data-slew",
+    "data-drive",
     "format",
     "load-address",
     "transform",
@@ -343,6 +380,8 @@ fn parse_slot(slot: &str, board: &Board) -> Result<SlotSpec, Error> {
     let mut force_16bit = None;
     let mut standby = None;
     let mut addr_mon_min_cs_act_ns = None;
+    let mut data_slew = None;
+    let mut data_drive = None;
     let mut format = None;
     let mut load_address = None;
     let mut transform = Vec::new();
@@ -386,6 +425,8 @@ fn parse_slot(slot: &str, board: &Board) -> Result<SlotSpec, Error> {
             "addr-mon-min-cs-act-ns" | "addr_mon_min_cs_act_ns" => {
                 addr_mon_min_cs_act_ns = Some(parse_addr_mon_min_cs_act_ns(slot, key, value)?)
             }
+            "data-slew" | "data_slew" => data_slew = Some(parse_data_slew(slot, value)?),
+            "data-drive" | "data_drive" => data_drive = Some(parse_data_drive(slot, value)?),
             "format" => format = Some(parse_format(slot, value)?),
             "load_address" | "load-address" | "load_addr" => {
                 load_address = Some(parse_load_address(slot, value)?)
@@ -470,6 +511,8 @@ fn parse_slot(slot: &str, board: &Board) -> Result<SlotSpec, Error> {
         force_16bit,
         standby,
         addr_mon_min_cs_act_ns,
+        data_slew,
+        data_drive,
         format,
         load_address,
         transform,
@@ -712,7 +755,9 @@ fn slot_to_firmware_overrides(slot: &SlotSpec) -> Option<FirmwareConfig> {
         || slot.vreg.is_some()
         || slot.force_16bit.is_some()
         || slot.standby.is_some()
-        || slot.addr_mon_min_cs_act_ns.is_some();
+        || slot.addr_mon_min_cs_act_ns.is_some()
+        || slot.data_slew.is_some()
+        || slot.data_drive.is_some();
     let has_led = slot.led.is_some();
 
     if !has_fire && !has_led {
@@ -727,6 +772,8 @@ fn slot_to_firmware_overrides(slot: &SlotSpec) -> Option<FirmwareConfig> {
         fire.force_16_bit = slot.force_16bit.unwrap_or(false);
         fire.standby = slot.standby;
         fire.addr_mon_min_cs_act_ns = slot.addr_mon_min_cs_act_ns;
+        fire.data_slew = slot.data_slew;
+        fire.data_drive = slot.data_drive;
         fire
     });
 
@@ -781,6 +828,8 @@ pub fn slots_to_config_json(
     config.turbo_boot = global_config.is_some_and(|c| c.turbo_boot.unwrap_or(false));
     config.reserved_pins = global_config.map_or(Vec::new(), |c| c.reserved_pins.clone());
     config.addr_mon_min_cs_act_ns = global_config.and_then(|c| c.addr_mon_min_cs_act_ns);
+    config.data_slew = global_config.and_then(|c| c.data_slew);
+    config.data_drive = global_config.and_then(|c| c.data_drive);
 
     serde_json::to_string_pretty(&config).map_err(|e| Error::Other(e.to_string()))
 }
@@ -1385,6 +1434,8 @@ mod tests {
             turbo_boot: None,
             reserved_pins: Vec::new(),
             addr_mon_min_cs_act_ns: Some(140),
+            data_slew: None,
+            data_drive: None,
         };
 
         let json = slots_to_config_json(&[], &slots, Some(&global)).unwrap();
@@ -1397,6 +1448,94 @@ mod tests {
             .and_then(|overrides| overrides.fire.as_ref())
             .expect("a Fire override");
         assert_eq!(fire.addr_mon_min_cs_act_ns, Some(300));
+    }
+
+    /// The Fire override of a slot with only `key` set.
+    fn fire_with(key: &str) -> Result<FireConfig, Error> {
+        let board = Board::try_from_str("fire-24-e").unwrap();
+        let slot = parse_slot(
+            &format!("file=rom.bin,type=2364,cs1=active_low,{key}"),
+            &board,
+        )?;
+        Ok(slot_to_firmware_overrides(&slot)
+            .and_then(|overrides| overrides.fire)
+            .expect("a Fire override"))
+    }
+
+    #[test]
+    fn slot_parses_data_slew_and_drive_under_either_key() {
+        for key in ["data-slew", "data_slew"] {
+            for &slew in DataSlew::supported_values() {
+                let fire = fire_with(&format!("{key}={}", slew.name())).unwrap();
+                assert_eq!((fire.data_slew, fire.data_drive), (Some(slew), None));
+            }
+        }
+        for key in ["data-drive", "data_drive"] {
+            for &drive in DataDrive::supported_values() {
+                let name = drive.name();
+                for value in [name, name.trim_end_matches("mA")] {
+                    let fire = fire_with(&format!("{key}={value}")).unwrap();
+                    assert_eq!((fire.data_slew, fire.data_drive), (None, Some(drive)));
+                }
+            }
+        }
+    }
+
+    /// The error contains every supported value.
+    #[test]
+    fn an_unsupported_data_slew_or_drive_fails_to_parse() {
+        for value in ["medium", "1", ""] {
+            let err = fire_with(&format!("data-slew={value}"))
+                .unwrap_err()
+                .to_string();
+            for slew in DataSlew::supported_values() {
+                assert!(err.contains(slew.name()), "{value}: {err}");
+            }
+        }
+        for value in ["6mA", "0", "8A", ""] {
+            let err = fire_with(&format!("data-drive={value}"))
+                .unwrap_err()
+                .to_string();
+            for drive in DataDrive::supported_values() {
+                assert!(err.contains(drive.name()), "{value}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn data_slew_and_drive_reach_the_config() {
+        let board = Board::try_from_str("fire-24-e").unwrap();
+        let slots = parse_slots(
+            &["file=rom.bin,type=2364,cs1=active_low,data-slew=fast,data-drive=12mA".to_string()],
+            &board,
+        )
+        .unwrap();
+        let global = GlobalConfig {
+            config_name: None,
+            config_description: None,
+            instance_name: None,
+            serial_override: None,
+            boot_logging: None,
+            disable_swd: None,
+            turbo_boot: None,
+            reserved_pins: Vec::new(),
+            addr_mon_min_cs_act_ns: None,
+            data_slew: Some(DataSlew::Slow),
+            data_drive: Some(DataDrive::Ma2),
+        };
+
+        let json = slots_to_config_json(&[], &slots, Some(&global)).unwrap();
+        let config: Config = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(config.data_slew, Some(DataSlew::Slow));
+        assert_eq!(config.data_drive, Some(DataDrive::Ma2));
+        let fire = config.chip_sets[0]
+            .firmware_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.fire.as_ref())
+            .expect("a Fire override");
+        assert_eq!(fire.data_slew, Some(DataSlew::Fast));
+        assert_eq!(fire.data_drive, Some(DataDrive::Ma12));
     }
 
     #[test]

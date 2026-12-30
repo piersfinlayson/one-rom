@@ -12,7 +12,8 @@ use crate::args::Commands;
 use crate::args::firmware::FirmwareCommands;
 use crate::firmware::cmd_inspect;
 use crate::test_board::{
-    base_firmware, image_2364, image_addr_mon, image_file, image_overrides, original_image,
+    base_firmware, image_2364, image_addr_mon, image_data_slew_drive, image_file, image_overrides,
+    original_image,
 };
 
 /// Prints the transcript of `line`, which starts `onerom firmware inspect` and
@@ -105,6 +106,20 @@ async fn an_image_with_addr_mon_min_cs_act_ns_rounded_up() {
         &image_addr_mon(Some(141), &[None]).await,
     )
     .await;
+}
+
+/// A fire-24-f image with v0.8.3 firmware whose data pin slew rate and drive
+/// strength are set globally. Slot 0 sets both, slot 1 sets the drive strength
+/// and slot 2 sets neither.
+#[tokio::test]
+async fn an_image_with_data_slew_and_drive() {
+    let slots = [
+        serde_json::json!({ "data_slew": "fast", "data_drive": "12mA" }),
+        serde_json::json!({ "data_drive": "8mA" }),
+        serde_json::json!({}),
+    ];
+    let global = serde_json::json!({ "data_slew": "slow", "data_drive": "2mA" });
+    inspect_both(&image_data_slew_drive(global, &slots).await).await;
 }
 
 /// v0.8.0 base firmware, which doesn't contain metadata.

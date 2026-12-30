@@ -53,6 +53,12 @@ uint8_t stub_rom_reboot(uint8_t *bootloader_out, uint32_t *delay_ms_out);
 // function.  Cleared by onerom_test_reset().
 void stub_set_rom_reboot_fails(uint8_t fails);
 
+// Set the drive strength (APIO_DRIVE_*) and slew rate of every GPIO after
+// setup_initial_gpios() and before the serving setup.  Applies to every boot
+// until stub_clear_boot_pads() is called.
+void stub_set_boot_pads(uint8_t drive, uint8_t slew_fast);
+void stub_clear_boot_pads(void);
+
 // Stands in for TIMER0's free-running microsecond counter, which
 // ora_get_plugin_uptime_ms() reads on a device.  There is no TIMER0 in this process
 // and its address is not mapped, so the harness owns the count instead - which
