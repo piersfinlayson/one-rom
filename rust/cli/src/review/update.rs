@@ -25,7 +25,7 @@ use onerom_fw_parser::readers::MemoryReader;
 use onerom_fw_parser::{Parser, SDRR_INFO_FW_OFFSET};
 use onerom_gen::SizeHandling;
 use onerom_metadata::{
-    FIRMWARE_RELEASE, ONEROM_INFO_MAJOR_VERSION_OFFSET, ONEROM_INFO_MINOR_VERSION_OFFSET,
+    ONEROM_INFO_MAJOR_VERSION_OFFSET, ONEROM_INFO_MINOR_VERSION_OFFSET,
     ONEROM_INFO_PATCH_VERSION_OFFSET,
 };
 
@@ -88,39 +88,66 @@ async fn the_firmware_and_a_plugin_move_to_another_release() {
     println!("~ Programming complete");
 }
 
-/// Slot 3's chip-select settings and slot 1's vreg override aren't
-/// recognised, so a rebuild would lose them.
+/// A rebuild would lose each of these settings, so it fails without `--force`.
 #[tokio::test]
 async fn a_setting_that_isnt_recognised() {
     let image = image_2364_sets(Board::Fire24F, &["single"; 4], &[]).await;
     let read_back = read_back_file(&image).await.unwrap();
-    for problem in [
-        RecoveryProblem::ChipSelect { set: 3 },
-        RecoveryProblem::Override {
+    for problems in [
+        vec![RecoveryProblem::ChipSelect { set: 3 }],
+        vec![RecoveryProblem::Override {
             set: 1,
             name: "vreg",
-        },
+        }],
+        vec![
+            RecoveryProblem::NewerMetadata,
+            RecoveryProblem::Newer {
+                set: Some(1),
+                name: None,
+            },
+        ],
+        vec![
+            RecoveryProblem::Newer {
+                set: None,
+                name: Some("data_slew"),
+            },
+            RecoveryProblem::Newer {
+                set: None,
+                name: None,
+            },
+        ],
     ] {
-        println!("$ onerom update slot --slot 0 --image kernal.bin");
         let mut read_back = read_back.clone();
-        read_back.problems.push(problem);
-        written_failure(&check_recovered(&read_back).unwrap_err());
+        read_back.problems = problems;
+        println!("$ onerom update slot --slot 0 --image kernal.bin");
+        written_failure(&check_recovered(&read_back, Command::Update, false).unwrap_err());
+        println!();
+        println!("$ onerom update slot --slot 0 --image kernal.bin --force");
+        check_recovered(&read_back, Command::Update, true).unwrap();
         println!();
     }
 }
 
-/// The One ROM's firmware is the release after this build's, and new.bin's
-/// is v0.9.0, newer than the parser reads.
+/// The One ROM's firmware is from a newer tool. It isn't known whether it has
+/// a setting that isn't recognised.
+#[tokio::test]
+async fn a_newer_tool() {
+    let image = image_2364_sets(Board::Fire24F, &["single"], &[]).await;
+    let mut read_back = read_back_file(&image).await.unwrap();
+    read_back.problems.push(RecoveryProblem::NewerMetadata);
+    println!("$ onerom update slot --slot 0 --image kernal.bin");
+    check_recovered(&read_back, Command::Update, false).unwrap();
+    println!();
+    println!("$ onerom clone --from E126C9F97C10ADAC --to FC9D67248E8E8023");
+    check_recovered(&read_back, Command::Clone, false).unwrap();
+}
+
+/// The One ROM's firmware and new.bin's are v0.9.0, newer than the parser
+/// reads.
 #[tokio::test]
 async fn newer_firmware() {
     let image = image_2364_sets(Board::Fire24F, &["single"], &[]).await;
-    let next = FirmwareVersion::new(
-        FIRMWARE_RELEASE.major(),
-        FIRMWARE_RELEASE.minor(),
-        FIRMWARE_RELEASE.patch() + 1,
-        0,
-    );
-    let flash = with_version(image, next);
+    let flash = with_version(image, FirmwareVersion::new(0, 9, 0, 0));
     // The error reading back a One ROM whose flash holds `flash`.
     let device_error = async || {
         let mut reader = MemoryReader::new(flash.clone(), FLASH_BASE);

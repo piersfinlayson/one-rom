@@ -45,7 +45,11 @@ pub(crate) use onerom_cli::update::{Command, check_recovered, reused_firmware};
 
 pub async fn cmd_firmware(options: &mut Options, args: &UpdateFirmwareArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
-    let read_back = read_device(options.device.as_ref().ok_or(Error::NoDevice)?).await?;
+    let read_back = read_device(
+        options.device.as_ref().ok_or(Error::NoDevice)?,
+        args.rebuild.force,
+    )
+    .await?;
     let firmware = firmware(options, &args.base_firmware, &args.version, read_back.board).await?;
     let config = inline_files(&read_back);
     rebuild(
@@ -117,7 +121,11 @@ fn slot_byte_order_message(check: &SlotCheck, verbose: bool) -> Option<Message> 
 
 pub async fn cmd_add_slot(options: &mut Options, args: &UpdateAddSlotArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
-    let read_back = read_device(options.device.as_ref().ok_or(Error::NoDevice)?).await?;
+    let read_back = read_device(
+        options.device.as_ref().ok_or(Error::NoDevice)?,
+        args.rebuild.force,
+    )
+    .await?;
     let slots = parse_slots(&args.slot, &read_back.board)?;
     check_slot_chip_types(&slots, &read_back.board, &read_back.version)?;
     confirm_slot_overrides(options, &check_confirmations(&slots)).await?;
@@ -137,7 +145,11 @@ pub async fn cmd_add_slot(options: &mut Options, args: &UpdateAddSlotArgs) -> Re
 
 pub async fn cmd_plugin(options: &mut Options, args: &UpdatePluginArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
-    let read_back = read_device(options.device.as_ref().ok_or(Error::NoDevice)?).await?;
+    let read_back = read_device(
+        options.device.as_ref().ok_or(Error::NoDevice)?,
+        args.rebuild.force,
+    )
+    .await?;
     let config = plugin_config(
         &read_back,
         &args.plugin,
@@ -256,7 +268,7 @@ pub async fn cmd_clone(options: &mut Options, args: &CloneArgs) -> Result<(), Er
             .collect()
     };
     let (read_back, source_chip_id) = read_source(options, &args.from, connected).await?;
-    check_recovered(&read_back)?;
+    check_recovered(&read_back, Command::Clone, args.rebuild.force)?;
 
     let target = select_device(Some(&args.to), options).await?;
     if source_chip_id.is_some() && source_chip_id == target.chip_id {
@@ -478,7 +490,7 @@ pub(crate) async fn build_failure(
 mod tests {
     use std::path::Path;
 
-    use onerom_app::{BoardSize, read_back_file};
+    use onerom_app::{BoardSize, RecoveryProblem, read_back_file};
     use onerom_cli::LogLevel;
     use onerom_cli::image::parse_firmware;
     use onerom_cli::plugin::{PluginNote, PluginVersion, ResolvedSource, check_config_plugins};
@@ -697,20 +709,49 @@ mod tests {
         assert!(matches!(e, Error::NoDevice), "{e:?}");
     }
 
-    /// A setting that isn't recognised fails, identifying the setting.
+    /// A setting that isn't recognised fails, identifying the setting. With
+    /// `--force` it doesn't.
     #[tokio::test]
     async fn a_setting_that_isnt_recognised_fails() {
+        let read_back = read_back().await;
+        assert!(check_recovered(&read_back, Command::Update, false).is_ok());
+        for (problem, shown) in [
+            (RecoveryProblem::ChipSelect { set: 2 }, "Slot 2"),
+            (
+                RecoveryProblem::Newer {
+                    set: Some(2),
+                    name: None,
+                },
+                "slot 2",
+            ),
+            (
+                RecoveryProblem::Newer {
+                    set: None,
+                    name: Some("data_slew"),
+                },
+                "data_slew",
+            ),
+        ] {
+            let mut read_back = read_back.clone();
+            read_back
+                .problems
+                .extend([RecoveryProblem::NewerMetadata, problem]);
+            let e = check_recovered(&read_back, Command::Update, false).unwrap_err();
+            assert!(
+                matches!(&e, Error::NotRecognised(text) | Error::NewerSetting(text) if text.contains(shown)),
+                "{e:?}"
+            );
+            assert!(check_recovered(&read_back, Command::Update, true).is_ok());
+        }
+    }
+
+    /// Metadata newer than this build doesn't fail, as it may not have a
+    /// setting a rebuild would lose.
+    #[tokio::test]
+    async fn newer_metadata_doesnt_fail() {
         let mut read_back = read_back().await;
-        assert!(check_recovered(&read_back).is_ok());
-        read_back
-            .problems
-            .push(onerom_app::RecoveryProblem::ChipSelect { set: 2 });
-        let subject = read_back.problem_subject(&read_back.problems[0]);
-        let e = check_recovered(&read_back).unwrap_err();
-        assert!(
-            matches!(&e, Error::NotRecognised(text) if text.starts_with(&subject)),
-            "{e:?}"
-        );
+        read_back.problems.push(RecoveryProblem::NewerMetadata);
+        assert!(check_recovered(&read_back, Command::Update, false).is_ok());
     }
 
     #[tokio::test]

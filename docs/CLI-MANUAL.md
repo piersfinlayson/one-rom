@@ -56,7 +56,7 @@ This One ROM CLI manual covers:
 - **Problems** — symptoms and their fixes, including [recovering a bricked One
   ROM](#recovering-a-bricked-one-rom).
 
-> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.7.5<!--[/]-->. Board,
+> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.8.0<!--[/]-->. Board,
 > chip and plugin lists shown in examples are illustrative — the set your build
 > supports may differ. Run `onerom --version` to check your version, and
 > `onerom board list` / `onerom chips` for the definitive lists your build knows
@@ -968,6 +968,8 @@ example `system-plugin.bin`.
 
 A saved ROM image may differ from the original file as it includes any padding
 or duplication of the original image.
+
+Settings that `onerom` doesn't recognise aren't saved.
 
 An example showing a fire-24-f firmware file with:
 - two single 2364 ROM images `a.bin` and `b.bin`
@@ -2053,6 +2055,9 @@ onerom update <COMMAND>
 | [`boot-slot`](#update-boot-slot) | Set a ROM slot to boot from | Yes |
 | [`commit`](#update-commit) | Commit the live ROM image to flash **(not yet supported)** | Yes |
 
+`firmware`, `slot`, `add-slot` and `plugin` require `--force` if the One ROM has
+a setting that `onerom` doesn't recognise.
+
 ### update firmware
 
 Change a One ROM's firmware version, keeping its configuration and ROM images.
@@ -2187,6 +2192,9 @@ The destination can be a different board type but must:
 
 The source One ROM's firmware version and plugins are copied over but the
 destination retains its own instance name and USB serial override (if any).
+
+`clone` requires `--force` if the source has a setting that `onerom` doesn't
+recognise.
 
 ```
 onerom clone --from E126C9F97C10ADAC --to FC9D67248E8E8023

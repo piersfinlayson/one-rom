@@ -1,5 +1,9 @@
 # CLI Changelog
 
+## v0.8.0 - unreleased
+
+- Fix: `save`, `update` and `clone` failed with firmware released after the CLI's last known version.
+
 ## v0.7.5 - 2026-12-31
 
 - Add `--data-slew` and `--data-drive` to `program` and `firmware build`, and `data-slew` and `data-drive` to `--slot`. They set the data pins' slew rate and drive strength.

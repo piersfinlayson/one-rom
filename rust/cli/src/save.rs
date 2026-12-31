@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use onerom_app::ReadBack;
-use onerom_cli::read_back::{problem_error, read_back, read_back_error, read_slot_roms};
+use onerom_cli::read_back::{problem_warnings, read_back, read_back_error, read_slot_roms};
 use onerom_cli::{Error, Options};
 
 use crate::args::save::SaveArgs;
@@ -44,13 +44,19 @@ pub(crate) async fn save(options: &Options, args: &SaveArgs) -> Result<Vec<Strin
             None => format!("Saved slot {slot} to {output}"),
         }])
     } else if let Some(path) = &args.path {
-        let read_back = match &args.firmware {
-            Some(file) => onerom_app::read_back_file(&read_file(file)?)
-                .await
-                .map_err(|e| read_back_error(file, e))?,
-            None => read_back(options.device.as_ref().ok_or(Error::NoDevice)?).await?,
+        let (read_back, source) = match &args.firmware {
+            Some(file) => (
+                onerom_app::read_back_file(&read_file(file)?)
+                    .await
+                    .map_err(|e| read_back_error(file, e))?,
+                file.as_str(),
+            ),
+            None => (
+                read_back(options.device.as_ref().ok_or(Error::NoDevice)?).await?,
+                "The One ROM's firmware",
+            ),
         };
-        save_read_back(read_back, path, args.force)
+        save_read_back(read_back, source, path, args.force)
     } else {
         Ok(Vec::new())
     }
@@ -66,7 +72,7 @@ fn chip(roms: &[Vec<u8>], slot: u8, chip: Option<u8>) -> Result<&[u8], Error> {
 
 /// Writes `read_back`'s config and a file for each ROM to `dir`, which is
 /// created where it doesn't exist. Returns the lines reporting what was
-/// written.
+/// written. `source` is what was read, as the subject of a sentence.
 ///
 /// Without `force`, fails before writing anything where one of the files
 /// exists.
@@ -75,6 +81,7 @@ fn chip(roms: &[Vec<u8>], slot: u8, chip: Option<u8>) -> Result<&[u8], Error> {
 /// `program --config` reads relative to the directory it runs in.
 pub(crate) fn save_read_back(
     mut read_back: ReadBack,
+    source: &str,
     dir: &str,
     force: bool,
 ) -> Result<Vec<String>, Error> {
@@ -114,9 +121,12 @@ pub(crate) fn save_read_back(
     std::fs::write(&config, json + "\n").map_err(|e| Error::io(&config, e))?;
     lines.push(format!("Saved {config}"));
 
-    for problem in &read_back.problems {
-        lines.push(format!("Warning: {}", problem_error(&read_back, problem)));
-    }
+    lines.extend(problem_warnings(
+        &read_back,
+        source,
+        "onerom",
+        "haven't been saved",
+    ));
     Ok(lines)
 }
 
@@ -487,20 +497,18 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let mut read_back = read_back_file(&image().await).await.unwrap();
-        let problems = [
+        read_back.problems.extend([
             RecoveryProblem::ChipSelect { set: 1 },
-            RecoveryProblem::Override {
-                set: 2,
-                name: "vreg",
+            RecoveryProblem::Newer {
+                set: Some(2),
+                name: Some("vreg"),
             },
-        ];
-        read_back.problems.extend(problems.iter().cloned());
+            RecoveryProblem::NewerMetadata,
+        ]);
 
-        let lines = save_read_back(read_back.clone(), &path, false).unwrap();
-        for problem in &problems {
-            let subject = read_back.problem_subject(problem);
-            assert!(shows(&lines, &[&subject]), "{lines:?}");
-        }
+        let lines = save_read_back(read_back, "image.bin", &path, false).unwrap();
+        assert!(shows(&lines, &["Slot 1"]), "{lines:?}");
+        assert!(shows(&lines, &["image.bin", "slot 2", "vreg"]), "{lines:?}");
         assert!(shows(&lines, &[&config_file]), "{lines:?}");
     }
 

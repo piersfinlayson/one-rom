@@ -3476,7 +3476,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "onerom-app"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-fw"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64",
  "bytes",
@@ -3562,7 +3562,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-fw-parser"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "airfrog-rpc",
  "deku 0.19.1",
@@ -3576,7 +3576,7 @@ dependencies = [
 
 [[package]]
 name = "onerom-gen"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "onerom-config 0.7.2",
  "onerom-metadata",

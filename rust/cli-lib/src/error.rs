@@ -159,6 +159,10 @@ pub enum Error {
     #[error("{0}.\n  This is likely a bug.  Please report it.")]
     NotRecognised(String),
 
+    /// Settings from a tool newer than this build, which a rebuild would lose.
+    #[error("{0}\n  Update onerom, or use --force to override.")]
+    NewerSetting(String),
+
     /// `what` is the One ROM or firmware file read, as the subject of a
     /// sentence.
     #[error(

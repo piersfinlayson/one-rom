@@ -104,15 +104,81 @@ fn read_error<E: std::fmt::Display>(what: &str, subject: &str, error: ReadBackEr
     }
 }
 
-/// The error for a setting `read_back`'s config couldn't recover.
+/// The error for `problem`, which isn't one a newer tool causes.
 pub fn problem_error(read_back: &ReadBack, problem: &RecoveryProblem) -> Error {
     let subject = read_back.problem_subject(problem);
-    // A slot's chip-select settings are plural, an override singular.
+    // A slot's chip-select settings are plural, any other setting singular.
     let verb = match problem {
         RecoveryProblem::ChipSelect { .. } => "aren't",
         RecoveryProblem::Override { .. } | _ => "isn't",
     };
     Error::NotRecognised(format!("{subject} {verb} recognised"))
+}
+
+/// Whether `problem` is caused by a tool newer than this build.
+pub(crate) fn is_newer(problem: &RecoveryProblem) -> bool {
+    matches!(
+        problem,
+        RecoveryProblem::Newer { .. } | RecoveryProblem::NewerMetadata
+    )
+}
+
+/// The text for `read_back`'s settings from a newer tool. The parameters are
+/// [`problem_warnings`]'s.
+pub(crate) fn newer_text(
+    read_back: &ReadBack,
+    source: &str,
+    program: &str,
+    outcome: &str,
+) -> String {
+    let mut text = format!(
+        "{source} was built by a tool newer than this version of {program}.\n  \
+         Any settings that this version of {program} doesn't recognise {outcome}."
+    );
+    let known: Vec<String> = read_back
+        .problems
+        .iter()
+        .filter(|problem| matches!(problem, RecoveryProblem::Newer { .. }))
+        .map(|problem| {
+            let subject = read_back.problem_subject(problem);
+            let (first, rest) = subject.split_at(1);
+            format!("{}{rest}", first.to_ascii_lowercase())
+        })
+        .collect();
+    if let Some((last, others)) = known.split_last() {
+        let list = if others.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", others.join(", "))
+        };
+        text += &format!("\n  This includes {list}.");
+    }
+    text
+}
+
+/// A warning for each problem in `read_back`, with one for all of the settings
+/// from a newer tool.
+///
+/// - `source` is what the tool built, as the subject of a sentence.
+/// - `program` is the program displaying the warnings, for example `onerom`.
+/// - `outcome` is the end of a sentence about the settings from a newer tool,
+///   for example `haven't been saved`.
+pub fn problem_warnings(
+    read_back: &ReadBack,
+    source: &str,
+    program: &str,
+    outcome: &str,
+) -> Vec<String> {
+    let newer = read_back.problems.iter().any(is_newer).then(|| {
+        let text = newer_text(read_back, source, program, outcome);
+        format!("Warning: {text}\n  Update {program}.")
+    });
+    let others = read_back
+        .problems
+        .iter()
+        .filter(|problem| !is_newer(problem))
+        .map(|problem| format!("Warning: {}", problem_error(read_back, problem)));
+    newer.into_iter().chain(others).collect()
 }
 
 fn parsed(device: &Device) -> Result<&ParsedDevice, Error> {

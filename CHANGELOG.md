@@ -2,6 +2,34 @@
 
 All notable changes between versions are documented in this file.
 
+## v0.9.0 - unreleased
+
+Headline changes in this release:
+
+- Increase size available for firmware to 96KB (from 48KB), to allow room for new features.
+  - Metadata (used for storing information about ROM images) increased to 24KB (from 16KB).
+  - Adds 8KB flash reserved for non-volatile storage for the firmware and plugins.
+  - This change means 64KB less flash available for ROM images.
+
+In detail:
+- CLI:
+  - Fix: `save`, `update` and `clone` failed with firmware released after the CLI's last known version.
+- Studio:
+  - Fix: Open in Create failed with firmware released after Studio's last known version.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-gen 0.11.0
+  - onerom-fw 0.6.0
+  - onerom-fw-parser 0.12.0
+  - onerom-app 0.6.0
+  - onerom-cli 0.10.0
+  - onerom 0.8.0
+- CLI bin 0.8.0
+- Studio 0.2.10
+- one-rom-wasm 0.6.5: rebuild against the published Rust crates
+- one-rom-site: pick up wasm 0.6.5
+
 ## v0.8.3 - 2026-12-31
 
 A minor feature and bug fix release.

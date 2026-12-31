@@ -154,29 +154,46 @@ async fn newer_firmware() {
     .await;
 }
 
-/// Slot 0's chip-select settings and vreg override aren't recognised. The
-/// config and ROMs are saved anyway.
+/// Settings that aren't recognised. The config and ROMs are saved anyway.
 #[tokio::test]
 async fn a_setting_that_isnt_recognised() {
-    println!("$ onerom save --path c64");
-    let mut read_back = read_back_file(&image_with_usb("0.3.1").await)
+    let read_back = read_back_file(&image_with_usb("0.3.1").await)
         .await
         .unwrap();
     // Chip set 0 is the USB plugin's.
-    read_back.problems.extend([
-        RecoveryProblem::ChipSelect { set: 1 },
-        RecoveryProblem::Override {
-            set: 1,
-            name: "vreg",
-        },
-    ]);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("c64").to_string_lossy().into_owned();
-    let prefix = format!("{}/", dir.path().display());
-    for line in save_read_back(read_back, &path, false).unwrap() {
-        for text in line.replace(&prefix, "").lines() {
-            println!("~ {text}");
+    for problems in [
+        vec![
+            RecoveryProblem::ChipSelect { set: 1 },
+            RecoveryProblem::Override {
+                set: 1,
+                name: "vreg",
+            },
+        ],
+        vec![RecoveryProblem::NewerMetadata],
+        vec![
+            RecoveryProblem::NewerMetadata,
+            RecoveryProblem::Newer {
+                set: Some(1),
+                name: None,
+            },
+        ],
+        vec![RecoveryProblem::Newer {
+            set: Some(1),
+            name: Some("data_slew"),
+        }],
+    ] {
+        println!("$ onerom save --firmware image.bin --path c64");
+        let mut read_back = read_back.clone();
+        read_back.problems = problems;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c64").to_string_lossy().into_owned();
+        let prefix = format!("{}/", dir.path().display());
+        for line in save_read_back(read_back, "image.bin", &path, false).unwrap() {
+            for text in line.replace(&prefix, "").lines() {
+                println!("~ {text}");
+            }
         }
+        println!();
     }
 }
 
