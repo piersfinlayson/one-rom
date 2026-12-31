@@ -59,6 +59,13 @@ pub enum InspectCommands {
     ///   onerom inspect slots
     Slots(InspectSlotsArgs),
 
+    /// Show the settings a One ROM is running with.
+    ///
+    /// Example:
+    ///
+    ///   onerom inspect runtime
+    Runtime(InspectRuntimeArgs),
+
     /// Read data from One ROM's SRAM or the live ROM image.
     ///
     /// Peek provides read access to device memory. Use `inspect peek memory`
@@ -208,6 +215,15 @@ impl CommandTrait for InspectRgbArgs {
 pub struct InspectSlotsArgs {}
 
 impl CommandTrait for InspectSlotsArgs {
+    fn requires_device(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct InspectRuntimeArgs {}
+
+impl CommandTrait for InspectRuntimeArgs {
     fn requires_device(&self) -> bool {
         true
     }

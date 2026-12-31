@@ -10,15 +10,15 @@ There are two types of plugins:
 
 - **System** - These are included as part of the One ROM project and provide commonly asked for extensions to One ROM's functionality, such as a USB stack than runs while One ROM is serving bytes.
 
-- **User** - These are plugins that are developed by users and are not included as part of the One ROM project.  They can be used to add custom or niche functionality to One ROM.  If you write a user plugin and would like to share it, consider contributing it to the One ROM project.
+- **User** - These are plugins that are developed by users or are included as part of the One ROM project.  They can be used to add custom or niche functionality to One ROM.  If you write a user plugin and would like to share it, consider contributing it to the One ROM project.
 
 There are not many restrictions on the differences in functionality allowed between different types of plugins, although each plugin is run from a well-defined (and different) flash location, and the amount and location of RAM available differs between types.
 
 ## Usage
 
-In future it is expected builds of common plugins will be made available on a download server and configured using the One ROM Web and Studio tools.
+Builds of common plugins are available at images.onerom.org and can be configured using the One ROM Web and CLI tools.
 
-For now, you first need to build it, write a config file that uses it and then build and flash the firmware.
+For another plugin, you first need to build it, and then build and flash the firmware with it included.
 
 ### Building Plugins
 
@@ -42,7 +42,7 @@ Constraints:
 
 - If they are provided, the system plugin must be the first ROM set, and the user plugin must be the second ROM set.
 
-- The plugins must be certain sizes (128KB for a system plugin and 64KB for a user plugin).  Use the `size_handling` field to pad a smaller binary to the correct size.
+- The plugins must be specific sizes (64KB for both system and user plugins).  Use the `size_handling` field to pad a smaller binary to the correct size.
 
 ```json
 {
@@ -60,8 +60,8 @@ Constraints:
             "roms": [
                 {
                     "description": "System plugin - USB",
-                    "file": "plugins/system/usb/build/plugin_system_usb.bin",
-                    "type": "Plugin",
+                    "file": "plugins/system/usb/build/usb_system_plugin.bin",
+                    "type": "system_plugin",
                     "size_handling": "pad"
                 }
             ]
@@ -71,8 +71,8 @@ Constraints:
             "roms": [
                 {
                     "description": "User plugin - blinky",
-                    "file": "sdrr/ora/examples/blink/build/plugin_user.bin",
-                    "type": "Plugin",
+                    "file": "firmware/ora/examples/blink/build/plugin_user.bin",
+                    "type": "user_plugin",
                     "size_handling": "pad"
                 }
             ]

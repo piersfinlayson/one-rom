@@ -454,21 +454,46 @@ async fn assemble(
 /// It holds a single 2364 chip set for each of `slots`. `global` is the
 /// global `addr_mon_min_cs_act_ns` and each of `slots` is that set's own.
 pub async fn image_addr_mon(global: Option<u16>, slots: &[Option<u16>]) -> Vec<u8> {
+    let fire = |ns: &Option<u16>| match ns {
+        Some(ns) => json!({ "addr_mon_min_cs_act_ns": ns }),
+        None => json!({}),
+    };
+    let slots: Vec<_> = slots.iter().map(fire).collect();
+    image_settings(1, fire(&global), &slots).await
+}
+
+/// An image for a fire-24-f with v0.8.3 firmware from [`base_firmware_patch`].
+/// `global` and `slots` are as for [`image_settings`].
+pub async fn image_data_slew_drive(
+    global: serde_json::Value,
+    slots: &[serde_json::Value],
+) -> Vec<u8> {
+    image_settings(3, global, slots).await
+}
+
+/// An image for a fire-24-f with v0.8.`patch` firmware from
+/// [`base_firmware_patch`]. It holds a single 2364 chip set for each of `slots`.
+/// `global` holds global config keys and each of `slots` that set's Fire
+/// overrides. An empty object sets none.
+pub async fn image_settings(
+    patch: u16,
+    global: serde_json::Value,
+    slots: &[serde_json::Value],
+) -> Vec<u8> {
     use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
-    let version = FirmwareVersion::new(0, 8, 1, 0);
+    let version = FirmwareVersion::new(0, 8, patch, 0);
     let sets = vec!["single"; slots.len()];
     let mut config: serde_json::Value =
         serde_json::from_str(&config_2364(&sets, Path::new("rom"), &[])).unwrap();
-    if let Some(ns) = global {
-        config["addr_mon_min_cs_act_ns"] = json!(ns);
+    for (key, value) in global.as_object().unwrap() {
+        config[key] = value.clone();
     }
-    for (n, ns) in slots.iter().enumerate() {
-        if let Some(ns) = ns {
-            config["chip_sets"][n]["firmware_overrides"] =
-                json!({ "fire": { "addr_mon_min_cs_act_ns": ns } });
+    for (n, fire) in slots.iter().enumerate() {
+        if !fire.as_object().unwrap().is_empty() {
+            config["chip_sets"][n]["firmware_overrides"] = json!({ "fire": fire });
         }
     }
     let mut builder = Builder::from_json(version, Family::Rp2350, &config.to_string()).unwrap();
@@ -486,7 +511,7 @@ pub async fn image_addr_mon(global: Option<u16>, slots: &[Option<u16>]) -> Vec<u
     )
     .unwrap();
     let (metadata, roms) = builder.build(props).unwrap();
-    let checked = onerom_app::assemble_image(&props, base_firmware_patch(8, 1), metadata, roms)
+    let checked = onerom_app::assemble_image(&props, base_firmware_patch(8, patch), metadata, roms)
         .await
         .unwrap();
     assert!(checked.problems.is_empty(), "{:?}", checked.problems);

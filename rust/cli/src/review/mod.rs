@@ -40,6 +40,7 @@ mod inspect_header;
 mod inspect_info;
 mod inspect_otp;
 mod inspect_peek;
+mod inspect_runtime;
 mod inspect_slots;
 mod lab_program;
 mod monitor_log;

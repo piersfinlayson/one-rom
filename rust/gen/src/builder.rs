@@ -31,7 +31,7 @@ use crate::v2::hardware_info::build_hardware_info;
 use crate::v2::rom_image::build_rom_image;
 use crate::v2::rom_info::truncate_filename;
 use crate::v2::rom_slot::build_rom_slot;
-use crate::v2::{addr_mon, boot_slot};
+use crate::v2::{addr_mon, boot_slot, data_slew_drive};
 use crate::{
     Chip, ChipConfig, ChipSet, ChipSetConfig, ChipSetType, Config, ConfigOverrides, ConfigWarning,
     CsConfig, CsLogic, Error, FileData, FileSpec, FireServeMode, FirmwareConfig, License,
@@ -199,6 +199,7 @@ impl Builder {
         }
 
         addr_mon::check_config(version, &config)?;
+        data_slew_drive::check_config(version, &config)?;
         boot_slot::check_config(version, &config)?;
 
         for overrides in config
@@ -422,6 +423,7 @@ impl Builder {
     pub fn build_validation(&self, props: &FirmwareProperties) -> Result<()> {
         // Also checked in from_json, which a deserialized builder skips.
         addr_mon::check_config(self.version, &self.config)?;
+        data_slew_drive::check_config(self.version, &self.config)?;
         boot_slot::check_config(self.version, &self.config)?;
         check_plugins_set(&self.config)?;
         check_all_files_loaded(&self.files, self.total_file_count())?;
@@ -725,6 +727,8 @@ impl Builder {
         header.reserved_x_pins = reserved.x_bits();
         header.addr_mon_min_cs_act = addr_mon::metadata_value(self.config.addr_mon_min_cs_act_ns);
         header.boot_slot_override = boot_slot::metadata_value(self.config.boot_slot);
+        header.data_slew_drive =
+            data_slew_drive::metadata_value(self.config.data_slew, self.config.data_drive);
 
         let mut metadata_buf = alloc::vec![0u8; METADATA_SIZE];
         serialize(&header, METADATA_BASE, &mut metadata_buf)?;

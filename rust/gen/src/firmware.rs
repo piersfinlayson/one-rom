@@ -227,6 +227,16 @@ pub struct FireConfig {
         schemars(range(max = crate::MAX_ADDR_MON_MIN_CS_ACT_NS))
     )]
     pub addr_mon_min_cs_act_ns: Option<u16>,
+
+    /// Overrides the global `data_slew` when this slot is selected.  Requires
+    /// firmware v0.8.3 or later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_slew: Option<DataSlew>,
+
+    /// Overrides the global `data_drive` when this slot is selected.  Requires
+    /// firmware v0.8.3 or later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_drive: Option<DataDrive>,
 }
 
 fn is_true(v: &bool) -> bool {
@@ -247,6 +257,8 @@ impl Default for FireConfig {
             force_16_bit: false,
             standby: None,
             addr_mon_min_cs_act_ns: None,
+            data_slew: None,
+            data_drive: None,
         }
     }
 }
@@ -609,6 +621,108 @@ impl JsonSchema for FireCpuFreq {
                 Self::MAX_MHZ
             )
         })
+    }
+}
+
+/// Data pin slew rate
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum DataSlew {
+    Slow,
+    Fast,
+}
+
+impl DataSlew {
+    /// The value as spelled in a config file and on the command line.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Slow => "slow",
+            Self::Fast => "fast",
+        }
+    }
+
+    /// Parses a value case-insensitively.
+    pub fn try_from_str(s: &str) -> Option<Self> {
+        Self::supported_values()
+            .iter()
+            .find(|slew| slew.name().eq_ignore_ascii_case(s))
+            .copied()
+    }
+
+    /// Every value, for enumerating in help and error text.
+    ///
+    /// The match forces a new variant to be a compile error here - see
+    /// [`FileFormat::supported_values`](crate::FileFormat::supported_values).
+    pub fn supported_values() -> &'static [Self] {
+        match Self::Slow {
+            Self::Slow | Self::Fast => {}
+        }
+        &[Self::Slow, Self::Fast]
+    }
+}
+
+impl core::fmt::Display for DataSlew {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Data pin drive strength
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum DataDrive {
+    #[serde(rename = "2mA")]
+    Ma2,
+    #[serde(rename = "4mA")]
+    Ma4,
+    #[serde(rename = "8mA")]
+    Ma8,
+    #[serde(rename = "12mA")]
+    Ma12,
+}
+
+impl DataDrive {
+    const UNIT: &'static str = "mA";
+
+    /// The value as spelled in a config file and on the command line.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ma2 => "2mA",
+            Self::Ma4 => "4mA",
+            Self::Ma8 => "8mA",
+            Self::Ma12 => "12mA",
+        }
+    }
+
+    /// Parses a value case-insensitively, with or without its unit.
+    pub fn try_from_str(s: &str) -> Option<Self> {
+        Self::supported_values()
+            .iter()
+            .find(|drive| {
+                let name = drive.name();
+                name.eq_ignore_ascii_case(s) || name.strip_suffix(Self::UNIT) == Some(s)
+            })
+            .copied()
+    }
+
+    /// Every value, for enumerating in help and error text.
+    ///
+    /// The match forces a new variant to be a compile error here - see
+    /// [`FileFormat::supported_values`](crate::FileFormat::supported_values).
+    pub fn supported_values() -> &'static [Self] {
+        match Self::Ma2 {
+            Self::Ma2 | Self::Ma4 | Self::Ma8 | Self::Ma12 => {}
+        }
+        &[Self::Ma2, Self::Ma4, Self::Ma8, Self::Ma12]
+    }
+}
+
+impl core::fmt::Display for DataDrive {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
     }
 }
 

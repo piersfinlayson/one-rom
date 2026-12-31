@@ -35,7 +35,9 @@ use onerom_fw_parser::{
     NewerGeneration, ParseError, ParsedDevice, RuntimeAbsence, SdrrCsState, SlotKind,
 };
 use onerom_lab_parser::Lab;
-use onerom_metadata::{OneromAlgDataConfig, OneromFirmwareOverrides, OneromRomSlot};
+use onerom_metadata::{
+    DataDrive, DataSlew, MaybeKnown, OneromAlgDataConfig, OneromFirmwareOverrides, OneromRomSlot,
+};
 
 pub async fn cmd_info(options: &Options, args: &InspectInfoArgs) -> Result<(), Error> {
     // Print the device summary
@@ -370,7 +372,7 @@ pub(crate) fn slot_override_lines(slot: &OneromRomSlot) -> Vec<String> {
 /// Whether `slot` was built with force-16-bit, which isn't stored as an
 /// override. A chip with an 8-bit mode is served as 16-bit `AlgData0` only
 /// with force-16-bit. See onerom-gen's `reads_byte_pin`.
-fn forces_16_bit(slot: &OneromRomSlot) -> bool {
+pub(crate) fn forces_16_bit(slot: &OneromRomSlot) -> bool {
     let has_8_bit_mode = slot
         .roms
         .first()
@@ -422,10 +424,24 @@ pub(crate) fn override_lines(
     if let Some(ns) = overrides.addr_mon_min_cs_act_ns() {
         lines.push(format!("      {}", addr_mon_min_cs_act_text(ns)));
     }
+    for line in data_pin_lines(overrides.data_slew(), overrides.data_drive()) {
+        lines.push(format!("      {line}"));
+    }
     if force_16_bit {
         lines.push("      Force 16-bit".to_string());
     }
     lines
+}
+
+/// A line for each of `slew` and `drive` that is set.
+fn data_pin_lines(
+    slew: Option<MaybeKnown<DataSlew>>,
+    drive: Option<MaybeKnown<DataDrive>>,
+) -> Vec<String> {
+    slew.map(|slew| format!("Data pin slew rate: {slew}"))
+        .into_iter()
+        .chain(drive.map(|drive| format!("Data pin drive strength: {drive}")))
+        .collect()
 }
 
 fn addr_mon_min_cs_act_text(ns: u16) -> String {
@@ -536,6 +552,9 @@ pub async fn output_slot_detail(
         println!("{prefix}  {line}");
     }
     if let Some(line) = addr_mon_min_cs_act_line(parsed) {
+        println!("{prefix}  {line}");
+    }
+    for line in global_data_pin_lines(parsed) {
         println!("{prefix}  {line}");
     }
 
@@ -675,6 +694,12 @@ fn selected_state(standby: bool) -> &'static str {
     if standby { "standby" } else { "active" }
 }
 
+/// The text for ROM slot `slot`, selected at boot. `standby` is whether One ROM
+/// is in standby.
+pub(crate) fn selected_slot_text(slot: usize, standby: bool) -> String {
+    format!("Slot {slot} is selected ({})", selected_state(standby))
+}
+
 /// The line counting `rom_count` ROM slots, with `selected` the slot selected
 /// at boot where One ROM is running. `standby` is whether One ROM is in
 /// standby.
@@ -682,8 +707,8 @@ pub(crate) fn slot_count_line(rom_count: usize, selected: Option<usize>, standby
     let plural = if rom_count == 1 { "" } else { "s" };
     match selected {
         Some(slot) => format!(
-            "Configured with {rom_count} slot{plural} - Slot {slot} is selected ({})",
-            selected_state(standby)
+            "Configured with {rom_count} slot{plural} - {}",
+            selected_slot_text(slot, standby)
         ),
         None => format!("Configured with {rom_count} slot{plural}"),
     }
@@ -708,6 +733,10 @@ pub(crate) fn addr_mon_min_cs_act_line(parsed: &ParsedDevice) -> Option<String> 
     parsed
         .addr_mon_min_cs_act_ns()
         .map(addr_mon_min_cs_act_text)
+}
+
+pub(crate) fn global_data_pin_lines(parsed: &ParsedDevice) -> Vec<String> {
+    data_pin_lines(parsed.data_slew(), parsed.data_drive())
 }
 
 /// Print one plugin line (and, when verbose, its detail).
@@ -1873,6 +1902,30 @@ mod tests {
 
         let unset = parse_firmware(&image_addr_mon(None, &[None]).await).await;
         assert_eq!(addr_mon_min_cs_act_line(&unset), None);
+    }
+
+    /// Each value is displayed where it's set, globally and for its slot.
+    #[tokio::test]
+    async fn data_slew_and_drive_are_displayed_where_set() {
+        use crate::test_board::{image_data_slew_drive, shows};
+        use onerom_cli::image::parse_firmware;
+        use serde_json::json;
+
+        let slots = [json!({ "data_drive": "12mA" }), json!({})];
+        let global = json!({ "data_slew": "slow", "data_drive": "2mA" });
+        let parsed = parse_firmware(&image_data_slew_drive(global, &slots).await).await;
+        let global = global_data_pin_lines(&parsed);
+        assert_eq!(global.len(), 2, "{global:?}");
+        assert!(shows(&global, &["slow"]), "{global:?}");
+        assert!(shows(&global, &["2mA"]), "{global:?}");
+        let slots = &parsed.as_schema().unwrap().metadata().unwrap().rom_slots;
+        let lines = |slot: usize| slot_override_lines(&slots[slot]);
+        assert_eq!(lines(0).len(), 2, "{:?}", lines(0));
+        assert!(shows(lines(0), &["12mA"]), "{:?}", lines(0));
+        assert!(lines(1).is_empty(), "{:?}", lines(1));
+
+        let unset = parse_firmware(&image_data_slew_drive(json!({}), &[json!({})]).await).await;
+        assert!(global_data_pin_lines(&unset).is_empty());
     }
 
     /// A 27C400 slot built with force-16-bit is detected and one built without

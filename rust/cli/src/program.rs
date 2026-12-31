@@ -130,6 +130,8 @@ async fn build_and_assemble(
         turbo_boot: args.turbo_boot,
         reserved_pins: args.reserve_pin.clone(),
         addr_mon_min_cs_act_ns: args.addr_mon_min_cs_act_ns,
+        data_slew: args.data_slew,
+        data_drive: args.data_drive,
     };
 
     let config_json = resolve_config_json(
@@ -542,6 +544,31 @@ mod tests {
             Some(MAX_ADDR_MON_MIN_CS_ACT_NS)
         );
         assert!(parse(&(MAX_ADDR_MON_MIN_CS_ACT_NS + 1).to_string()).is_err());
+    }
+
+    #[test]
+    fn data_slew_and_drive_are_checked_on_program() {
+        use clap::Parser;
+        use onerom_gen::{DataDrive, DataSlew};
+        let parse = |slew: &str, drive: &str| {
+            crate::args::Cli::try_parse_from([
+                "onerom",
+                "program",
+                "--slot",
+                "file=a.bin,type=2364,cs1=active-low",
+                "--data_slew",
+                slew,
+                "--data_drive",
+                drive,
+            ])
+        };
+        let crate::args::Commands::Program(args) = parse("slow", "4").unwrap().command else {
+            panic!("not program");
+        };
+        assert_eq!(args.data_slew, Some(DataSlew::Slow));
+        assert_eq!(args.data_drive, Some(DataDrive::Ma4));
+        assert!(parse("medium", "4mA").is_err());
+        assert!(parse("slow", "6mA").is_err());
     }
 
     /// Firmware before 0.8.0 gets an M image whatever the One ROM's size.

@@ -58,6 +58,7 @@ macro_rules! const_str {
 pub mod airfrog;
 pub mod console;
 pub mod control;
+pub mod data_slew_drive;
 pub mod firmware;
 pub mod hardware;
 pub mod image;
@@ -107,7 +108,7 @@ use image::{
 use inspect::{
     InspectArgs, InspectCommands, InspectGpioArgs, InspectHeaderArgs, InspectInfoArgs,
     InspectLedArgs, InspectOtpArgs, InspectPeekArgs, InspectPeekCommands, InspectPeekLiveArgs,
-    InspectPeekMemoryArgs, InspectRgbArgs, InspectSlotsArgs, InspectSocketArgs,
+    InspectPeekMemoryArgs, InspectRgbArgs, InspectRuntimeArgs, InspectSlotsArgs, InspectSocketArgs,
     InspectTelemetryArgs,
 };
 use lab::{LabArgs, LabCommands, LabProgramArgs};

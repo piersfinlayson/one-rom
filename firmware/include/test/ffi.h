@@ -14,6 +14,7 @@ uint8_t ffi_limp_mode(void);
 uint8_t ffi_pios_enabled(void);
 uint8_t ffi_image_sel(void);
 uint8_t ffi_board_size(void);
+onerom_data_slew_drive_t ffi_runtime_data_slew_drive(void);
 
 // Plugin launch is compiled out of a test build, so a test sets
 // FIRMWARE_STATE_PLUGINS_STARTED itself.
@@ -68,10 +69,12 @@ uint8_t ffi_usb_reserve(ora_plugin_type_t plugin, uint8_t properties1);
 uint32_t ffi_metadata_generation(void);
 void ffi_set_metadata_generation(uint32_t generation);
 
-// Change the metadata header's boot slot and turbo boot.  Both outlive a boot,
-// so the test puts them back.
+// Get and set metadata header fields.  A value stays set across boots, so a
+// test must restore the original.
 void ffi_set_boot_slot_override(uint8_t boot_slot);
 void ffi_set_turbo_boot(uint8_t turbo_boot);
+onerom_data_slew_drive_t ffi_data_slew_drive(void);
+void ffi_set_data_slew_drive(onerom_data_slew_drive_t data_slew_drive);
 
 // A ROM slot's address in a device's flash, a way to move it, its size, and
 // whether it lies within the flash at the chip sizes OTP configures.

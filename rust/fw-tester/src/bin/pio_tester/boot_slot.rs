@@ -35,6 +35,9 @@ const IGNORE: u8 = OVERRIDE1_IGNORE_IMAGE_SELECT;
 
 const NUM_PLUGINS: u8 = 2;
 
+/// The last metadata generation without a boot slot.
+const GENERATION_BEFORE_BOOT_SLOT: u32 = 4;
+
 /// A plugin's overrides1 and the value of its boot slot byte.
 type Overrides = (u8, u8);
 
@@ -385,7 +388,7 @@ fn check_metadata(board: Board, rom_slots: u8) -> Result<(), String> {
         .try_for_each(|case| check_metadata_case(board, sel, case))
         .and_then(|()| {
             let generation = Emulator::metadata_generation();
-            Emulator::set_metadata_generation(generation - 1);
+            Emulator::set_metadata_generation(GENERATION_BEFORE_BOOT_SLOT);
             let result = check_metadata_case(
                 board,
                 sel,

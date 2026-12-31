@@ -10,8 +10,12 @@
 #define MCU_RAM_SIZE_KB    520
 #define MCU_RAM_SIZE       (MCU_RAM_SIZE_KB * 1024)
 
-// Using Winbond W25Q16JV 2MB (16MBit)
-#define MAX_FLASH_CLOCK_FREQ_MHZ 133
+// Using Winbond W25Q16JV 2MB (16MBit).  It is rated to 133MHz.  The lower limit
+// provides it with longer to respond - see setup_qmi().
+#define MAX_FLASH_CLOCK_FREQ_MHZ 100
+
+// setup_qmi() keeps the bootrom's flash timing up to this system clock
+#define QMI_BOOTROM_TIMING_MAX_MHZ 133
 
 #define RP2350_RAM_SIZE_KB 520
 #if MCU_RAM_SIZE_KB != RP2350_RAM_SIZE_KB
@@ -21,6 +25,7 @@
 #define SRAM_BASE 0x20000000u
 
 // Register base addresses
+#define XIP_NOCACHE_BASE    0x14000000
 #define XIP_CACHE_BASE      0x18000000
 #define SYSINFO_BASE        0x40000000
 #define SYSCFG_BASE         0x40008000
@@ -274,7 +279,8 @@
 #define ADC_CS_AINSEL_MASK   0b1111
 #define ADC_CS_AINSEL_SHIFT  12
 #define ADC_CS_AINSEL(X)     (((X) & ADC_CS_AINSEL_MASK) << ADC_CS_AINSEL_SHIFT)
-#define ADC_CS_TS           4
+#define ADC_CS_TS_RP235XA   4
+#define ADC_CS_TS_RP235XB   8
 #define ADC_CS_READY        (1 << 8)
 #define ADC_CS_START_ONCE   (1 << 2)
 #define ADC_CS_TS_EN        (1 << 1)
@@ -334,6 +340,8 @@
 #define XIP_QMI_M1_TIMING   (*((volatile uint32_t *)(XIP_QMI_BASE + 0x20)))
 #define XIP_QMI_CLKDIV_MASK      0xFF
 #define XIP_QMI_CLKDIV_SHIFT     0
+#define XIP_QMI_RXDELAY_MASK     0x7
+#define XIP_QMI_RXDELAY_SHIFT    8
 
 // Power Manager Registers
 #define POWMAN_VREG_CTRL    (*((volatile uint32_t *)(POWMAN_BASE + 0x04)))

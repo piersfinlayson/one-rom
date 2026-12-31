@@ -23,6 +23,7 @@ use onerom_metadata::{
     OneromFirmwareOverrides, OneromOverrideStates, OverrideState,
 };
 
+use super::data_slew_drive;
 use crate::{Config, FirmwareConfig};
 
 pub fn build_firmware_config(config: &Config) -> OneromFirmwareConfig {
@@ -105,9 +106,14 @@ pub fn build_firmware_overrides(overrides: &FirmwareConfig) -> OneromFirmwareOve
 }
 
 pub(crate) fn build_override_states(overrides: &FirmwareConfig) -> OneromOverrideStates {
+    let fire = overrides.fire.as_ref();
     let mut states = OneromOverrideStates::default();
-    states.standby = Some(override_state(
-        overrides.fire.as_ref().and_then(|fire| fire.standby),
+    states.standby = Some(override_state(fire.and_then(|fire| fire.standby)));
+    states.data_slew = Some(data_slew_drive::metadata_slew(
+        fire.and_then(|fire| fire.data_slew),
+    ));
+    states.data_drive = Some(data_slew_drive::metadata_drive(
+        fire.and_then(|fire| fire.data_drive),
     ));
     states
 }
@@ -150,6 +156,8 @@ mod tests {
             turbo_boot: false,
             reserved_pins: vec![],
             addr_mon_min_cs_act_ns: None,
+            data_slew: None,
+            data_drive: None,
             boot_slot: None,
         };
 
@@ -195,6 +203,8 @@ mod tests {
                 force_16_bit: false,
                 standby: None,
                 addr_mon_min_cs_act_ns: None,
+                data_slew: None,
+                data_drive: None,
             }),
             led: Some(LedConfig { enabled: true }),
             swd: Some(DebugConfig { swd_enabled: true }),

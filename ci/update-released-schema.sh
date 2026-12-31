@@ -8,9 +8,11 @@
 # it exists to catch, so it is done by hand, once per development cycle - when
 # the release has gone out and the branch version is about to rise.
 #
-# Three files change in that one commit: the copy this script writes, [schema]
-# firmware_release in rust/metadata/metadata_schema.toml, and the repo-root
-# Makefile's VERSION_MAJOR/MINOR/PATCH, which `cargo run -p doc-gen` checks.
+# Four files change in that one commit: the copy this script writes, [schema]
+# firmware_release in rust/metadata/metadata_schema.toml, the repo-root
+# Makefile's VERSION_MAJOR/MINOR/PATCH, which `cargo run -p doc-gen` checks,
+# and docs/COMPATIBILITY.md, whose title has the Makefile's version.  Regenerate
+# it with `cargo run -p onerom-gen --bin compat` in rust/.
 #
 # Usage: ci/update-released-schema.sh
 #
@@ -37,5 +39,6 @@ cp "${WORKING}" "${RELEASED}"
 echo "Refreshed ${RELEASED#"${REPO_ROOT}"/}"
 echo
 echo "Now raise [schema] firmware_release in rust/metadata/metadata_schema.toml"
-echo "and VERSION_MAJOR/MINOR/PATCH in the Makefile, and commit the three"
-echo "together."
+echo "and VERSION_MAJOR/MINOR/PATCH in the Makefile, regenerate"
+echo "docs/COMPATIBILITY.md with \`cargo run -p onerom-gen --bin compat\` in"
+echo "rust/, and commit the four together."

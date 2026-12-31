@@ -27,8 +27,8 @@ pub mod v2;
 pub use builder::Builder;
 pub use chip_type_spec::ChipTypeSpec;
 pub use firmware::{
-    DebugConfig, FireConfig, FireCpuFreq, FireServeMode, FireVreg, FirmwareConfig, IceConfig,
-    IceCpuFreq, LedConfig, ServeAlgParams,
+    DataDrive, DataSlew, DebugConfig, FireConfig, FireCpuFreq, FireServeMode, FireVreg,
+    FirmwareConfig, IceConfig, IceCpuFreq, LedConfig, ServeAlgParams,
 };
 pub use flash::{FlashChips, slot_addresses};
 #[expect(deprecated, reason = "re-exported for callers of the pre-0.8.0 name")]
@@ -119,6 +119,13 @@ pub const MIN_ADDR_MON_MIN_CS_ACT_VERSION: FirmwareVersion = FirmwareVersion::ne
 /// The highest `addr_mon_min_cs_act_ns` a config can set.
 pub const MAX_ADDR_MON_MIN_CS_ACT_NS: u16 =
     (ADDR_MON_MIN_CS_ACT_NOT_SET as u16 - 1) * ADDR_MON_MIN_CS_ACT_UNIT_NS as u16;
+
+/// The oldest firmware that supports [`Config::data_slew`],
+/// [`Config::data_drive`], [`FireConfig::data_slew`] and
+/// [`FireConfig::data_drive`].
+///
+/// A config that sets any of them fails to build for older firmware.
+pub const MIN_DATA_SLEW_DRIVE_VERSION: FirmwareVersion = FirmwareVersion::new(0, 8, 3, 0);
 
 /// The oldest firmware that supports [`Config::boot_slot`].
 ///
@@ -401,6 +408,13 @@ pub enum Error {
     AddrMonMinCsActOnPlugin {
         /// The plugin's name from the config, or else from its URL or file name.
         plugin: String,
+    },
+    /// A plugin has its own `data_slew` or `data_drive`.
+    DataSlewDriveOnPlugin {
+        /// The plugin's name from the config, or else from its URL or file name.
+        plugin: String,
+        /// The key.
+        key: &'static str,
     },
     /// `boot_slot` isn't the index of a ROM chip set in the config.
     BootSlotNotRomSlot {
@@ -748,6 +762,9 @@ impl core::fmt::Display for Error {
                 f,
                 "Cannot set addr_mon_min_cs_act_ns on the {plugin} plugin."
             ),
+            Error::DataSlewDriveOnPlugin { plugin, key } => {
+                write!(f, "Cannot set {key} on the {plugin} plugin.")
+            }
             Error::BootSlotNotRomSlot {
                 boot_slot,
                 first,
@@ -970,6 +987,16 @@ pub struct Config {
     )]
     pub addr_mon_min_cs_act_ns: Option<u16>,
 
+    /// The data pins' slew rate.  Default `fast`.  A per-slot value overrides it.
+    /// Requires firmware v0.8.3 or later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_slew: Option<DataSlew>,
+
+    /// The data pins' drive strength.  Default `8mA`.  A per-slot value overrides
+    /// it.  Requires firmware v0.8.3 or later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_drive: Option<DataDrive>,
+
     /// The ROM slot to boot from instead of using the image select jumpers, as
     /// a position in `chip_sets` including plugins.  Requires firmware v0.8.2
     /// or later.
@@ -1001,6 +1028,8 @@ impl Config {
             turbo_boot: default_turbo_boot(),
             reserved_pins: Vec::new(),
             addr_mon_min_cs_act_ns: None,
+            data_slew: None,
+            data_drive: None,
             boot_slot: None,
         }
     }

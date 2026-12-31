@@ -72,9 +72,9 @@ use onerom_config::mcu::Variant;
 use onerom_config::pin::ReservedPins;
 use onerom_gen::{FlashChips, MIN_RESERVED_PINS_VERSION, SlotName};
 use onerom_metadata::{
-    FLASH_CS1_BASE_ADDR, MaybeKnown, OneromBoardSize, OneromRomInfo, OneromRomSlot, Pointer,
-    RomSlotType, TOTAL_FLASH_SIZE_L, TOTAL_FLASH_SIZE_M, addr_mon_min_cs_act_to_ns,
-    metadata_generation_for,
+    DataDrive, DataSlew, FLASH_CS1_BASE_ADDR, MaybeKnown, OneromBoardSize, OneromRomInfo,
+    OneromRomSlot, Pointer, RomSlotType, TOTAL_FLASH_SIZE_L, TOTAL_FLASH_SIZE_M,
+    addr_mon_min_cs_act_to_ns, metadata_generation_for,
 };
 
 use crate::info::{Sdrr, SdrrRomInfo, SdrrRomSet};
@@ -343,6 +343,18 @@ impl ParsedDevice {
     /// `None` where it isn't set or the metadata wasn't read.
     pub fn addr_mon_min_cs_act_ns(&self) -> Option<u16> {
         addr_mon_min_cs_act_to_ns(self.as_schema()?.metadata()?.addr_mon_min_cs_act)
+    }
+
+    /// The global data pin slew rate. `None` where it isn't set or the metadata
+    /// wasn't read.
+    pub fn data_slew(&self) -> Option<MaybeKnown<DataSlew>> {
+        self.as_schema()?.metadata()?.data_slew()
+    }
+
+    /// The global data pin drive strength. `None` where it isn't set or the
+    /// metadata wasn't read.
+    pub fn data_drive(&self) -> Option<MaybeKnown<DataDrive>> {
+        self.as_schema()?.metadata()?.data_drive()
     }
 
     /// Iterates the device's ROM slots in flash order, classified and numbered.

@@ -2,6 +2,40 @@
 
 All notable changes between versions are documented in this file.
 
+## v0.8.3 - 2026-12-31
+
+A minor feature and bug fix release.
+
+In detail:
+- Firmware:
+  - Add global and per-slot slew rate and drive strength settings for the data pins.
+  - Fix: One ROM could fail to start or serve wrong bytes after a power cycle when overclocked. An overclocked One ROM may still require a higher `cpu-vreg`.
+  - Fix: the system clock could glitch at boot when it switched to the PLL.
+  - Fix: the temperature logged at boot when overclocked above 300MHz was wrong on boards with an RP235xB.
+- Plugin APIs:
+  - Fix: `ORA_KNOCK_DECLARE` storage could be misaligned, which could fault a plugin.
+- Runtime info:
+  - Add the data pins' slew rate and drive strength.
+- CLI:
+  - Add `inspect runtime` which shows the settings a One ROM is running with.
+- Plugins:
+  - Activity 0.1.0
+    - Publish
+    - Turn LED off after 2s of inactivity
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-metadata 0.4.2
+  - onerom-gen 0.10.2
+  - onerom-fw-parser 0.11.1
+  - onerom-cli 0.9.0
+  - onerom 0.7.5
+- Config schema
+- CLI bin 0.7.5
+- Studio 0.2.9
+- one-rom-wasm 0.6.4: rebuild against the published Rust crates
+- one-rom-site: pick up wasm 0.6.4
+
 ## 2026-12-28
 
 In detail:

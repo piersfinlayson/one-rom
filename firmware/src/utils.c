@@ -61,6 +61,39 @@ uint32_t check_sel_pins(uint32_t *sel_mask) {
     return sel_value;
 }
 
+// Set the data pins' slew rate and drive strength in runtime info.  The slot's
+// value overrides the header's.  The default replaces a value that isn't set or
+// isn't recognised.
+static void set_data_slew_drive(const onerom_rom_slot_t *slot) {
+    uint8_t slew = DATA_SLEW_NOT_SET;
+    uint8_t drive = DATA_DRIVE_NOT_SET;
+
+    const onerom_firmware_overrides_t *overrides = slot->firmware_overrides;
+    if ((overrides != NULL) && (overrides != (void*)0xFFFFFFFF)) {
+        onerom_override_states_t states =
+            onerom_firmware_overrides_override_states(METADATA, overrides);
+        slew = (states & OVERRIDE_DATA_SLEW) >> OVERRIDE_DATA_SLEW_SHIFT;
+        drive = (states & OVERRIDE_DATA_DRIVE) >> OVERRIDE_DATA_DRIVE_SHIFT;
+    }
+
+    onerom_data_slew_drive_t global = onerom_metadata_header_data_slew_drive(METADATA);
+    if (slew == DATA_SLEW_NOT_SET) {
+        slew = (global & DATA_SLEW_DRIVE_SLEW) >> DATA_SLEW_DRIVE_SLEW_SHIFT;
+    }
+    if (drive == DATA_DRIVE_NOT_SET) {
+        drive = (global & DATA_SLEW_DRIVE_DRIVE) >> DATA_SLEW_DRIVE_DRIVE_SHIFT;
+    }
+
+    if (slew != DATA_SLEW_SLOW) {
+        slew = DATA_SLEW_FAST;
+    }
+    if ((drive < DATA_DRIVE_2MA) || (drive > DATA_DRIVE_12MA)) {
+        drive = DATA_DRIVE_8MA;
+    }
+    RUNTIME->data_slew_drive = (slew << DATA_SLEW_DRIVE_SLEW_SHIFT) |
+        (drive << DATA_SLEW_DRIVE_DRIVE_SHIFT);
+}
+
 // Read in firmware overrides from the selected ROM set
 void process_firmware_overrides(const onerom_rom_slot_t *slot) {
     const onerom_firmware_overrides_t *overrides = slot->firmware_overrides;
@@ -93,6 +126,8 @@ void process_firmware_overrides(const onerom_rom_slot_t *slot) {
             LOG("Standby override");
         }
     }
+
+    set_data_slew_drive(slot);
 }
 
 // Checks for minimal metadata presence and validity.

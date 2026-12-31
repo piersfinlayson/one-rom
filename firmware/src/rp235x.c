@@ -337,45 +337,74 @@ void setup_initial_gpios(void) {
 }
 
 #if REAL_HARDWARE
-// Reconfigure flash (QMI) speed if required
+#define SET_QMI_TIMING_BUF_SIZE 96u
+
+// Runs from a stack copy because the QMI must be idle while RXDELAY changes.
+extern const uint8_t __set_qmi_timing_start[];
+extern const uint8_t __set_qmi_timing_end[];
+__attribute__((section(".set_qmi_timing"), noinline, used))
+static void set_qmi_timing(uint32_t m0, uint32_t m1) {
+    // Interrupt handlers run from flash
+    uint32_t primask;
+    __asm volatile ("mrs %0, primask \n\t"
+                    "cpsid i"
+                    : "=r" (primask) :: "memory");
+
+    // The QMI is idle once COOLDOWN has expired
+    for (volatile int ii = 0; ii < 64; ii++);
+
+    XIP_QMI_M0_TIMING = m0;
+    XIP_QMI_M1_TIMING = m1;
+
+    // A new CLKDIV takes effect on the next flash access.  That has to be
+    // before the system clock is raised.
+    __asm volatile ("dsb");
+    (void)*(volatile uint32_t *)XIP_NOCACHE_BASE;
+    __asm volatile ("dsb");
+
+    __asm volatile ("msr primask, %0" :: "r" (primask) : "memory");
+}
+
+static uint32_t qmi_timing(uint32_t timing, uint32_t clkdiv, uint32_t rxdelay) {
+    timing &= ~((XIP_QMI_CLKDIV_MASK << XIP_QMI_CLKDIV_SHIFT) |
+                (XIP_QMI_RXDELAY_MASK << XIP_QMI_RXDELAY_SHIFT));
+    return timing | (clkdiv << XIP_QMI_CLKDIV_SHIFT) | (rxdelay << XIP_QMI_RXDELAY_SHIFT);
+}
+
+// Reconfigure flash (QMI) timing if required
 void setup_qmi(rp235x_clock_config_t *config) {
 #if TARGET_FREQ_MHZ > (MAX_FLASH_CLOCK_FREQ_MHZ * 256)
 #error "Flash divider > 256 not supported by the hardware"
 #endif
-    uint16_t target_flash_freq_mhz = config->sys_clock_freq_mhz;
-    if (target_flash_freq_mhz > MAX_FLASH_CLOCK_FREQ_MHZ) {
-        DEBUG("Target freq > max flash %dv%dMHz", target_flash_freq_mhz, MAX_FLASH_CLOCK_FREQ_MHZ);
-
-        // Calculate the divider
-        uint8_t divider = target_flash_freq_mhz / MAX_FLASH_CLOCK_FREQ_MHZ;
-        if (target_flash_freq_mhz % MAX_FLASH_CLOCK_FREQ_MHZ) {
-            divider += 1;
-        }
-
-        uint32_t m0 = XIP_QMI_M0_TIMING;
-        DEBUG("Current QMI M0: 0x%08lX", m0);
-
-        m0 &= ~XIP_QMI_CLKDIV_MASK;
-        m0 |= (divider & XIP_QMI_CLKDIV_MASK) << XIP_QMI_CLKDIV_SHIFT;
-
-        DEBUG("Update M0 clkdiv: %d", divider);
-        DEBUG("Update QMI M0: 0x%08lX", m0);
-
-        XIP_QMI_M0_TIMING = m0;
-
-        // Where there's an external flash chip, we need to adjust M1 timing.
-        if (HW->gpio_ext_flash_cs != GPIO_NONE) {
-            uint32_t m1 = XIP_QMI_M1_TIMING;
-            DEBUG("Current QMI M1: 0x%08lX", m1);
-
-            m1 &= ~XIP_QMI_CLKDIV_MASK;
-            m1 |= (divider & XIP_QMI_CLKDIV_MASK) << XIP_QMI_CLKDIV_SHIFT;
-
-            DEBUG("Update QMI M1: 0x%08lX", m1);
-
-            XIP_QMI_M1_TIMING = m1;
-        }
+    uint32_t freq_mhz = config->sys_clock_freq_mhz;
+    if (freq_mhz <= QMI_BOOTROM_TIMING_MAX_MHZ) {
+        return;
     }
+
+    uint32_t clkdiv = (freq_mhz + MAX_FLASH_CLOCK_FREQ_MHZ - 1) / MAX_FLASH_CLOCK_FREQ_MHZ;
+
+    // RXDELAY is in half system clocks.  Setting it to CLKDIV provides the
+    // flash with one SCK period to respond.  This runs before the system clock
+    // is raised, and at the slower clock a higher value reads the next data.
+    uint32_t rxdelay = (clkdiv < XIP_QMI_RXDELAY_MASK) ? clkdiv : XIP_QMI_RXDELAY_MASK;
+
+    uint32_t m0 = qmi_timing(XIP_QMI_M0_TIMING, clkdiv, rxdelay);
+    uint32_t m1 = XIP_QMI_M1_TIMING;
+    if (HW->gpio_ext_flash_cs != GPIO_NONE) {
+        m1 = qmi_timing(m1, clkdiv, rxdelay);
+    }
+    DEBUG("Update QMI M0: 0x%08lX M1: 0x%08lX", m0, m1);
+
+    // The function fitting in SET_QMI_TIMING_BUF_SIZE is asserted by the linker
+    // in flash_rodata.ld
+    uint8_t buf[SET_QMI_TIMING_BUF_SIZE] __attribute__((aligned(4)));
+    memcpy(buf, __set_qmi_timing_start, __set_qmi_timing_end - __set_qmi_timing_start);
+    __asm volatile ("dsb");
+    __asm volatile ("isb");
+    ((void (*)(uint32_t, uint32_t))((uintptr_t)buf | 1u))(m0, m1);
+
+    // Stops the call being a tail call, which would free buf before it runs
+    __asm volatile ("" : : "r" (buf));
 }
 
 void setup_vreg(rp235x_clock_config_t *config) {
@@ -462,7 +491,12 @@ void setup_pll(rp235x_clock_config_t *config) {
     // Power up post dividers
     PLL_SYS_PWR = 0;
 
-    // Switch to the PLL
+    // Switch to the PLL.  The aux mux's output glitches when AUXSRC changes,
+    // so run the system clock from the reference clock while it does.  See
+    // datasheet S8.1.3.2.
+    CLOCK_SYS_CTRL &= ~CLOCK_SYS_SRC_AUX;
+    while ((CLOCK_SYS_SELECTED & (1 << 0)) == 0);
+    CLOCK_SYS_CTRL = CLOCK_SYS_AUXSRC_PLL_SYS;
     CLOCK_SYS_CTRL = CLOCK_SYS_SRC_AUX | CLOCK_SYS_AUXSRC_PLL_SYS;
     while ((CLOCK_SYS_SELECTED & (1 << 1)) == 0);
 }
@@ -583,8 +617,10 @@ void setup_adc(void) {
 }
 
 uint16_t get_temp(void) {
+    uint8_t channel = (RUNTIME->rp235x == RP235XB) ? ADC_CS_TS_RP235XB : ADC_CS_TS_RP235XA;
+
     // Start a conversion
-    ADC_CS |= ADC_CS_AINSEL(ADC_CS_TS);
+    ADC_CS |= ADC_CS_AINSEL(channel);
     ADC_CS |= ADC_CS_START_ONCE;
 
     // Wait for it to complete
