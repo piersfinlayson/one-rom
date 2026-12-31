@@ -645,6 +645,80 @@ fn an_addr_mon_min_cs_act_ns_that_fails_to_parse() {
     ]);
 }
 
+/// Each of these fails to parse:
+/// - an unsupported slew rate
+/// - an unsupported drive strength
+/// - each option with `--no-config`
+#[test]
+fn a_data_slew_or_drive_that_fails_to_parse() {
+    super::refused_lines(&[
+        "onerom firmware build --board fire-24-f --config sets.json --data-slew medium",
+        "onerom firmware build --board fire-24-f --config sets.json --data-drive 6mA",
+        "onerom firmware build --board fire-24-f --no-config --data-slew slow",
+        "onerom firmware build --board fire-24-f --no-config --data-drive 4mA",
+    ]);
+}
+
+/// The options over a config, then with a `--slot` setting the slot's own
+/// values.
+#[tokio::test]
+async fn data_slew_and_drive() {
+    let files = files_for_patch(3, &["single"]);
+    let line = "onerom firmware build --board fire-24-f --config sets.json --base-firmware base.bin --output out.bin --data-slew slow --data-drive 4mA --no-plugin";
+    build(line, &files).await;
+    println!();
+    let line = "onerom firmware build --board fire-24-f --base-firmware base.bin --output out.bin --data-slew slow --slot file=0.bin,type=2364,cs1=active-low,data-slew=fast,data-drive=12 --no-plugin";
+    build(line, &files).await;
+}
+
+/// Each `--slot` key with an unsupported value.
+#[tokio::test]
+async fn a_data_slew_or_drive_slot_key_with_an_unsupported_value() {
+    let files = files_for_patch(3, &["single"]);
+    for key in ["data-slew=medium", "data-drive=6mA"] {
+        let line = format!(
+            "onerom firmware build --board fire-24-f --base-firmware base.bin --output out.bin --slot file=0.bin,type=2364,cs1=active-low,{key} --no-plugin"
+        );
+        build(&line, &files).await;
+        println!();
+    }
+}
+
+#[tokio::test]
+async fn data_slew_and_drive_with_firmware_before_0_8_3() {
+    let line = "onerom firmware build --board fire-24-f --config sets.json --base-firmware base.bin --output out.bin --no-plugin";
+    for option in ["--data-slew slow", "--data-drive 4mA"] {
+        build(
+            &format!("{line} {option}"),
+            &files_for_patch(2, &["single"]),
+        )
+        .await;
+        println!();
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_slot_with_data_slew() {
+    let files = files_for_patch(3, &["single"]);
+    let plugin = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../images/test/stub-system-plugin.bin"
+    );
+    add_plugin(
+        &files,
+        serde_json::json!({ "type": "system_plugin", "file": plugin }),
+    );
+    edit_config(&files, |config| {
+        config["chip_sets"][0]["firmware_overrides"] =
+            serde_json::json!({ "fire": { "data_slew": "slow" } });
+    });
+    println!(
+        r#"~ the stub-system-plugin plugin in sets.json has "firmware_overrides": {{ "fire": {{ "data_slew": "slow" }} }}"#
+    );
+    let line = "onerom firmware build --board fire-24-f --config sets.json --base-firmware base.bin --output out.bin";
+    build(line, &files).await;
+}
+
 /// The `--slot` key above the maximum.
 #[tokio::test]
 async fn an_addr_mon_min_cs_act_ns_slot_key_above_the_maximum() {

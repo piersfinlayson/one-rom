@@ -46,6 +46,28 @@
                 "$ref": "#/$defs/ChipSetConfig"
             }
         },
+        "data_drive": {
+            "description": "The data pins' drive strength.  Default `8mA`.  A per-slot value overrides\nit.  Requires firmware v0.8.3 or later.",
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/DataDrive"
+                },
+                {
+                    "type": "null"
+                }
+            ]
+        },
+        "data_slew": {
+            "description": "The data pins' slew rate.  Default `fast`.  A per-slot value overrides it.\nRequires firmware v0.8.3 or later.",
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/DataSlew"
+                },
+                {
+                    "type": "null"
+                }
+            ]
+        },
         "description": {
             "description": "Mandatory description for this configuration.  This is included in the\ndescription output by the builder, following the name.",
             "type": "string"
@@ -557,6 +579,24 @@
                 }
             ]
         },
+        "DataDrive": {
+            "description": "Data pin drive strength",
+            "type": "string",
+            "enum": [
+                "2mA",
+                "4mA",
+                "8mA",
+                "12mA"
+            ]
+        },
+        "DataSlew": {
+            "description": "Data pin slew rate",
+            "type": "string",
+            "enum": [
+                "slow",
+                "fast"
+            ]
+        },
         "DebugConfig": {
             "description": "Debug configuration structure",
             "type": "object",
@@ -607,6 +647,28 @@
                     "anyOf": [
                         {
                             "$ref": "#/$defs/FireCpuFreq"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "data_drive": {
+                    "description": "Overrides the global `data_drive` when this slot is selected.  Requires\nfirmware v0.8.3 or later.",
+                    "anyOf": [
+                        {
+                            "$ref": "#/$defs/DataDrive"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "data_slew": {
+                    "description": "Overrides the global `data_slew` when this slot is selected.  Requires\nfirmware v0.8.3 or later.",
+                    "anyOf": [
+                        {
+                            "$ref": "#/$defs/DataSlew"
                         },
                         {
                             "type": "null"

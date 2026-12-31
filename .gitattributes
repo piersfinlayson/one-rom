@@ -1,0 +1,9 @@
+# Shell scripts with CRLF line endings fail. Always check them out with LF, along
+# with makefiles and the ci/ files the scripts read.
+*.sh text eol=lf
+Makefile text eol=lf
+*.mk text eol=lf
+ci/*-version text eol=lf
+ci/*.txt text eol=lf
+rust/*/scripts/maintainer/post* text eol=lf
+rust/studio/scripts/linux/maintainer/post* text eol=lf

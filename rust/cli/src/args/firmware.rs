@@ -7,6 +7,7 @@
 use std::str::FromStr;
 
 use crate::args::CommandTrait;
+use crate::args::data_slew_drive::{data_drive_parser, data_slew_parser};
 use crate::args::program::{HELP_MIN_CS_ACT, LONG_HELP_MIN_CS_ACT, ProgramArgs};
 use crate::utils::{parse_addr_mon_min_cs_act_ns, parse_u8};
 use clap::builder::{PossibleValue, TypedValueParser};
@@ -14,6 +15,7 @@ use clap::{Args, Subcommand};
 use enum_dispatch::enum_dispatch;
 use onerom_app::BoardSize;
 use onerom_cli::pin::{Pin, parse_reserve_pin};
+use onerom_gen::{DataDrive, DataSlew};
 
 /// Value parser for `--size`, driven by [`BoardSize::supported_values`].
 ///
@@ -149,7 +151,7 @@ pub struct FirmwareBuildArgs {
 
     /// ROM slot specification. May be repeated for multiple slots.
     ///
-    /// Format: file=<path_or_url>,type=<romtype>[,label=<text>][,cs1=<logic>][,cs2=<logic>][,cs3=<logic>][,cs4=<logic>][,size-handling=<handling>][,format=<binary|ihex|srec>][,load-address=<addr>][,transform=<list>][,cpu-freq=<freq>][,cpu-vreg=<voltage>][,led=<bool>][,force-16-bit=<bool>][,standby=<bool>][,addr-mon-min-cs-act-ns=<ns>]
+    /// Format: file=<path_or_url>,type=<romtype>[,label=<text>][,cs1=<logic>][,cs2=<logic>][,cs3=<logic>][,cs4=<logic>][,size-handling=<handling>][,format=<binary|ihex|srec>][,load-address=<addr>][,transform=<list>][,cpu-freq=<freq>][,cpu-vreg=<voltage>][,led=<bool>][,force-16-bit=<bool>][,standby=<bool>][,addr-mon-min-cs-act-ns=<ns>][,data-slew=<rate>][,data-drive=<strength>]
     ///
     /// Label: text stored in the device metadata in place of the filename.
     ///
@@ -187,6 +189,12 @@ pub struct FirmwareBuildArgs {
     ///
     /// addr-mon-min-cs-act-ns overrides --addr-mon-min-cs-act-ns when this slot
     /// is selected. Requires firmware v0.8.1 or later.
+    ///
+    /// data-slew values: slow, fast. Overrides --data-slew when this slot is
+    /// selected. Requires firmware v0.8.3 or later.
+    ///
+    /// data-drive values: 2mA, 4mA, 8mA, 12mA. Overrides --data-drive when this
+    /// slot is selected. Requires firmware v0.8.3 or later.
     ///
     /// Examples:
     ///
@@ -321,7 +329,7 @@ pub struct FirmwareBuildArgs {
     /// Mutually exclusive with --config and --slot.
     #[arg(
         long,
-        conflicts_with_all = ["config_file", "slot", "instance_name", "serial_override", "logging", "disable_swd", "turbo_boot", "reserve_pin", "addr_mon_min_cs_act_ns", "boot_slot"]
+        conflicts_with_all = ["config_file", "slot", "instance_name", "serial_override", "logging", "disable_swd", "turbo_boot", "reserve_pin", "addr_mon_min_cs_act_ns", "data_slew", "data_drive", "boot_slot"]
     )]
     pub no_config: bool,
 
@@ -375,6 +383,20 @@ pub struct FirmwareBuildArgs {
         long_help = LONG_HELP_MIN_CS_ACT
     )]
     pub addr_mon_min_cs_act_ns: Option<u16>,
+
+    /// Set the data pins' slew rate. The default is fast. A per-slot value
+    /// overrides it.
+    ///
+    /// Requires firmware v0.8.3 or later.
+    #[arg(long, visible_aliases = ["data_slew"], value_name = "RATE", value_parser = data_slew_parser(), conflicts_with_all = ["no_config"])]
+    pub data_slew: Option<DataSlew>,
+
+    /// Set the data pins' drive strength. The default is 8mA. A per-slot value
+    /// overrides it.
+    ///
+    /// Requires firmware v0.8.3 or later.
+    #[arg(long, visible_aliases = ["data_drive"], value_name = "STRENGTH", value_parser = data_drive_parser(), conflicts_with_all = ["no_config"])]
+    pub data_drive: Option<DataDrive>,
 
     /// Set a ROM slot to boot from instead of using the image select jumpers.
     /// For slot numbering see 'onerom inspect slots'.

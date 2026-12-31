@@ -20,6 +20,7 @@ mod firmware;
 mod hardware;
 mod image;
 mod inspect;
+mod inspect_runtime;
 mod lab;
 mod monitor;
 mod plugin;
@@ -154,6 +155,7 @@ async fn sub_main() -> Result<(), Error> {
             InspectCommands::Info(args) => inspect::cmd_info(&options, args).await,
             InspectCommands::Telemetry(args) => inspect::cmd_telemetry(&options, args).await,
             InspectCommands::Slots(args) => inspect::cmd_slots(&options, args).await,
+            InspectCommands::Runtime(args) => inspect_runtime::cmd_runtime(&options, args).await,
             InspectCommands::Gpio(args) => inspect::cmd_gpio(&options, args).await,
             InspectCommands::Led(args) => inspect::cmd_led(&options, args).await,
             InspectCommands::Rgb(args) => inspect::cmd_rgb(&options, args).await,

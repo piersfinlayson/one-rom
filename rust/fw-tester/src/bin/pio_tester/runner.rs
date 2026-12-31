@@ -238,6 +238,7 @@ pub fn run_all(board: Board, config: &Config, base_dir: &std::path::Path, report
     if num_sets > 0 {
         let next_label = run_generation_passes(board, config, base_dir, num_sets, report);
         run_standby_pass(board, config, base_dir, next_label, report);
+        crate::data_slew_drive::run(board, config, report);
     }
 
     crate::commissioning::run(board, num_sets > 0, report);

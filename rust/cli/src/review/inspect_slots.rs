@@ -135,3 +135,46 @@ async fn addr_mon_min_cs_act_ns() {
         println!();
     }
 }
+
+/// The data pins' slew rate and drive strength set globally and for slot 0,
+/// then not set. The device and chip lines don't come from running the code.
+#[tokio::test]
+async fn data_slew_and_drive() {
+    use crate::inspect::{
+        global_data_pin_lines, slot_count_line, slot_heading, slot_override_lines,
+    };
+    use crate::test_board::image_data_slew_drive;
+    use onerom_cli::image::parse_firmware;
+    use serde_json::json;
+
+    for (case, global, slot_0) in [
+        (
+            "set",
+            json!({ "data_slew": "slow", "data_drive": "2mA" }),
+            json!({ "data_slew": "fast", "data_drive": "12mA" }),
+        ),
+        ("not set", json!({}), json!({})),
+    ] {
+        println!("### {case}");
+        let slots = [slot_0, json!({})];
+        let image = parse_firmware(&image_data_slew_drive(global, &slots).await).await;
+        let metadata = image
+            .as_schema()
+            .and_then(|onerom| onerom.metadata())
+            .unwrap();
+        println!("$ onerom inspect slots");
+        println!("~ One ROM Fire 24 F - Firmware: v0.8.3 State: Running Serial: DE3F9C232F655B6B");
+        println!("  {}", slot_count_line(slots.len(), Some(0), false));
+        for line in global_data_pin_lines(&image) {
+            println!("  {line}");
+        }
+        for (n, slot) in metadata.rom_slots.iter().enumerate() {
+            println!("  {}", slot_heading(n, n == 0, false));
+            for line in slot_override_lines(slot) {
+                println!("{line}");
+            }
+            println!("~     Chip 0: 2364");
+        }
+        println!();
+    }
+}

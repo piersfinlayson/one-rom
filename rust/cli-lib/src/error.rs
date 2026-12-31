@@ -189,6 +189,16 @@ pub enum Error {
         minimum: FirmwareVersion,
     },
 
+    /// `command` is a command run on a One ROM whose firmware is `version`.
+    #[error(
+        "Firmware v{version} doesn't support {command}.\n  Update the device to One ROM firmware v{minimum} or later."
+    )]
+    FirmwareTooOldForCommand {
+        command: &'static str,
+        version: FirmwareVersion,
+        minimum: FirmwareVersion,
+    },
+
     #[error(
         "{file} is too small for a {chip_type}.\n  It's {actual} bytes and a {chip_type} image is {expected} bytes."
     )]

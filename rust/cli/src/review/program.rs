@@ -286,9 +286,23 @@ fn an_addr_mon_min_cs_act_ns_that_fails_to_parse() {
     ]);
 }
 
+/// Each of these fails to parse:
+/// - an unsupported slew rate
+/// - an unsupported drive strength
+/// - each option with `--no-config`
+#[test]
+fn a_data_slew_or_drive_that_fails_to_parse() {
+    super::refused_lines(&[
+        "onerom program --config sets.json --data-slew medium",
+        "onerom program --config sets.json --data-drive 6mA",
+        "onerom program --no-config --data-slew slow",
+        "onerom program --no-config --data-drive 4mA",
+    ]);
+}
+
 /// Each option written into a firmware the CLI builds, with a firmware it
 /// doesn't build.
-const BUILD_OPTIONS: [&str; 10] = [
+const BUILD_OPTIONS: [&str; 12] = [
     "--config-name c64",
     "--config-description c64",
     "--save-config c64.json",
@@ -299,6 +313,8 @@ const BUILD_OPTIONS: [&str; 10] = [
     "--turbo-boot",
     "--reserve-pin x1",
     "--addr-mon-min-cs-act-ns 140",
+    "--data-slew slow",
+    "--data-drive 4mA",
 ];
 
 /// Each of these fails to parse.

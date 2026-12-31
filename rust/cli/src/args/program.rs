@@ -4,12 +4,14 @@
 
 //! Argument definitions for `onerom program`.
 
+use crate::args::data_slew_drive::{data_drive_parser, data_slew_parser};
 use crate::args::{CommandTrait, arg_error};
 use crate::utils::{parse_addr_mon_min_cs_act_ns, parse_u8};
 use clap::Args;
 use clap::error::ErrorKind;
 use onerom_cli::pin::{Pin, parse_pin, parse_reserve_pin};
 use onerom_cli::usb::RebootArgs;
+use onerom_gen::{DataDrive, DataSlew};
 
 // See the `const_str!` macro in this module's parent.
 pub(crate) const HELP_MIN_CS_ACT: &str = "Set the minimum time in nanoseconds chip select \
@@ -72,7 +74,7 @@ pub struct ProgramArgs {
 
     /// ROM slot specification. May be repeated for multiple slots.
     ///
-    /// Format: file=<path_or_url>,type=<romtype>[,label=<text>][,cs1=<logic>][,cs2=<logic>][,cs3=<logic>][,cs4=<logic>][,size-handling=<handling>][,format=<binary|ihex|srec>][,load-address=<addr>][,transform=<list>][,cpu-freq=<freq>][,cpu-vreg=<voltage>][,led=<bool>][,force-16-bit=<bool>][,standby=<bool>][,addr-mon-min-cs-act-ns=<ns>]
+    /// Format: file=<path_or_url>,type=<romtype>[,label=<text>][,cs1=<logic>][,cs2=<logic>][,cs3=<logic>][,cs4=<logic>][,size-handling=<handling>][,format=<binary|ihex|srec>][,load-address=<addr>][,transform=<list>][,cpu-freq=<freq>][,cpu-vreg=<voltage>][,led=<bool>][,force-16-bit=<bool>][,standby=<bool>][,addr-mon-min-cs-act-ns=<ns>][,data-slew=<rate>][,data-drive=<strength>]
     ///
     /// Label: text stored in the device metadata in place of the filename.
     ///
@@ -110,6 +112,12 @@ pub struct ProgramArgs {
     ///
     /// addr-mon-min-cs-act-ns overrides --addr-mon-min-cs-act-ns when this slot
     /// is selected. Requires firmware v0.8.1 or later.
+    ///
+    /// data-slew values: slow, fast. Overrides --data-slew when this slot is
+    /// selected. Requires firmware v0.8.3 or later.
+    ///
+    /// data-drive values: 2mA, 4mA, 8mA, 12mA. Overrides --data-drive when this
+    /// slot is selected. Requires firmware v0.8.3 or later.
     ///
     /// Examples:
     ///
@@ -215,12 +223,12 @@ pub struct ProgramArgs {
     /// ROMs, plugins, etc.  Also conflicts with --version, --config-name,
     /// --config-description, --save-config, --instance-name, --serial-override,
     /// --logging, --disable-swd, --turbo-boot, --reserve-pin,
-    /// --addr-mon-min-cs-act-ns and --boot-slot.
+    /// --addr-mon-min-cs-act-ns, --data-slew, --data-drive and --boot-slot.
     #[arg(
         long,
         value_name = "FILE",
         visible_alias = "fw",
-        conflicts_with_all = ["config_file", "slot", "base_firmware", "version", "plugin", "config_name", "config_description", "save_config", "instance_name", "serial_override", "logging", "disable_swd", "turbo_boot", "reserve_pin", "addr_mon_min_cs_act_ns", "boot_slot"]
+        conflicts_with_all = ["config_file", "slot", "base_firmware", "version", "plugin", "config_name", "config_description", "save_config", "instance_name", "serial_override", "logging", "disable_swd", "turbo_boot", "reserve_pin", "addr_mon_min_cs_act_ns", "data_slew", "data_drive", "boot_slot"]
     )]
     pub firmware: Option<String>,
 
@@ -231,7 +239,7 @@ pub struct ProgramArgs {
     /// is. It then can't be used with --plugin, --no-plugin, --config-name,
     /// --config-description, --save-config, --instance-name, --serial-override,
     /// --logging, --disable-swd, --turbo-boot, --reserve-pin,
-    /// --addr-mon-min-cs-act-ns or --boot-slot.
+    /// --addr-mon-min-cs-act-ns, --data-slew, --data-drive or --boot-slot.
     #[arg(
         long,
         value_name = "FILE",
@@ -245,7 +253,7 @@ pub struct ProgramArgs {
     /// Mutually exclusive with --config, --slot, and --firmware.
     #[arg(
         long,
-        conflicts_with_all = ["config_file", "slot", "firmware", "instance_name", "serial_override", "logging", "disable_swd", "turbo_boot", "reserve_pin", "addr_mon_min_cs_act_ns", "boot_slot"]
+        conflicts_with_all = ["config_file", "slot", "firmware", "instance_name", "serial_override", "logging", "disable_swd", "turbo_boot", "reserve_pin", "addr_mon_min_cs_act_ns", "data_slew", "data_drive", "boot_slot"]
     )]
     pub no_config: bool,
 
@@ -384,6 +392,20 @@ pub struct ProgramArgs {
     )]
     pub addr_mon_min_cs_act_ns: Option<u16>,
 
+    /// Set the data pins' slew rate. The default is fast. A per-slot value
+    /// overrides it.
+    ///
+    /// Requires firmware v0.8.3 or later.
+    #[arg(long, visible_aliases = ["data_slew"], value_name = "RATE", value_parser = data_slew_parser(), conflicts_with_all = ["no_config"])]
+    pub data_slew: Option<DataSlew>,
+
+    /// Set the data pins' drive strength. The default is 8mA. A per-slot value
+    /// overrides it.
+    ///
+    /// Requires firmware v0.8.3 or later.
+    #[arg(long, visible_aliases = ["data_drive"], value_name = "STRENGTH", value_parser = data_drive_parser(), conflicts_with_all = ["no_config"])]
+    pub data_drive: Option<DataDrive>,
+
     /// Set a ROM slot to boot from instead of using the image select jumpers.
     /// For slot numbering see 'onerom inspect slots'.
     ///
@@ -419,6 +441,8 @@ impl CommandTrait for ProgramArgs {
                 "--addr-mon-min-cs-act-ns",
                 self.addr_mon_min_cs_act_ns.is_some(),
             ),
+            ("--data-slew", self.data_slew.is_some()),
+            ("--data-drive", self.data_drive.is_some()),
             ("--boot-slot", self.boot_slot.is_some()),
         ];
         if let Some((option, _)) = given.iter().find(|(_, given)| *given) {

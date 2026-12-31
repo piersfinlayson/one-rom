@@ -56,7 +56,7 @@ This One ROM CLI manual covers:
 - **Problems** — symptoms and their fixes, including [recovering a bricked One
   ROM](#recovering-a-bricked-one-rom).
 
-> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.7.4<!--[/]-->. Board,
+> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.7.5<!--[/]-->. Board,
 > chip and plugin lists shown in examples are illustrative — the set your build
 > supports may differ. Run `onerom --version` to check your version, and
 > `onerom board list` / `onerom chips` for the definitive lists your build knows
@@ -905,6 +905,8 @@ These are rejected when used with `--no-config` or `--firmware`. When used with 
 | `--turbo-boot [BOOL]` | Enable turbo boot — starts serving faster by not reading the image select jumpers, so the first non-plugin slot is always the one served unless `--boot-slot` is provided. More than one non-plugin slot is refused unless `--boot-slot` or `--force` is provided. Optional boolean; bare flag means `true`. |
 | `--reserve-pin <PIN>` (aliases `--reserved-pin`, `--reserved_pins`) | Reserve a pin for another use, for example a pin connected to a host's reset line. Repeat for each reserved pin. Requires firmware v0.8.0 or later. See [Reserve a pin for another use](#reserve-a-pin-for-another-use). |
 | `--addr-mon-min-cs-act-ns <NS>` (alias `--addr_mon_min_cs_act_ns`) | Set the minimum time in nanoseconds chip select has to stay active for the address monitor to capture an access. A pulse slightly longer than this may also not be captured. Unset, a pulse of <!--[const:ADDR_MON_UNSET_MIN_CS_ACT_NS]-->40<!--[/]-->ns or less isn't captured, or <!--[const:ADDR_MON_UNSET_MIN_CS_ACT_NS_ALG_CS_2]-->20<!--[/]-->ns or less for a 23QL384, at the default CPU frequency of <!--[const:TARGET_FREQ_MHZ]-->150<!--[/]-->MHz. With a lower value, shorter pulses can be captured. The value may need tuning for a particular host. A per-slot value overrides it. The range is 0 to <!--[gen:MAX_ADDR_MON_MIN_CS_ACT_NS]-->2540<!--[/]-->. Requires firmware v0.8.1 or later. |
+| `--data-slew <RATE>` (alias `--data_slew`) | Set the data pins' slew rate. `slow` or `fast` (default). A per-slot value overrides it. Requires firmware v0.8.3 or later. |
+| `--data-drive <STRENGTH>` (alias `--data_drive`) | Set the data pins' drive strength. `2mA`, `4mA`, `8mA` (default) or `12mA`. The unit is optional. A per-slot value overrides it. Requires firmware v0.8.3 or later. |
 | `--boot-slot <INDEX>` | Set a ROM slot to boot from instead of using the image select jumpers. For slot numbering see [`onerom inspect slots`](#inspect-slots). Requires firmware v0.8.2 or later. |
 
 ### Board, version and output
@@ -1023,6 +1025,7 @@ onerom inspect <COMMAND>
 | [`info`](#inspect-info) | Identity and configuration | Yes |
 | [`telemetry`](#inspect-telemetry) | Runtime telemetry **(not yet supported)** | Yes |
 | [`slots`](#inspect-slots) | List ROM slots | Yes |
+| [`runtime`](#inspect-runtime) | Show the settings One ROM is running with | Yes (running) |
 | [`peek`](#inspect-peek) | Read SRAM or the live ROM image | Yes |
 | [`gpio`](#inspect-gpio) | Show what each GPIO is and what it is doing | Yes (running) |
 | [`header`](#inspect-header) | Draw the device board's pin header | Yes |
@@ -1074,6 +1077,29 @@ Any reserved pins are displayed:
 ```
 
 `scan --slots` displays the same information.
+
+### inspect runtime
+
+Show the settings One ROM is running with and where each came from.
+
+```
+$ onerom inspect runtime
+One ROM Fire 32 B (L) - Firmware: v0.8.3 State: Running Serial: 66CDC06786DCE3B4
+
+  Slot 0 is selected (active)
+
+  Setting                                 Value     Source
+  --------------------------------------  --------  -------
+  CPU frequency                           150MHz    default
+  CPU voltage                             default   default
+  Overclock                               disabled  default
+  Status LED                              on        default
+  SWD                                     on        global
+  Boot logging                            off       global
+  Address monitor minimum CS-active time  40ns      default
+  Data pin slew rate                      fast      default
+  Data pin drive strength                 8mA       default
+```
 
 ### inspect peek
 
@@ -2673,8 +2699,9 @@ The configuration options mirror [`program`](#program): `--config` (`-j`),
 `--slot`, `--plugin`, `--no-plugin`, `--config-name`, `--config-description`, `--save-config`,
 `--no-config`, and the per-device overrides `--instance-name`,
 `--serial-override`, `--logging`, `--disable-swd`, `--turbo-boot`,
-`--reserve-pin`, `--addr-mon-min-cs-act-ns` and `--boot-slot`. `--no-config`
-can't be used with `--config`, `--slot` or a per-device override. Build-specific options:
+`--reserve-pin`, `--addr-mon-min-cs-act-ns`, `--data-slew`, `--data-drive` and
+`--boot-slot`. `--no-config` can't be used with `--config`, `--slot` or a
+per-device override. Build-specific options:
 
 | Option | Description |
 |---|---|
@@ -3242,6 +3269,7 @@ file=<path_or_url>,type=<romtype>[,label=<text>]
     [,transform=<list>]
     [,cpu-freq=<freq>][,cpu-vreg=<voltage>][,led=<bool>][,force-16-bit=<bool>]
     [,standby=<bool>][,addr-mon-min-cs-act-ns=<ns>]
+    [,data-slew=<rate>][,data-drive=<strength>]
 ```
 
 | Key | Values / notes |
@@ -3260,6 +3288,8 @@ file=<path_or_url>,type=<romtype>[,label=<text>]
 | `force-16-bit` (alias `force_16bit`) | Boolean (as above). Valid only on 40-pin boards. |
 | `standby` | Boolean (as above). Controls whether One ROM boots into standby mode when this slot is selected. In standby mode One ROM doesn't serve the ROM. With `standby=on`, `file` is optional. Requires firmware v0.8.0 or later. See [`control standby`](#control-standby). |
 | `addr-mon-min-cs-act-ns` (alias `addr_mon_min_cs_act_ns`) | A number of nanoseconds without a unit. Overrides [`--addr-mon-min-cs-act-ns`](#program) when this slot is selected. Requires firmware v0.8.1 or later. |
+| `data-slew` (alias `data_slew`) | `slow` or `fast`. Overrides [`--data-slew`](#program) when this slot is selected. Requires firmware v0.8.3 or later. |
+| `data-drive` (alias `data_drive`) | `2mA`, `4mA`, `8mA` or `12mA`. The unit is optional. Overrides [`--data-drive`](#program) when this slot is selected. Requires firmware v0.8.3 or later. |
 
 Examples:
 
@@ -3277,6 +3307,7 @@ Examples:
 --slot file=amiga.bin,type=27C400,force-16-bit=true
 --slot type=2364,cs1=active-low,standby=on
 --slot file=kernal.bin,type=2364,cs1=active-low,addr-mon-min-cs-act-ns=140
+--slot file=kernal.bin,type=2364,cs1=active-low,data-slew=slow,data-drive=4mA
 --slot file=undersized.bin,type=2732,size=pad
 --slot file=oversized.bin,type=2732,size=trunc
 --slot file=halfsized.bin,type=2732,size=dup

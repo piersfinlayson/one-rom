@@ -690,6 +690,11 @@ impl Emulator {
         unsafe { ffi::ffi_board_size() }
     }
 
+    /// Runtime info's `data_slew_drive` field, an `onerom_data_slew_drive_t`.
+    pub fn runtime_data_slew_drive(&self) -> u8 {
+        unsafe { ffi::ffi_runtime_data_slew_drive() }
+    }
+
     /// The firmware states in runtime info, as `onerom_firmware_state_t` bits.
     pub fn firmware_states(&self) -> u32 {
         unsafe { ffi::ffi_firmware_states() }
@@ -990,6 +995,29 @@ impl Emulator {
         unsafe { ffi::ffi_set_turbo_boot(u8::from(turbo_boot)) };
     }
 
+    /// The metadata header's `data_slew_drive` field, an `onerom_data_slew_drive_t`.
+    pub fn data_slew_drive() -> u8 {
+        unsafe { ffi::ffi_data_slew_drive() }
+    }
+
+    /// Set the metadata header's `data_slew_drive` field, an `onerom_data_slew_drive_t`.
+    /// The value stays set across boots.
+    pub fn set_data_slew_drive(data_slew_drive: u8) {
+        unsafe { ffi::ffi_set_data_slew_drive(data_slew_drive) };
+    }
+
+    /// Set the drive strength (`APIO_DRIVE_*`) and slew rate of every GPIO
+    /// after the firmware's initial GPIO setup and before its serving setup.
+    /// Applies to every boot until called with `None`.
+    pub fn set_boot_pads(pads: Option<(u8, bool)>) {
+        match pads {
+            Some((drive, slew_fast)) => unsafe {
+                ffi::stub_set_boot_pads(drive, u8::from(slew_fast));
+            },
+            None => unsafe { ffi::stub_clear_boot_pads() },
+        }
+    }
+
     pub fn set_plugin_boot_slot_addr(index: u8, addr: u32) {
         unsafe { ffi::ffi_set_plugin_boot_slot_addr(index, addr) };
     }
@@ -1136,6 +1164,16 @@ impl Emulator {
     /// Return a bitmask of all GPIO pins that have a pull-down configured.
     pub fn read_pull_down_pins(&self) -> u64 {
         unsafe { ffi::epio_read_pull_down_pins(self.epio_or_panic()) }
+    }
+
+    /// GPIO `pin`'s drive strength (`APIO_DRIVE_*`).
+    pub fn gpio_drive(&self, pin: u8) -> u8 {
+        unsafe { ffi::epio_get_gpio_drive(self.epio_or_panic(), pin) }
+    }
+
+    /// Whether GPIO `pin`'s slew rate is fast.
+    pub fn gpio_slew_fast(&self, pin: u8) -> bool {
+        unsafe { ffi::epio_get_gpio_slew_fast(self.epio_or_panic(), pin) != 0 }
     }
 
     /// Whether GPIO `pin` is read inverted by the firmware's pin routing.
