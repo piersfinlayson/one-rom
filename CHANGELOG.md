@@ -2,7 +2,9 @@
 
 All notable changes between versions are documented in this file.
 
-## v0.8.3 - unreleased
+## v0.8.3 - 2026-12-31
+
+A minor feature and bug fix release.
 
 In detail:
 - Firmware:

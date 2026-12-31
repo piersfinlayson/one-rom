@@ -1,6 +1,6 @@
 # CLI Changelog
 
-## v0.7.5 - unreleased
+## v0.7.5 - 2026-12-31
 
 - Add `--data-slew` and `--data-drive` to `program` and `firmware build`, and `data-slew` and `data-drive` to `--slot`. They set the data pins' slew rate and drive strength.
 - Add `inspect runtime` which shows the settings a One ROM is running with.

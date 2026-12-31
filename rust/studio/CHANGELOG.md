@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.9 - unreleased
+## v0.2.9 - 2026-12-31
 
 - Supports `data_slew` and `data_drive` in ROM configs, which set the data pins' slew rate and drive strength.
 
