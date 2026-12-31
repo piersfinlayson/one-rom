@@ -16,6 +16,10 @@ In detail:
   - Add the data pins' slew rate and drive strength.
 - CLI:
   - Add `inspect runtime` which shows the settings a One ROM is running with.
+- Plugins:
+  - Activity 0.1.0
+    - Publish
+    - Turn LED off after 2s of inactivity
 
 To publish:
 - Rust crates (in dependency order):

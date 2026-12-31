@@ -13,11 +13,17 @@ ORA_USER_PLUGIN(
     0, 7, 2         // Minimum One ROM firmware version required
 );
 
+#define CHECK_INTERVAL_MS   50
+
+// A check can miss reads so wait before turning the LED off
+#define LED_OFF_DELAY_MS    2000
+
 static ora_set_status_led_fn_t set_status_led;
 static ora_is_pin_output_fn_t is_pin_output;
 static uint8_t data_pins[16];
 static uint8_t num_data_pins;
 static uint8_t on;
+static uint32_t idle_ms;
 
 void activity_setup(
     ora_lookup_fn_t ora_lookup_fn,
@@ -51,7 +57,7 @@ void activity_loop(void) {
     }
 
     // Brief pause
-    ora_delay_ms(50);
+    ora_delay_ms(CHECK_INTERVAL_MS);
 
     // Check for One ROM activity - are any data lines set to outputs?
     uint8_t activity = 0;
@@ -62,9 +68,15 @@ void activity_loop(void) {
         }
     }
 
-    // If there is activity, toggle the LED
     if (activity) {
+        idle_ms = 0;
         on = !on;
         set_status_led(on);
+    } else if (on) {
+        idle_ms += CHECK_INTERVAL_MS;
+        if (idle_ms >= LED_OFF_DELAY_MS) {
+            on = 0;
+            set_status_led(on);
+        }
     }
 }
