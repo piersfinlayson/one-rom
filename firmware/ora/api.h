@@ -1995,7 +1995,7 @@ typedef uint8_t (*ora_get_data_pin_nums_fn_t)(uint8_t *data_pins_out, uint8_t nu
  * captured either.
  *
  * The ring buffer must be allocated by the caller, aligned to its own size
- * in bytes (i.e. aligned to 2^ring_size_log2 * sizeof(uint32_t) bytes), and
+ * in bytes (i.e. aligned to 2^ring_entries_log2 * sizeof(uint32_t) bytes), and
  * remain valid for the lifetime of the monitor. Each entry is a uint32_t
  * containing a raw capture of the GPIO pins at the point a CS-active address
  * was detected. Upper bytes will be zero for hardware variants with fewer
