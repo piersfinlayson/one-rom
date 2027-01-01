@@ -6,7 +6,8 @@
 //! `onerom clone` do.
 
 use onerom_app::{
-    BoardSize, CheckedImage, ReadBack, RecordedPlugin, assemble_image, published_plugins,
+    BoardSize, CheckedImage, ReadBack, RecordedPlugin, RecoveryProblem, assemble_image,
+    published_plugins,
 };
 use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::Board;
@@ -19,7 +20,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::byte_order::SlotCheck;
 use crate::program::{accept_image, build_rom_image, flash_device, image_size, reboot_and_rescan};
-use crate::read_back::{inline_files, problem_error, read_back};
+use crate::read_back::{
+    inline_files, is_newer, newer_text, problem_error, problem_warnings, read_back,
+};
 use crate::usb::RebootArgs;
 use crate::{Device, Error, Options};
 
@@ -44,19 +47,31 @@ impl Command {
     }
 }
 
-/// Reads `device` back. Fails where part of its config couldn't be read back,
-/// as a rebuild would lose it.
-pub async fn read_device(device: &Device) -> Result<ReadBack, Error> {
+/// Reads `device` back and checks it with [`check_recovered`].
+pub async fn read_device(device: &Device, force: bool) -> Result<ReadBack, Error> {
     let read_back = read_back(device).await?;
-    check_recovered(&read_back)?;
+    check_recovered(&read_back, Command::Update, force)?;
     Ok(read_back)
 }
 
-pub fn check_recovered(read_back: &ReadBack) -> Result<(), Error> {
-    match read_back.problems.first() {
-        Some(problem) => Err(problem_error(read_back, problem)),
-        None => Ok(()),
+/// Fails where part of `read_back`'s config couldn't be recovered, as
+/// `command`'s rebuild would lose it. With `force` it's displayed as a warning
+/// instead. Metadata newer than this build is always a warning, as it may not
+/// have a setting to lose.
+pub fn check_recovered(read_back: &ReadBack, command: Command, force: bool) -> Result<(), Error> {
+    let source = format!("{}'s firmware", command.source());
+    let lost = |problem: &&RecoveryProblem| !matches!(problem, RecoveryProblem::NewerMetadata);
+    if !force && let Some(problem) = read_back.problems.iter().find(lost) {
+        return Err(if is_newer(problem) {
+            Error::NewerSetting(newer_text(read_back, &source, "onerom", "would be lost"))
+        } else {
+            problem_error(read_back, problem)
+        });
     }
+    for warning in problem_warnings(read_back, &source, "onerom", "will be lost") {
+        eprintln!("{warning}");
+    }
+    Ok(())
 }
 
 /// A ROM image for [`build_slot`] and [`replace_rom`].
@@ -327,7 +342,7 @@ pub async fn build_slot(
     byte_order: impl FnOnce(Option<&SlotCheck>),
 ) -> Result<Rebuilt, Error> {
     let device = options.device.as_ref().ok_or(Error::NoDevice)?;
-    let read_back = read_device(device).await?;
+    let read_back = read_device(device, force).await?;
     let config = replace_rom(&read_back, slot, chip, image, transform, size_handling)?;
     let (set, within) = chip_position(&read_back, slot, chip)?;
     let index = config.chip_sets[..set]

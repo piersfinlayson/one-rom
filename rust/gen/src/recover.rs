@@ -36,10 +36,10 @@ use onerom_config::chip::{ChipType, ControlLineType};
 use onerom_config::hw::Board;
 use onerom_config::pin::{Pin, ReservedPins};
 use onerom_metadata::{
-    DataDrive, DataSlew, FireVreg as MetadataFireVreg, MaybeKnown, OneromAlgAddrConfig,
-    OneromAlgConfig, OneromAlgCsConfig, OneromAlgDataConfig, OneromAlgDmaConfig,
-    OneromFirmwareOverrides, OneromMetadataHeader, OneromRomInfo, OneromRomSlot, OverrideState,
-    RomSlotType, addr_mon_min_cs_act_to_ns,
+    CURRENT_METADATA_VERSION, FIRMWARE_RELEASE, FireVreg as MetadataFireVreg, MaybeKnown,
+    OneromAlgAddrConfig, OneromAlgConfig, OneromAlgCsConfig, OneromAlgDataConfig,
+    OneromAlgDmaConfig, OneromFirmwareOverrides, OneromMetadataHeader, OneromRomInfo,
+    OneromRomSlot, OverrideState, RomSlotType, addr_mon_min_cs_act_to_ns,
 };
 
 use crate::builder::check_cs_v2;
@@ -85,6 +85,20 @@ pub enum RecoveryProblem {
         /// The override's config name.
         name: &'static str,
     },
+
+    /// A setting newer than this build, or a value of one, which the recovered
+    /// config leaves out.
+    Newer {
+        /// The slot's chip set, counting plugins. `None` for a global setting.
+        set: Option<usize>,
+        /// The setting's config name, where this build knows the setting but
+        /// not its value.
+        name: Option<&'static str>,
+    },
+
+    /// The metadata is newer than this build, so it may have settings this
+    /// build can't see. The recovered config leaves out any that are set.
+    NewerMetadata,
 }
 
 impl fmt::Display for RecoveryProblem {
@@ -95,6 +109,22 @@ impl fmt::Display for RecoveryProblem {
             }
             Self::Override { set, name } => {
                 write!(f, "Chip set {set}'s {name} override wasn't recovered")
+            }
+            Self::Newer { set, name } => match (set, name) {
+                (Some(set), Some(name)) => {
+                    write!(f, "Chip set {set}'s {name} setting isn't recognised")
+                }
+                (Some(set), None) => {
+                    write!(f, "One of chip set {set}'s settings isn't recognised")
+                }
+                (None, Some(name)) => write!(f, "The global {name} setting isn't recognised"),
+                (None, None) => f.write_str("One of the settings isn't recognised"),
+            },
+            Self::NewerMetadata => {
+                write!(
+                    f,
+                    "Settings added since v{FIRMWARE_RELEASE} aren't recognised"
+                )
             }
         }
     }
@@ -196,21 +226,6 @@ pub enum RecoverError {
         /// Why.
         error: UnscrambleError,
     },
-
-    /// A value recovery reads is unrecognised. Newer firmware writes these.
-    UnknownValue {
-        /// The slot.
-        slot: SlotName,
-        /// The field, by its config name where it has one.
-        field: &'static str,
-    },
-
-    /// A global value recovery reads is unrecognised. Newer firmware writes
-    /// these.
-    UnknownGlobalValue {
-        /// The field's config name.
-        field: &'static str,
-    },
 }
 
 impl fmt::Display for RecoverError {
@@ -228,12 +243,6 @@ impl fmt::Display for RecoverError {
                 write!(f, "{slot}'s chip type '{name}' isn't recognised")
             }
             Self::Unscramble { slot, error } => write!(f, "{slot}: {error}"),
-            Self::UnknownValue { slot, field } => {
-                write!(f, "{slot}'s {field} value isn't recognised")
-            }
-            Self::UnknownGlobalValue { field } => {
-                write!(f, "The global {field} value isn't recognised")
-            }
         }
     }
 }
@@ -246,7 +255,6 @@ pub fn recover_config(
     header: &OneromMetadataHeader,
     slots: &[Option<Vec<u8>>],
 ) -> Result<RecoveredConfig, RecoverError> {
-    check_known(header)?;
     let board =
         Board::try_from_str(&header.hw.hw_rev).ok_or_else(|| RecoverError::UnknownBoard {
             name: header.hw.hw_rev.clone(),
@@ -261,6 +269,7 @@ pub fn recover_config(
     let mut chip_sets = Vec::with_capacity(slots.len());
     let mut data = Vec::with_capacity(slots.len());
     let mut problems = Vec::new();
+    newer_globals(header, &mut problems);
     for (set, (slot, stored)) in header.rom_slots.iter().zip(slots).enumerate() {
         let (chip_set, chips) = recover_slot(board, set, header, slot, stored, &mut problems)?;
         chip_sets.push(chip_set);
@@ -290,71 +299,21 @@ pub fn recover_config(
     })
 }
 
-/// Fails with [`RecoverError::UnknownValue`] where a value
-/// [`recover_config`] reads from `header` is unrecognised.
-pub fn check_known(header: &OneromMetadataHeader) -> Result<(), RecoverError> {
-    if let Some(field) = unknown_data_pin_field(header.data_slew(), header.data_drive()) {
-        return Err(RecoverError::UnknownGlobalValue { field });
+/// The settings that apply to every slot and are newer than this build.
+fn newer_globals(header: &OneromMetadataHeader, problems: &mut Vec<RecoveryProblem>) {
+    let mut newer = |name| problems.push(RecoveryProblem::Newer { set: None, name });
+    if header.data_slew_drive.unknown_bits != 0 {
+        newer(None);
     }
-    for (index, slot) in header.rom_slots.iter().enumerate() {
-        if let Some(field) = unknown_field(slot) {
-            return Err(RecoverError::UnknownValue {
-                slot: SlotName::of(&header.rom_slots, index),
-                field,
-            });
-        }
+    if header.data_slew().is_some_and(|slew| !slew.is_known()) {
+        newer(Some("data_slew"));
     }
-    Ok(())
-}
-
-/// The first of `slew` and `drive` with an unrecognised value.
-fn unknown_data_pin_field(
-    slew: Option<MaybeKnown<DataSlew>>,
-    drive: Option<MaybeKnown<DataDrive>>,
-) -> Option<&'static str> {
-    if slew.is_some_and(|slew| !slew.is_known()) {
-        return Some("data_slew");
+    if header.data_drive().is_some_and(|drive| !drive.is_known()) {
+        newer(Some("data_drive"));
     }
-    if drive.is_some_and(|drive| !drive.is_known()) {
-        return Some("data_drive");
+    if header.version > CURRENT_METADATA_VERSION {
+        problems.push(RecoveryProblem::NewerMetadata);
     }
-    None
-}
-
-/// The first field recovery reads from `slot` with an unrecognised value.
-fn unknown_field(slot: &OneromRomSlot) -> Option<&'static str> {
-    if !slot.slot_type.is_known() {
-        return Some("slot_type");
-    }
-    if plugin_slot(slot).is_none()
-        && let Some(alg) = &slot.alg
-    {
-        if matches!(alg.alg_cs, OneromAlgCsConfig::Unknown { .. }) {
-            return Some("alg_cs");
-        }
-        if matches!(alg.alg_addr, OneromAlgAddrConfig::Unknown { .. }) {
-            return Some("alg_addr");
-        }
-        if matches!(alg.alg_data, OneromAlgDataConfig::Unknown { .. }) {
-            return Some("alg_data");
-        }
-        match &alg.alg_dma {
-            OneromAlgDmaConfig::AlgDma0 { bit_mode, .. } if bit_mode.is_known() => {}
-            OneromAlgDmaConfig::AlgDma0 { .. } => return Some("bit_mode"),
-            OneromAlgDmaConfig::Unknown { .. } => return Some("alg_dma"),
-        }
-    }
-    let overrides = slot.firmware_overrides.as_ref()?;
-    if overrides.vreg().is_some_and(|vreg| !vreg.is_known()) {
-        return Some("vreg");
-    }
-    if overrides
-        .standby()
-        .is_some_and(|standby| !standby.is_known())
-    {
-        return Some("standby");
-    }
-    unknown_data_pin_field(overrides.data_slew(), overrides.data_drive())
 }
 
 /// Each chip's bytes in one chip set, `None` for a chip without an image.
@@ -392,6 +351,13 @@ fn recover_slot(
             });
         }
     };
+
+    if plugin_slot(slot).is_none() && slot.alg.as_ref().is_some_and(|alg| !is_known(alg)) {
+        return Err(RecoverError::Unscramble {
+            slot: name,
+            error: UnscrambleError::UnknownAlgorithm,
+        });
+    }
 
     let chips_data: ChipData = match (slot.data.is_null(), stored) {
         (true, _) => vec![None; slot.roms.len()],
@@ -459,6 +425,14 @@ fn recover_slot(
     Ok((chip_set, chips_data))
 }
 
+/// Whether every serving algorithm in `alg` is recognised.
+fn is_known(alg: &OneromAlgConfig) -> bool {
+    !matches!(alg.alg_cs, OneromAlgCsConfig::Unknown { .. })
+        && !matches!(alg.alg_addr, OneromAlgAddrConfig::Unknown { .. })
+        && !matches!(alg.alg_data, OneromAlgDataConfig::Unknown { .. })
+        && matches!(&alg.alg_dma, OneromAlgDmaConfig::AlgDma0 { bit_mode, .. } if bit_mode.is_known())
+}
+
 /// The chip type a ROM records, resolved as a config's `type` is, with its
 /// spelling kept.
 fn chip_type_spec(rom: &OneromRomInfo) -> Option<ChipTypeSpec> {
@@ -481,7 +455,11 @@ fn firmware_config(
     overrides: &OneromFirmwareOverrides,
     problems: &mut Vec<RecoveryProblem>,
 ) -> FirmwareConfig {
-    let mut problem = |name| problems.push(RecoveryProblem::Override { set, name });
+    let newer = |name| RecoveryProblem::Newer {
+        set: Some(set),
+        name,
+    };
+    let unsupported = |name| RecoveryProblem::Override { set, name };
     let mut fire = FireConfig::default();
     if let Some(freq) = overrides.cpu_freq() {
         match freq {
@@ -489,7 +467,7 @@ fn firmware_config(
             FireCpuFreq::STOCK => fire.cpu_freq = Some(FireCpuFreq::stock()),
             mhz => match FireCpuFreq::mhz(mhz) {
                 Ok(freq) => fire.cpu_freq = Some(freq),
-                Err(_) => problem("cpu_freq"),
+                Err(_) => problems.push(unsupported("cpu_freq")),
             },
         }
     }
@@ -499,22 +477,36 @@ fn firmware_config(
             MaybeKnown::Known(MetadataFireVreg::FireVregNone) => {}
             MaybeKnown::Known(vreg) => match FireVreg::try_from(vreg as u8) {
                 Ok(vreg) => fire.vreg = Some(vreg),
-                Err(_) => problem("vreg"),
+                Err(_) => problems.push(unsupported("vreg")),
             },
-            MaybeKnown::Unknown(_) => problem("vreg"),
+            MaybeKnown::Unknown(_) => problems.push(newer(Some("vreg"))),
         }
     }
     match overrides.standby() {
         None => {}
         Some(MaybeKnown::Known(OverrideState::OverrideStateOn)) => fire.standby = Some(true),
         Some(MaybeKnown::Known(OverrideState::OverrideStateOff)) => fire.standby = Some(false),
-        Some(MaybeKnown::Known(OverrideState::OverrideStateNotSet) | MaybeKnown::Unknown(_)) => {
-            problem("standby")
+        Some(MaybeKnown::Known(OverrideState::OverrideStateNotSet)) => {
+            problems.push(unsupported("standby"));
         }
+        Some(MaybeKnown::Unknown(_)) => problems.push(newer(Some("standby"))),
     }
     fire.addr_mon_min_cs_act_ns = overrides.addr_mon_min_cs_act_ns();
     fire.data_slew = data_slew_drive::recover_slew(overrides.data_slew());
     fire.data_drive = data_slew_drive::recover_drive(overrides.data_drive());
+
+    if overrides.data_slew().is_some_and(|slew| !slew.is_known()) {
+        problems.push(newer(Some("data_slew")));
+    }
+    if overrides
+        .data_drive()
+        .is_some_and(|drive| !drive.is_known())
+    {
+        problems.push(newer(Some("data_drive")));
+    }
+    if overrides.override_states.unknown_bits != 0 {
+        problems.push(newer(None));
+    }
 
     let mut config = FirmwareConfig::default();
     if fire != FireConfig::default() {
@@ -951,139 +943,153 @@ mod tests {
         assert_eq!(recovered(not_set, not_set), (None, None));
     }
 
-    /// An unrecognised global value fails with its field.
-    #[test]
-    fn an_unknown_global_data_pin_value_is_reported() {
-        let mut slew = OneromMetadataHeader::default();
-        slew.data_slew_drive.slew = Some(MaybeKnown::Unknown(3));
-        let mut drive = OneromMetadataHeader::default();
-        drive.data_slew_drive.drive = Some(MaybeKnown::Unknown(5));
-        for (header, field) in [(slew, "data_slew"), (drive, "data_drive")] {
-            let error = RecoverError::UnknownGlobalValue { field };
-            assert_eq!(check_known(&header), Err(error.clone()));
-            assert_eq!(recover_config(&header, &[]).err(), Some(error));
-        }
+    /// The problems reported after `global` changes the header and `slot` changes
+    /// the slot's settings.
+    fn newer(
+        global: fn(&mut OneromMetadataHeader),
+        slot: fn(&mut OneromFirmwareOverrides),
+    ) -> Vec<RecoveryProblem> {
+        let mut rom_slot = known_slot();
+        rom_slot.alg = None;
+        slot(rom_slot.firmware_overrides.as_mut().unwrap());
+        let mut header = OneromMetadataHeader::default();
+        header.hw.hw_rev = Board::Fire24A.name().into();
+        header.rom_slots = vec![rom_slot];
+        global(&mut header);
+        let mut problems = recover_config(&header, &[None]).unwrap().problems;
+        problems.retain(|problem| !matches!(problem, RecoveryProblem::ChipSelect { .. }));
+        problems
     }
 
-    /// Each unrecognised value recovery reads fails with its slot and field.
+    /// Each setting newer than this build is reported and the rest of the
+    /// config is recovered.
     #[test]
-    fn an_unknown_value_is_reported() {
-        let unknown = |change: fn(&mut OneromRomSlot)| {
-            let mut slot = known_slot();
-            change(&mut slot);
-            slot
-        };
-        let cases: [(OneromRomSlot, &str); 9] = [
-            (
-                unknown(|slot| slot.slot_type = MaybeKnown::Unknown(99)),
-                "slot_type",
+    fn a_newer_setting_is_reported() {
+        let problem = |set, name| vec![RecoveryProblem::Newer { set, name }];
+        assert_eq!(newer(|_| {}, |_| {}), vec![]);
+        assert_eq!(
+            newer(
+                |header| header.version = CURRENT_METADATA_VERSION + 1,
+                |_| {}
             ),
-            (
-                unknown(|slot| {
-                    slot.alg.as_mut().unwrap().alg_cs = OneromAlgCsConfig::Unknown {
-                        alg: 99,
-                        clkdiv_int: 0,
-                        clkdiv_frac: 0,
-                        gpio_base: 0,
-                        base_cs_pin: 0,
-                        num_cs_pins: 0,
-                        base_data_pin: 0,
-                        num_data_pins: 0,
-                        cs_active_delay: 0,
-                        cs_inactive_delay: 0,
-                        params: Vec::new(),
-                    }
-                }),
-                "alg_cs",
+            [RecoveryProblem::NewerMetadata]
+        );
+        assert_eq!(
+            newer(|header| header.data_slew_drive.unknown_bits = 0x80, |_| {}),
+            problem(None, None)
+        );
+        assert_eq!(
+            newer(
+                |header| header.data_slew_drive.slew = Some(MaybeKnown::Unknown(3)),
+                |_| {}
             ),
-            (
-                unknown(|slot| {
-                    slot.alg.as_mut().unwrap().alg_addr = OneromAlgAddrConfig::Unknown {
-                        alg: 99,
-                        clkdiv_int: 0,
-                        clkdiv_frac: 0,
-                        gpio_base: 0,
-                        num_delay_cycles: 0,
-                        base_addr_pin: 0,
-                        num_addr_pins: 0,
-                        num_rom_table_bits: 0,
-                        params: Vec::new(),
-                    }
-                }),
-                "alg_addr",
+            problem(None, Some("data_slew"))
+        );
+        assert_eq!(
+            newer(
+                |header| header.data_slew_drive.drive = Some(MaybeKnown::Unknown(5)),
+                |_| {}
             ),
-            (
-                unknown(|slot| {
-                    slot.alg.as_mut().unwrap().alg_data = OneromAlgDataConfig::Unknown {
-                        alg: 99,
-                        clkdiv_int: 0,
-                        clkdiv_frac: 0,
-                        gpio_base: 0,
-                        base_data_pin: 0,
-                        word_size: 0,
-                        params: Vec::new(),
-                    }
-                }),
-                "alg_data",
+            problem(None, Some("data_drive"))
+        );
+        assert_eq!(
+            newer(|_| {}, |slot| slot.override_states.unknown_bits = 0x80),
+            problem(Some(0), None)
+        );
+        assert_eq!(
+            newer(
+                |_| {},
+                |slot| {
+                    slot.override_present[0] = 1 << 4;
+                    slot.fire_vreg = MaybeKnown::Unknown(99);
+                }
             ),
-            (
-                unknown(|slot| {
-                    slot.alg.as_mut().unwrap().alg_dma = OneromAlgDmaConfig::AlgDma0 {
-                        bit_mode: MaybeKnown::Unknown(99),
-                        continuous: 0,
-                    }
-                }),
-                "bit_mode",
+            problem(Some(0), Some("vreg"))
+        );
+        assert_eq!(
+            newer(
+                |_| {},
+                |slot| slot.override_states.standby = Some(MaybeKnown::Unknown(3))
             ),
-            (
-                unknown(|slot| {
-                    let overrides = slot.firmware_overrides.as_mut().unwrap();
-                    // The vreg override is present.
-                    overrides.override_present[0] = 1 << 4;
-                    overrides.fire_vreg = MaybeKnown::Unknown(99);
-                }),
-                "vreg",
+            problem(Some(0), Some("standby"))
+        );
+        assert_eq!(
+            newer(
+                |_| {},
+                |slot| slot.override_states.data_slew = Some(MaybeKnown::Unknown(3))
             ),
-            (
-                unknown(|slot| {
-                    let overrides = slot.firmware_overrides.as_mut().unwrap();
-                    overrides.override_states.standby = Some(MaybeKnown::Unknown(3));
-                }),
-                "standby",
+            problem(Some(0), Some("data_slew"))
+        );
+        assert_eq!(
+            newer(
+                |_| {},
+                |slot| slot.override_states.data_drive = Some(MaybeKnown::Unknown(5))
             ),
-            (
-                unknown(|slot| {
-                    let overrides = slot.firmware_overrides.as_mut().unwrap();
-                    overrides.override_states.data_slew = Some(MaybeKnown::Unknown(3));
-                }),
-                "data_slew",
-            ),
-            (
-                unknown(|slot| {
-                    let overrides = slot.firmware_overrides.as_mut().unwrap();
-                    overrides.override_states.data_drive = Some(MaybeKnown::Unknown(5));
-                }),
-                "data_drive",
-            ),
-        ];
+            problem(Some(0), Some("data_drive"))
+        );
+    }
 
-        let mut header = OneromMetadataHeader::default();
-        header.rom_slots = vec![known_slot()];
-        assert_eq!(check_known(&header), Ok(()));
-        for (slot, field) in cases {
-            header.rom_slots = vec![known_slot(), slot];
+    /// A slot with an unrecognised serving algorithm fails with the slot.
+    #[test]
+    fn an_unknown_algorithm_fails() {
+        let cases: [fn(&mut OneromAlgConfig); 4] = [
+            |alg| {
+                alg.alg_cs = OneromAlgCsConfig::Unknown {
+                    alg: 99,
+                    clkdiv_int: 0,
+                    clkdiv_frac: 0,
+                    gpio_base: 0,
+                    base_cs_pin: 0,
+                    num_cs_pins: 0,
+                    base_data_pin: 0,
+                    num_data_pins: 0,
+                    cs_active_delay: 0,
+                    cs_inactive_delay: 0,
+                    params: Vec::new(),
+                }
+            },
+            |alg| {
+                alg.alg_addr = OneromAlgAddrConfig::Unknown {
+                    alg: 99,
+                    clkdiv_int: 0,
+                    clkdiv_frac: 0,
+                    gpio_base: 0,
+                    num_delay_cycles: 0,
+                    base_addr_pin: 0,
+                    num_addr_pins: 0,
+                    num_rom_table_bits: 0,
+                    params: Vec::new(),
+                }
+            },
+            |alg| {
+                alg.alg_data = OneromAlgDataConfig::Unknown {
+                    alg: 99,
+                    clkdiv_int: 0,
+                    clkdiv_frac: 0,
+                    gpio_base: 0,
+                    base_data_pin: 0,
+                    word_size: 0,
+                    params: Vec::new(),
+                }
+            },
+            |alg| {
+                alg.alg_dma = OneromAlgDmaConfig::AlgDma0 {
+                    bit_mode: MaybeKnown::Unknown(99),
+                    continuous: 0,
+                }
+            },
+        ];
+        for change in cases {
+            let mut slot = known_slot();
+            change(slot.alg.as_mut().unwrap());
+            let mut header = OneromMetadataHeader::default();
+            header.hw.hw_rev = Board::Fire24A.name().into();
+            header.rom_slots = vec![slot];
             assert_eq!(
-                check_known(&header),
-                Err(RecoverError::UnknownValue {
-                    slot: SlotName::Rom(1),
-                    field
-                })
-            );
-            assert_eq!(
-                recover_config(&header, &[None, None]).err(),
-                Some(RecoverError::UnknownValue {
-                    slot: SlotName::Rom(1),
-                    field
+                recover_config(&header, &[None]).err(),
+                Some(RecoverError::Unscramble {
+                    slot: SlotName::Rom(0),
+                    error: UnscrambleError::UnknownAlgorithm,
                 })
             );
         }

@@ -9,7 +9,7 @@ use iced::Task;
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
 use onerom_app::{ReadBack, read_back_file};
-use onerom_cli::read_back::{inline_files, problem_error, read_back_error};
+use onerom_cli::read_back::{inline_files, problem_warnings, read_back_error};
 use onerom_config::mcu::Variant as McuVariant;
 
 use crate::analyse::{Analyse, AnalyseState, Message, Source};
@@ -92,8 +92,14 @@ pub fn read_back_result(
         }
     };
 
-    for problem in &read_back.problems {
-        analyse.analysis_content += &format!("\nWarning: {}", problem_error(&read_back, problem));
+    let from_device = analyse.selected_source_tab == Source::Device;
+    let source = if from_device {
+        "The One ROM's firmware"
+    } else {
+        analyse.read_back_source.as_str()
+    };
+    for warning in problem_warnings(&read_back, source, "Studio", "haven't been loaded") {
+        analyse.analysis_content += &format!("\n{warning}");
     }
     let json = match serde_json::to_string(&inline_files(&read_back)) {
         Ok(json) => json,
@@ -105,7 +111,6 @@ pub fn read_back_result(
 
     // Firmware that can be read back runs on an RP2350.  A device's board
     // size is read from it.  A file's is the smallest its image fits.
-    let from_device = analyse.selected_source_tab == Source::Device;
     let (board, version) = (read_back.board, read_back.version);
     let hw_info = HardwareInfo {
         board: Some(board),
@@ -435,14 +440,36 @@ mod tests {
         read_back
             .problems
             .push(onerom_app::RecoveryProblem::ChipSelect { set: 0 });
-        let warning = problem_error(&read_back, &read_back.problems[0]).to_string();
-
+        let warnings = problem_warnings(&read_back, "", "Studio", "");
         let sent = update(&mut analyse, Message::ReadBackResult(Ok(read_back)));
-        assert!(analyse.analysis_content.contains(&warning));
+        assert!(analyse.analysis_content.contains(&warnings[0]));
         assert!(
             sent.iter()
                 .any(|msg| matches!(msg, AppMessage::Create(CreateMessage::ConfigSelected(_))))
         );
+    }
+
+    /// The warning for a setting newer than this build has Studio's text, not
+    /// the CLI's.
+    #[test]
+    fn a_newer_setting_is_a_warning() {
+        let mut analyse = Analyse::new();
+        let mut read_back =
+            futures::executor::block_on(read_back_file(&image(VERSIONS[1]))).unwrap();
+        read_back.problems.push(onerom_app::RecoveryProblem::Newer {
+            set: Some(0),
+            name: Some("vreg"),
+        });
+
+        update(&mut analyse, Message::ReadBackResult(Ok(read_back)));
+        for value in ["slot 0", "vreg", "Studio"] {
+            assert!(
+                analyse.analysis_content.contains(value),
+                "{}",
+                analyse.analysis_content
+            );
+        }
+        assert!(!analyse.analysis_content.contains("onerom"));
     }
 
     /// A failed read back is reported and isn't passed to Create.

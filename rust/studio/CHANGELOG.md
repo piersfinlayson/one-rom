@@ -6,6 +6,7 @@
 - If One ROM loses power while it's being programmed it can be programmed again over USB. Previously it could be left running incomplete firmware.
 - An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update Studio if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
 - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+- Fix: Open in Create failed with firmware released after Studio's last known version.
 
 ## v0.2.9 - 2026-12-31
 

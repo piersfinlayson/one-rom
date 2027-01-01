@@ -41,7 +41,7 @@ pub use image::{num_excess_addr_lines, requires_half_select_cs1};
 pub use meta::{Metadata, PAD_METADATA_BYTE};
 use onerom_config::mcu::{Family, Variant};
 pub use recover::{
-    ChipData, RecoverError, RecoveredConfig, RecoveryProblem, SlotName, check_known, recover_config,
+    ChipData, RecoverError, RecoveredConfig, RecoveryProblem, SlotName, recover_config,
 };
 pub use srec::{SrecError, decode_srec, encode_srec};
 pub use transform::{

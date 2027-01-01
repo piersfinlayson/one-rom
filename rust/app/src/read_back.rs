@@ -25,7 +25,7 @@ use onerom_fw_parser::{
 };
 use onerom_gen::{
     Builder, ChipSetConfig, Config, Error as GenError, FileData, FlashChips, RecoverError,
-    RecoveryProblem, UnscrambleError, check_known, recover_config, unscramble_slot,
+    RecoveryProblem, UnscrambleError, recover_config, unscramble_slot,
 };
 use onerom_metadata::{FIRMWARE_RELEASE, FlashRegions, MIN_SCHEMA_VERSION, OneromMetadataHeader};
 
@@ -343,16 +343,9 @@ fn readable<E>(
     if version < MIN_SCHEMA_VERSION {
         return Err(ReadBackError::TooOld { version });
     }
-    let release = FirmwareVersion::new(version.major(), version.minor(), version.patch(), 0);
-    if release > FIRMWARE_RELEASE
-        || schema.is_some_and(|onerom| !onerom.newer_generations().is_empty())
-    {
-        return Err(ReadBackError::FirmwareTooNew { version });
-    }
     let metadata = schema
         .and_then(OneRom::metadata)
         .ok_or(ReadBackError::Unparsed)?;
-    check_known(metadata).map_err(|_| ReadBackError::FirmwareTooNew { version })?;
     Ok((version, metadata))
 }
 
@@ -540,14 +533,29 @@ impl ReadBack {
     }
 
     /// `problem`'s subject, for example `Slot 3's chip-select settings` or
-    /// `The system plugin's vreg override`.
+    /// `The system plugin's vreg setting`.
     pub fn problem_subject(&self, problem: &RecoveryProblem) -> String {
         match problem {
             RecoveryProblem::ChipSelect { set } => {
                 format!("{}'s chip-select settings", self.place(*set))
             }
             RecoveryProblem::Override { set, name } => {
-                format!("{}'s {name} override", self.place(*set))
+                format!("{}'s {name} setting", self.place(*set))
+            }
+            RecoveryProblem::Newer { set, name } => {
+                let name = name.map(|name| format!("{name} ")).unwrap_or_default();
+                match set {
+                    Some(set) => {
+                        let place = self.place(*set);
+                        let (first, rest) = place.split_at(1);
+                        let first = first.to_ascii_lowercase();
+                        format!("An unrecognised {name}setting for {first}{rest}")
+                    }
+                    None => format!("An unrecognised global {name}setting"),
+                }
+            }
+            RecoveryProblem::NewerMetadata => {
+                format!("Any settings added since v{FIRMWARE_RELEASE}")
             }
             _ => problem.to_string(),
         }

@@ -25,9 +25,11 @@ In detail:
   - Fix: a running One ROM wasn't stopped before its flash was erased if it was in limp mode or its firmware wasn't recognised.
   - Fix: `update` and `save` now display "Update onerom" when One ROM's firmware is too new for the CLI. Previously the error was that it didn't have One ROM firmware.
   - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+  - Fix: `save`, `update` and `clone` failed with firmware released after the CLI's last known version.
 - Studio:
   - An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update Studio if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
   - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+  - Fix: Open in Create failed with firmware released after Studio's last known version.
 - Plugins:
   - USB 0.3.6
     - A running One ROM's firmware, metadata and system plugin can no longer be erased. Previously they could be, bricking One ROM.

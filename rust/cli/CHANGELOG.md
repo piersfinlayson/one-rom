@@ -10,6 +10,7 @@
 - Fix: a running One ROM wasn't stopped before its flash was erased if it was in limp mode or its firmware wasn't recognised.
 - Fix: `update` and `save` now display "Update onerom" when One ROM's firmware is too new for the CLI. Previously the error was that it didn't have One ROM firmware.
 - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+- Fix: `save`, `update` and `clone` failed with firmware released after the CLI's last known version.
 
 ## v0.7.5 - 2026-12-31
 

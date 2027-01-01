@@ -19,7 +19,7 @@ use onerom_config::hw::{Board, BoardSize, Model};
 use onerom_config::mcu::{Family, RP235X_BASE_FLASH, RP235X_BASE_SRAM, Variant};
 use onerom_fw_parser::readers::MemoryReader;
 use onerom_fw_parser::{ParsedDevice, Parser, SDRR_INFO_FW_OFFSET, SlotReadError};
-use onerom_gen::{Builder, ConfigOverrides, FileData};
+use onerom_gen::{Builder, ConfigOverrides, FileData, RecoverError, SlotName, UnscrambleError};
 use onerom_metadata::{
     FIRMWARE_RELEASE, FLASH_CS0_BASE_ADDR, FirmwareType, FlashRegions, MaybeKnown,
     ONEROM_FAMILY_MAGIC, ONEROM_INFO_BUILD_DATE_OFFSET, ONEROM_INFO_FIRMWARE_TYPE_OFFSET,
@@ -321,10 +321,10 @@ fn the_reserved_region_is_kept_from_firmware_that_has_it() {
     }
 }
 
-/// Firmware newer than the parser reads, a release newer than this build's,
-/// and a newer structure generation each fail with the firmware's version.
+/// Firmware newer than this build can be read. Firmware newer than the parser
+/// reads fails with its version.
 #[test]
-fn newer_firmware_fails_with_its_version() {
+fn newer_firmware_is_read_back() {
     for version in VERSIONS {
         newer_firmware_than(version);
     }
@@ -357,30 +357,39 @@ fn newer_firmware_than(version: FirmwareVersion) {
         ONEROM_INFO_MINOR_VERSION_OFFSET,
         &10u16.to_le_bytes(),
     );
-    for (image, version) in [
-        (next_release, next),
-        (next_generation, version),
-        (past_parser, FirmwareVersion::new(0, 10, 0, 0)),
-    ] {
-        let e = block_on(read_back_file(&image)).unwrap_err();
-        assert_eq!(e, ReadBackError::FirmwareTooNew { version });
-        let e = block_on(read_slot_roms_file(&image, 0)).unwrap_err();
-        assert_eq!(e, ReadBackError::FirmwareTooNew { version });
+    for (image, version) in [(next_release, next), (next_generation, version)] {
+        let read_back = block_on(read_back_file(&image)).unwrap();
+        assert_eq!(read_back.version, version);
+        assert_eq!(read_back.problems, []);
+        let roms = block_on(read_slot_roms_file(&image, 0)).unwrap();
+        assert_eq!(roms, [vec![0x5a; 8192]]);
     }
+
+    let version = FirmwareVersion::new(0, 10, 0, 0);
+    let e = block_on(read_back_file(&past_parser)).unwrap_err();
+    assert_eq!(e, ReadBackError::FirmwareTooNew { version });
+    let e = block_on(read_slot_roms_file(&past_parser, 0)).unwrap_err();
+    assert_eq!(e, ReadBackError::FirmwareTooNew { version });
 }
 
-/// An unrecognised value that config recovery reads fails with the firmware's
-/// version.
+/// A slot whose type is unrecognised can't be unscrambled, so it fails with
+/// the slot.
 #[test]
-fn an_unknown_value_fails_with_the_firmware_version() {
+fn an_unknown_slot_type_fails() {
     for version in VERSIONS {
         let image = with_metadata(image_2364(version), version, |metadata| {
             metadata.rom_slots[0].slot_type = MaybeKnown::Unknown(99);
         });
+        let error = UnscrambleError::UnknownSlotType(99);
         let e = block_on(read_back_file(&image)).unwrap_err();
-        assert_eq!(e, ReadBackError::FirmwareTooNew { version });
-        let e = block_on(read_slot_roms_file(&image, 0)).unwrap_err();
-        assert_eq!(e, ReadBackError::FirmwareTooNew { version });
+        assert_eq!(
+            e,
+            ReadBackError::Recover(RecoverError::Unscramble {
+                slot: SlotName::Rom(0),
+                error,
+            })
+        );
+        block_on(read_slot_roms_file(&image, 0)).unwrap_err();
     }
 }
 
