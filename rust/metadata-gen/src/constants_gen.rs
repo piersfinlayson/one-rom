@@ -9,8 +9,7 @@
 // number out in both places means a change to one flags nothing in the other.
 // Setting `ora_api` on the schema constant emits it here instead, so the
 // firmware, the plugin and the Rust crate all take it from the schema.  The
-// name is the schema's with an `ORA_` prefix, derived rather than given, so
-// either name can be found from the other.
+// name is the constant's `ora_name`, or `ORA_` plus its schema name.
 //
 // This header carries values.  The identifier space plugins use with the
 // metadata getters is a separate concern and lives in
@@ -24,9 +23,11 @@
 //
 // Each constant carries an `@since firmware X.Y.Z` line naming the release it
 // reached the plugin API in, as api.h does for every identifier.
+//
+// ORA_PLUGIN_API_VERSION is the last `[[plugin_api_versions]]` entry.
 
 use crate::c_gen::{bitfield_mask_value, bitfield_shift_value, format_const_value};
-use crate::schema::{ConstantValue, Schema};
+use crate::schema::{ConstantValue, ORA_PLUGIN_API_VERSION, Schema};
 
 const GUARD: &str = "ONEROM_CONSTANTS_H";
 
@@ -55,6 +56,16 @@ pub fn generate(schema: &Schema) -> String {
 
     out.push_str(&format!("#ifndef {GUARD}\n#define {GUARD}\n\n"));
     out.push_str("#include <stdint.h>\n\n");
+
+    // No cast, as the preprocessor and bindgen can't evaluate one
+    if let Some(newest) = schema.plugin_api_versions.last() {
+        out.push_str(&format!(
+            "// The plugin API version, used as api_version in a plugin's header.\n\
+             // @since firmware {}\n\
+             #define {ORA_PLUGIN_API_VERSION} {}\n\n",
+            newest.first_release, newest.version
+        ));
+    }
 
     for constant in schema.ora_constants() {
         if let Some(comment) = constant.plugin_documentation() {

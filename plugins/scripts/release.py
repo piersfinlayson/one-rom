@@ -26,7 +26,7 @@ TOP_MANIFEST_URL        = f"{IMAGES_BASE_URL}/plugins.json"
 
 # Plugin header constants
 PLUGIN_MAGIC            = 0x2041524F
-KNOWN_API_VERSIONS      = {1}
+KNOWN_API_VERSIONS      = {2}
 PLUGIN_HEADER_SIZE      = 256
 
 # Plugin type enum mapping

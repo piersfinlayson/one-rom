@@ -2186,24 +2186,6 @@ impl Emulator {
 
     // ── Memory, peripherals and interrupts ───────────────────────────────────
 
-    /// `ORA_ID_ALLOC`, returning the allocation as an address rather than a
-    /// pointer.
-    ///
-    /// The call always returns 0 (NULL), so there is nothing for a caller to
-    /// dereference.  An address keeps that visible and keeps the wrapper safe.
-    pub fn alloc(&self, size: usize) -> usize {
-        let p = plugin_call!(ffi::api_id_t_ORA_ID_ALLOC, ffi::ora_alloc_fn_t, size);
-        p as usize
-    }
-
-    /// `ORA_ID_GET_FREE_MEM`.
-    pub fn get_free_mem(&self) -> usize {
-        plugin_call!(
-            ffi::api_id_t_ORA_ID_GET_FREE_MEM,
-            ffi::ora_get_free_mem_fn_t
-        )
-    }
-
     /// `ORA_ID_GET_PEER_DATA`, as the plugin [`Self::set_calling_plugin`]
     /// last set, returning the result and the block's words up to its size.
     /// The words are empty unless the result is `Ok`.
@@ -2392,26 +2374,6 @@ impl Emulator {
         plugin_call!(ffi::api_id_t_ORA_ID_SETUP_ADC, ffi::ora_setup_adc_fn_t)
     }
 
-    /// `ORA_ID_ENABLE_IRQ`.
-    pub fn enable_irq(&self, irq: ffi::ora_irq_t, enable: bool) {
-        plugin_call!(
-            ffi::api_id_t_ORA_ID_ENABLE_IRQ,
-            ffi::ora_enable_irq_fn_t,
-            irq,
-            u8::from(enable)
-        )
-    }
-
-    /// `ORA_ID_REGISTER_IRQ`.  A `None` handler deregisters.
-    pub fn register_irq(&self, irq: ffi::ora_irq_t, handler: ffi::ora_irq_handler_t) {
-        plugin_call!(
-            ffi::api_id_t_ORA_ID_REGISTER_IRQ,
-            ffi::ora_register_irq_fn_t,
-            irq,
-            handler
-        )
-    }
-
     // ── Pins ─────────────────────────────────────────────────────────────────
 
     /// `ORA_ID_IS_PIN_OUTPUT`: 1 if the pin drives, 0 if it does not, 0xFF if
@@ -2528,17 +2490,6 @@ impl Emulator {
             ffi::ora_reboot_fn_t,
             req as *const ffi::ora_reboot_request_t
         ))
-    }
-
-    /// `ORA_ID_REBOOT_BOOTSEL`.
-    ///
-    /// On a device this never returns.  In a test build it returns after
-    /// scheduling the reboot.
-    pub fn reboot_bootsel(&self) {
-        plugin_call!(
-            ffi::api_id_t_ORA_ID_REBOOT_BOOTSEL,
-            ffi::ora_reboot_bootsel_fn_t
-        );
     }
 
     /// `ORA_ID_REBOOT` with a NULL request.

@@ -8,16 +8,17 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use onerom_app::{ReadBack, ReadBackError, RecoveryProblem, known_board_size};
-use onerom_fw_parser::{ParsedDevice, Parser, Reader};
+use onerom_fw_parser::{OneRom, ParsedDevice, Parser, Reader};
 use onerom_gen::{Config, INLINE_BASE64};
 use picoboot::{Picoboot, Reader as PicobootReader};
 
+use crate::error::clone_destination_warning;
 use crate::usb::{FLASH_BASE, RAM_BASE, READ_CHUNK_BYTES, get_picoboot, read_board_size};
 use crate::{Device, Error};
 
 /// Reads `device` back into the config that builds it.
 pub async fn read_back(device: &Device) -> Result<ReadBack, Error> {
-    let parsed = parsed(device)?;
+    let parsed = require_onerom(device).await?;
     let mut reader = reader(device).await?;
     onerom_app::read_back(parsed, &mut reader, known_board_size(device.board_size()))
         .await
@@ -27,7 +28,7 @@ pub async fn read_back(device: &Device) -> Result<ReadBack, Error> {
 /// Reads the ROMs in `device`'s ROM slot `slot`, numbered from 0 without
 /// plugins. Only that slot is read.
 pub async fn read_slot_roms(device: &Device, slot: usize) -> Result<Vec<Vec<u8>>, Error> {
-    let parsed = parsed(device)?;
+    let parsed = require_onerom(device).await?;
     let mut reader = reader(device).await?;
     onerom_app::read_slot_roms(parsed, &mut reader, slot)
         .await
@@ -115,10 +116,50 @@ pub fn problem_error(read_back: &ReadBack, problem: &RecoveryProblem) -> Error {
     Error::NotRecognised(format!("{subject} {verb} recognised"))
 }
 
-fn parsed(device: &Device) -> Result<&ParsedDevice, Error> {
-    device
-        .onerom()
-        .ok_or_else(|| device_read_back_error(ReadBackError::<String>::FlashNotOneRom))
+/// Returns `device`'s One ROM firmware.
+///
+/// Fails with a different error if the firmware is too new than if there isn't
+/// any.
+pub async fn require_onerom(device: &Device) -> Result<&ParsedDevice, Error> {
+    if let Some(parsed) = device.onerom() {
+        return Ok(parsed);
+    }
+    if device.firmware.is_some() {
+        return Err(device_read_back_error(
+            ReadBackError::<String>::FlashNotOneRom,
+        ));
+    }
+    let mut reader = reader(device).await?;
+    let parsed = Parser::with_base_flash_address(&mut reader, FLASH_BASE, RAM_BASE)
+        .parse_device()
+        .await;
+    Err(unrecognised_error(&parsed))
+}
+
+/// Fails if the destination's firmware is too new to read its instance name and
+/// USB serial override. `force` displays a warning instead.
+#[allow(clippy::wildcard_enum_match_arm)]
+pub async fn check_clone_destination(device: &Device, force: bool) -> Result<(), Error> {
+    match require_onerom(device).await {
+        Err(Error::FirmwareTooNew { version, .. }) if force => {
+            eprintln!("{}", clone_destination_warning(version));
+            Ok(())
+        }
+        Err(Error::FirmwareTooNew { version, .. }) => {
+            Err(Error::CloneDestinationTooNew { version })
+        }
+        Ok(_) | Err(Error::ReadBack { .. }) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The error for firmware the scan didn't recognise.
+fn unrecognised_error(parsed: &ParsedDevice) -> Error {
+    let newer = parsed.as_schema().and_then(OneRom::newer_version);
+    device_read_back_error::<String>(match newer {
+        Some(version) => ReadBackError::FirmwareTooNew { version },
+        None => ReadBackError::FlashNotOneRom,
+    })
 }
 
 async fn reader(device: &Device) -> Result<ChunkedReader, Error> {
@@ -150,8 +191,59 @@ impl Reader for ChunkedReader {
 #[cfg(test)]
 mod tests {
     use onerom_config::fw::FirmwareVersion;
+    use onerom_fw_parser::readers::MemoryReader;
+    use onerom_metadata::{
+        FirmwareType, ONEROM_FAMILY_MAGIC, ONEROM_INFO_BUILD_DATE_OFFSET,
+        ONEROM_INFO_FIRMWARE_TYPE_OFFSET, ONEROM_INFO_MAGIC_OFFSET,
+        ONEROM_INFO_MINOR_VERSION_OFFSET, ONEROM_INFO_OFFSET, ONEROM_INFO_VERSION,
+        ONEROM_INFO_VERSION_OFFSET,
+    };
 
     use super::*;
+
+    /// Flash with v0.10.0 firmware, which is too new to parse.
+    fn newer_firmware() -> Vec<u8> {
+        let mut newer = vec![0; 0x1000];
+        let header = &mut newer[ONEROM_INFO_OFFSET as usize..];
+        let mut put = |offset: usize, bytes: &[u8]| {
+            header[offset..offset + bytes.len()].copy_from_slice(bytes);
+        };
+        put(ONEROM_INFO_MAGIC_OFFSET, ONEROM_FAMILY_MAGIC.as_bytes());
+        put(ONEROM_INFO_MINOR_VERSION_OFFSET, &10u16.to_le_bytes());
+        put(
+            ONEROM_INFO_BUILD_DATE_OFFSET,
+            &(FLASH_BASE + 0x800).to_le_bytes(),
+        );
+        put(
+            ONEROM_INFO_VERSION_OFFSET,
+            &ONEROM_INFO_VERSION.to_le_bytes(),
+        );
+        let one_rom = FirmwareType::FirmwareTypeOneRom as u16;
+        put(ONEROM_INFO_FIRMWARE_TYPE_OFFSET, &one_rom.to_le_bytes());
+        newer
+    }
+
+    #[tokio::test]
+    async fn unrecognised_firmware_is_reported_as_newer_or_missing() {
+        let newer = newer_firmware();
+
+        let error = async |image: Vec<u8>| {
+            let mut reader = MemoryReader::new(image, FLASH_BASE);
+            let parsed = Parser::with_base_flash_address(&mut reader, FLASH_BASE, RAM_BASE)
+                .parse_device()
+                .await;
+            unrecognised_error(&parsed)
+        };
+
+        let e = error(newer).await;
+        let expected = FirmwareVersion::new(0, 10, 0, 0);
+        assert!(
+            matches!(&e, Error::FirmwareTooNew { version, .. } if *version == expected),
+            "{e:?}"
+        );
+        let e = error(vec![0xff; 0x1000]).await;
+        assert!(matches!(e, Error::ReadBack { .. }), "{e:?}");
+    }
 
     /// Firmware newer than this build supports is reported with what was read
     /// as the subject and the firmware's version.
@@ -167,6 +259,49 @@ mod tests {
                 matches!(&e, Error::FirmwareTooNew { what, version: v } if what == subject && *v == version),
                 "{e:?}"
             );
+        }
+    }
+
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn clone_onto_newer_firmware_needs_force() {
+        use airfrog_client::Airfrog;
+        use onerom_app::{FlashPlan, SECTOR_SIZE};
+        use picoboot::{PICOBOOT_PID_RP2350, PICOBOOT_VID};
+
+        use crate::device::Link;
+        use crate::usb::flash_program;
+
+        let newer: [u8; SECTOR_SIZE as usize] = newer_firmware().try_into().unwrap();
+        let blank = [0xff; SECTOR_SIZE as usize];
+        let expected = FirmwareVersion::new(0, 10, 0, 0);
+        for (flash, refused) in [(newer, Some(expected)), (blank, None)] {
+            let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+                target: airfrog_fake::Target::rp2350_boot_rom(),
+                ..airfrog_fake::Config::default()
+            });
+            let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+            let device = Device::new(
+                PICOBOOT_VID,
+                PICOBOOT_PID_RP2350,
+                None,
+                Link::Airfrog(airfrog),
+            );
+            flash_program(&device, &FlashPlan::sector(FLASH_BASE, &flash))
+                .await
+                .unwrap();
+
+            let result = check_clone_destination(&device, false).await;
+            let reported = match &result {
+                Err(Error::CloneDestinationTooNew { version }) => Some(*version),
+                _ => None,
+            };
+            assert_eq!(reported, refused, "{result:?}");
+            assert_eq!(result.is_ok(), refused.is_none(), "{result:?}");
+            let forced = check_clone_destination(&device, true).await;
+            assert!(forced.is_ok(), "{forced:?}");
+            drop(device);
+            fake.finish();
         }
     }
 }

@@ -554,6 +554,7 @@ async fn config_plugin_withdrawn_for_this_firmware_is_rejected() {
         from,
         fw: got,
         ref newest_compatible,
+        last_firmware,
     } = err
     else {
         panic!("expected IncompatibleNewer, got {err:?}");
@@ -563,6 +564,8 @@ async fn config_plugin_withdrawn_for_this_firmware_is_rejected() {
     assert_eq!(version, PluginVersion::new(0, 1, 2, 0));
     assert_eq!(from, fw("0.7.0"));
     assert_eq!(got, fw("0.7.0"));
+    assert_eq!(last_firmware, None);
+    assert!(!fetch.was_requested(FIRMWARE_RELEASES));
 
     // The way out: the newest release that does support this firmware, and the
     // URL a config has to be pointed at to use it.
@@ -615,6 +618,210 @@ async fn config_plugin_with_no_way_out_says_so() {
         err.to_string().contains("no version of this plugin"),
         "message should say there is no way out: {err}"
     );
+}
+
+/// A `releases.json` body. Releases are `(version, api_version, min_fw_version)`,
+/// newest first.
+fn releases_json_api(sha: &str, releases: &[(&str, u32, &str)]) -> Vec<u8> {
+    let releases: Vec<_> = releases
+        .iter()
+        .map(|(version, api_version, min_fw)| {
+            serde_json::json!({
+                "version": version,
+                "path": format!("v{version}"),
+                "filename": "plugin.bin",
+                "sha256": sha,
+                "api_version": api_version,
+                "plugin_type": "system_plugin",
+                "min_fw_version": min_fw
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "version": 1,
+        "display_name": "One ROM USB",
+        "description": "A test plugin",
+        "releases": releases
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// The firmware release list, including a field this crate doesn't read.
+fn firmware_releases(versions: &[&str]) -> Vec<u8> {
+    let releases: Vec<_> = versions
+        .iter()
+        .map(|version| serde_json::json!({ "version": version, "boards": [] }))
+        .collect();
+    serde_json::json!({ "version": 1, "latest": versions[0], "releases": releases })
+        .to_string()
+        .into_bytes()
+}
+
+const FIRMWARE_RELEASES: &str = "https://images.onerom.org/releases.json";
+
+/// The error from resolving the USB plugin for firmware `version`.
+async fn usb_error(fetch: &MockFetch, version: &str) -> PluginError {
+    let specs = parse_plugins(&["system/usb".to_string()]).unwrap();
+    match resolve_plugins(&specs, &fw(version), fetch).await {
+        Err(Error::Plugin(error)) => error,
+        other => panic!("expected a plugin error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_release_with_the_firmwares_api_version_is_selected() {
+    let bin = |minor| header(0, (0, minor, 0, 0));
+    let manifest =
+        |sha: &str| releases_json_api(sha, &[("0.4.0", 2, "0.9.0"), ("0.3.0", 1, "0.7.0")]);
+    for (firmware, minor) in [("0.8.2", 3), ("0.9.0", 4)] {
+        let bin = bin(minor);
+        let fetch = MockFetch::new()
+            .with(
+                &format!("{BASE}/system/usb/releases.json"),
+                manifest(&sha_hex(&bin)),
+            )
+            .with(&usb_binary_url(&format!("0.{minor}.0")), bin);
+        let specs = parse_plugins(&["system/usb".to_string()]).unwrap();
+        let resolved = resolve_plugins(&specs, &fw(firmware), &fetch)
+            .await
+            .unwrap();
+        assert_eq!(
+            resolved[0].version,
+            PluginVersion::new(0, minor, 0, 0),
+            "{firmware}"
+        );
+        assert!(!fetch.was_requested(FIRMWARE_RELEASES), "{firmware}");
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_without_a_compatible_release_has_its_last_firmware() {
+    let fetch = MockFetch::new()
+        .with(
+            &format!("{BASE}/system/usb/releases.json"),
+            releases_json_api("", &[("0.3.0", 1, "0.7.0")]),
+        )
+        .with(
+            FIRMWARE_RELEASES,
+            firmware_releases(&["0.9.0", "0.8.1", "0.8.2", "0.6.0"]),
+        );
+    let error = usb_error(&fetch, "0.9.0").await;
+    let PluginError::IncompatibleNewer {
+        from,
+        newest_compatible: None,
+        last_firmware,
+        ..
+    } = &error
+    else {
+        panic!("expected IncompatibleNewer, got {error:?}");
+    };
+    assert_eq!(*from, fw("0.9.0"));
+    assert_eq!(*last_firmware, Some(fw("0.8.2")));
+    assert!(error.to_string().contains("0.8.2"), "{error}");
+}
+
+#[tokio::test]
+async fn the_last_firmware_is_left_out_where_it_isnt_known() {
+    let plugin = || {
+        MockFetch::new().with(
+            &format!("{BASE}/system/usb/releases.json"),
+            releases_json_api("", &[("0.3.0", 1, "0.7.0")]),
+        )
+    };
+    for fetch in [
+        plugin(),
+        plugin().with(FIRMWARE_RELEASES, b"not JSON".to_vec()),
+        plugin().with(FIRMWARE_RELEASES, firmware_releases(&["0.9.0", "0.6.9"])),
+    ] {
+        let error = usb_error(&fetch, "0.9.0").await;
+        assert!(
+            matches!(
+                error,
+                PluginError::IncompatibleNewer {
+                    last_firmware: None,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_last_firmware_is_before_the_selected_firmware() {
+    let releases = serde_json::json!({
+        "version": 1,
+        "display_name": "One ROM USB",
+        "description": "A test plugin",
+        "releases": [
+            {
+                "version": "0.2.0", "path": "v0.2.0", "filename": "plugin.bin", "sha256": "",
+                "api_version": 1, "min_fw_version": "0.8.0"
+            },
+            {
+                "version": "0.1.0", "path": "v0.1.0", "filename": "plugin.bin", "sha256": "",
+                "api_version": 1, "min_fw_version": "0.6.9", "incompatible_from": "0.7.0"
+            }
+        ]
+    });
+    let fetch = MockFetch::new()
+        .with(
+            &format!("{BASE}/system/usb/releases.json"),
+            releases.to_string().into_bytes(),
+        )
+        .with(
+            FIRMWARE_RELEASES,
+            firmware_releases(&["0.8.2", "0.7.1", "0.7.0", "0.6.9", "0.6.10", "0.6.8"]),
+        );
+    let specs = parse_plugins(&["system/usb,version=0.1.0".to_string()]).unwrap();
+    let error = resolve_plugins(&specs, &fw("0.7.1"), &fetch).await;
+    let Err(Error::Plugin(PluginError::IncompatibleNewer { last_firmware, .. })) = error else {
+        panic!("expected IncompatibleNewer, got {error:?}");
+    };
+    assert_eq!(last_firmware, Some(fw("0.6.10")));
+}
+
+#[tokio::test]
+async fn a_release_with_an_unknown_api_version_isnt_selected() {
+    let bin = header(0, (0, 4, 0, 0));
+    let manifest = |releases: &[(&str, u32, &str)]| {
+        MockFetch::new()
+            .with(
+                &format!("{BASE}/system/usb/releases.json"),
+                releases_json_api(&sha_hex(&bin), releases),
+            )
+            .with(&usb_binary_url("0.4.0"), bin.clone())
+    };
+    let fetch = manifest(&[("0.5.0", 3, "0.9.0"), ("0.4.0", 2, "0.9.0")]);
+    let specs = parse_plugins(&["system/usb".to_string()]).unwrap();
+    let resolved = resolve_plugins(&specs, &fw("0.9.0"), &fetch).await.unwrap();
+    assert_eq!(resolved[0].version, PluginVersion::new(0, 4, 0, 0));
+
+    let fetch = manifest(&[("0.5.0", 3, "0.9.0")]);
+    let error = usb_error(&fetch, "0.9.0").await;
+    assert!(
+        matches!(
+            &error,
+            PluginError::UnknownApiVersion { api_version: 3, .. }
+        ),
+        "{error:?}"
+    );
+    assert!(!fetch.was_requested(FIRMWARE_RELEASES));
+}
+
+#[tokio::test]
+async fn firmware_before_a_plugins_api_version_is_too_old() {
+    let fetch = MockFetch::new().with(
+        &format!("{BASE}/system/usb/releases.json"),
+        releases_json_api("", &[("0.4.0", 2, "0.8.0")]),
+    );
+    let error = usb_error(&fetch, "0.8.2").await;
+    assert!(
+        matches!(&error, PluginError::Incompatible { min_fw, .. } if *min_fw == fw("0.9.0")),
+        "{error:?}"
+    );
+    assert!(!fetch.was_requested(FIRMWARE_RELEASES));
 }
 
 #[tokio::test]

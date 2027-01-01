@@ -216,15 +216,3 @@ pub fn test_reboot_bootrom_fails(emu: &Emulator) -> Result<(), String> {
     );
     finish(errors)
 }
-
-/// The deprecated `ora_reboot_bootsel` reboots into the bootloader after 10ms.
-pub fn test_reboot_bootsel(emu: &Emulator) -> Result<(), String> {
-    emu.rom_reboot();
-    emu.reboot_bootsel();
-    let want = Some((true, 10));
-    let got = emu.rom_reboot();
-    if got != want {
-        return Err(format!("expected bootrom reboot {want:?}, got {got:?}"));
-    }
-    Ok(())
-}

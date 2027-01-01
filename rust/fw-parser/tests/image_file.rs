@@ -19,17 +19,22 @@ use onerom_fw_parser::{
 };
 use onerom_gen::{Builder, FileData, FlashChips};
 use onerom_metadata::{
-    FLASH_CS0_BASE_ADDR, FirmwareType, METADATA_BASE, ONEROM_FAMILY_MAGIC,
+    FLASH_CS0_BASE_ADDR, FirmwareType, FlashRegions, ONEROM_FAMILY_MAGIC,
     ONEROM_INFO_FIRMWARE_TYPE_OFFSET as TYPE_OFF, ONEROM_INFO_METADATA_OFFSET as METADATA_OFF,
-    ONEROM_INFO_VERSION, ONEROM_INFO_VERSION_OFFSET as VERSION_OFF,
+    ONEROM_INFO_VERSION, ONEROM_INFO_VERSION_OFFSET as VERSION_OFF, plugin_api_version,
 };
 
 const RP235X_FLASH_BASE: u32 = FLASH_CS0_BASE_ADDR;
 const RP235X_RAM_BASE: u32 = 0x2008_0000;
 
-/// The length of the firmware and metadata regions, which the ROM data
-/// follows.
+/// Where ROM data starts before v0.9.0
 const ROM_DATA_OFFSET: usize = 0x1_0000;
+
+/// Firmware before and after the flash layout changed
+const VERSIONS: [FirmwareVersion; 2] = [
+    FirmwareVersion::new(0, 8, 0, 0),
+    FirmwareVersion::new(0, 9, 0, 0),
+];
 
 const KB: usize = 1024;
 const MB: usize = 1024 * KB;
@@ -56,10 +61,14 @@ fn first() -> core::ops::Range<u32> {
 // Schema images
 // ---------------------------------------------------------------------------
 
-/// A v0.8.0 image file for a `size` Fire32B with a single-chip set of each
+/// A `version` image file for a `size` Fire32B with a single-chip set of each
 /// `chip_types` entry, parsed. Returns the device and the file's length.
-fn schema_file(size: BoardSize, chip_types: &[&str]) -> (ParsedDevice, usize) {
-    let (image, rom_data) = schema_regions(size, chip_types);
+fn schema_file(
+    version: FirmwareVersion,
+    size: BoardSize,
+    chip_types: &[&str],
+) -> (ParsedDevice, usize) {
+    let (image, rom_data) = schema_regions(version, size, chip_types);
     let len = image.len() + rom_data.len();
     let mut reader = MemoryReader::new(image, RP235X_FLASH_BASE);
     let device = block_on(
@@ -77,16 +86,18 @@ fn schema_file(size: BoardSize, chip_types: &[&str]) -> (ParsedDevice, usize) {
 }
 
 /// The image file [`schema_file`] parses, as its bytes.
-fn schema_file_bytes(size: BoardSize, chip_types: &[&str]) -> Vec<u8> {
-    let (mut image, rom_data) = schema_regions(size, chip_types);
+fn schema_file_bytes(version: FirmwareVersion, size: BoardSize, chip_types: &[&str]) -> Vec<u8> {
+    let (mut image, rom_data) = schema_regions(version, size, chip_types);
     image.extend(rom_data);
     image
 }
 
-/// The firmware and metadata regions of [`schema_file`]'s image, then its ROM
-/// data.
-fn schema_regions(size: BoardSize, chip_types: &[&str]) -> (Vec<u8>, Vec<u8>) {
-    let version = FirmwareVersion::new(0, 8, 0, 0);
+/// [`schema_file`]'s image, split where its ROM data starts.
+fn schema_regions(
+    version: FirmwareVersion,
+    size: BoardSize,
+    chip_types: &[&str],
+) -> (Vec<u8>, Vec<u8>) {
     let sets: Vec<String> = chip_types
         .iter()
         .enumerate()
@@ -104,7 +115,7 @@ fn schema_regions(size: BoardSize, chip_types: &[&str]) -> (Vec<u8>, Vec<u8>) {
     for (n, chip_type) in chip_types.iter().enumerate() {
         let data = match *chip_type {
             "27C040" => vec![0xAA; 512 * KB],
-            "system_plugin" | "user_plugin" => plugin_image(),
+            "system_plugin" | "user_plugin" => plugin_image(version),
             other => panic!("no image for {other}"),
         };
         builder.add_file(FileData::new(n, data)).unwrap();
@@ -119,63 +130,78 @@ fn schema_regions(size: BoardSize, chip_types: &[&str]) -> (Vec<u8>, Vec<u8>) {
     .unwrap()
     .with_board_size(size);
     let (metadata, rom_data) = builder.build(props).unwrap();
+    (firmware_and_metadata(version, &metadata), rom_data)
+}
 
-    // Firmware stands in as a bare onerom_info_t pointing at the metadata.
-    let mut image = vec![0u8; ROM_DATA_OFFSET];
+/// An image without ROM data. The firmware is only an onerom_info_t.
+fn firmware_and_metadata(version: FirmwareVersion, metadata: &[u8]) -> Vec<u8> {
+    let regions = FlashRegions::new(version);
+    let mut image = vec![0u8; regions.slots_start as usize];
     let base = SDRR_INFO_FW_OFFSET as usize;
     let mut put = |offset: usize, bytes: &[u8]| {
         image[base + offset..base + offset + bytes.len()].copy_from_slice(bytes);
     };
     put(0, ONEROM_FAMILY_MAGIC.as_bytes());
-    put(6, &8u16.to_le_bytes()); // minor version
+    put(6, &version.minor().to_le_bytes());
     // build_date, into the zeroed tail of the header's page
     put(12, &(RP235X_FLASH_BASE + 0x300).to_le_bytes());
-    put(METADATA_OFF, &METADATA_BASE.to_le_bytes());
+    let metadata_offset = regions.metadata.start;
+    put(
+        METADATA_OFF,
+        &(RP235X_FLASH_BASE + metadata_offset).to_le_bytes(),
+    );
     put(VERSION_OFF, &ONEROM_INFO_VERSION.to_le_bytes());
     put(
         TYPE_OFF,
         &(FirmwareType::FirmwareTypeOneRom as u16).to_le_bytes(),
     );
-    let metadata_offset = (METADATA_BASE - RP235X_FLASH_BASE) as usize;
-    image[metadata_offset..metadata_offset + metadata.len()].copy_from_slice(&metadata);
-    (image, rom_data)
+    let metadata_offset = metadata_offset as usize;
+    image[metadata_offset..metadata_offset + metadata.len()].copy_from_slice(metadata);
+    image
 }
 
-/// A plugin image the builder accepts.
-fn plugin_image() -> Vec<u8> {
+/// A valid plugin for firmware `version`.
+fn plugin_image(version: FirmwareVersion) -> Vec<u8> {
     let mut image = vec![0u8; 256];
     image[0..4].copy_from_slice(b"ORA ");
-    image[4..8].copy_from_slice(&1u32.to_le_bytes());
+    image[4..8].copy_from_slice(&plugin_api_version(version).unwrap().to_le_bytes());
     image
 }
 
 #[test]
 fn a_first_chip_image_passes() {
-    let (device, len) = schema_file(BoardSize::M, &["27C040"; 3]);
-    assert_eq!(device.check_image_file(len, first()), Ok(()));
+    for version in VERSIONS {
+        let (device, len) = schema_file(version, BoardSize::M, &["27C040"; 3]);
+        assert_eq!(device.check_image_file(len, first()), Ok(()), "{version}");
+    }
 }
 
 /// Three 512KB sets fill the first chip, so a fourth is on the second.
 #[test]
 fn an_image_using_the_second_chip_passes() {
-    let (device, len) = schema_file(BoardSize::L, &["27C040"; 4]);
-    assert_eq!(len, 2 * MB + 512 * KB);
-    assert_eq!(device.check_image_file(len, first()), Ok(()));
+    for version in VERSIONS {
+        let (device, len) = schema_file(version, BoardSize::L, &["27C040"; 4]);
+        assert_eq!(len, 2 * MB + 512 * KB, "{version}");
+        assert_eq!(device.check_image_file(len, first()), Ok(()), "{version}");
+    }
 }
 
 #[test]
 fn a_file_cut_short_of_a_slot_on_the_first_chip_is_refused() {
-    let (device, len) = schema_file(BoardSize::M, &["27C040"; 3]);
-    assert_eq!(len, ROM_DATA_OFFSET + 3 * 512 * KB);
-    assert_eq!(
-        device.check_image_file(len - 1, first()),
-        Err(ImageFileError::TooShort { short_by: 1 })
-    );
+    for (version, rom_data) in VERSIONS.into_iter().zip([64 * KB, 128 * KB]) {
+        let (device, len) = schema_file(version, BoardSize::M, &["27C040"; 3]);
+        assert_eq!(len, rom_data + 3 * 512 * KB, "{version}");
+        assert_eq!(
+            device.check_image_file(len - 1, first()),
+            Err(ImageFileError::TooShort { short_by: 1 }),
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn a_file_cut_short_of_a_slot_on_the_second_chip_is_refused() {
-    let (device, len) = schema_file(BoardSize::L, &["27C040"; 4]);
+    let (device, len) = schema_file(VERSIONS[1], BoardSize::L, &["27C040"; 4]);
     for short in [len - 1, 2 * MB + 1, 2 * MB] {
         assert_eq!(
             device.check_image_file(short, first()),
@@ -191,16 +217,20 @@ fn a_file_cut_short_of_a_slot_on_the_second_chip_is_refused() {
 /// slots.
 #[test]
 fn a_file_must_hold_the_slot_that_ends_last() {
-    let (device, len) = schema_file(BoardSize::M, &["system_plugin", "user_plugin", "27C040"]);
-    assert_eq!(
-        device.check_image_file(len - 1, first()),
-        Err(ImageFileError::TooShort { short_by: 1 })
-    );
+    for version in VERSIONS {
+        let types = ["system_plugin", "user_plugin", "27C040"];
+        let (device, len) = schema_file(version, BoardSize::M, &types);
+        assert_eq!(
+            device.check_image_file(len - 1, first()),
+            Err(ImageFileError::TooShort { short_by: 1 }),
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn a_file_longer_than_the_first_chip_needs_a_slot_on_the_second() {
-    let (device, _) = schema_file(BoardSize::M, &["27C040"; 3]);
+    let (device, _) = schema_file(VERSIONS[1], BoardSize::M, &["27C040"; 3]);
     assert_eq!(
         device.check_image_file(2 * MB + 4 * KB, first()),
         Err(ImageFileError::TooLong {
@@ -223,26 +253,74 @@ fn slot_addresses(device: &ParsedDevice) -> Vec<Option<u32>> {
 
 #[test]
 fn an_image_file_on_the_first_chip_parses() {
-    let file = schema_file_bytes(BoardSize::M, &["27C040"; 3]);
+    for (version, slots) in VERSIONS.into_iter().zip([
+        [0x1001_0000, 0x1009_0000, 0x1011_0000],
+        [0x1002_0000, 0x100a_0000, 0x1012_0000],
+    ]) {
+        let file = schema_file_bytes(version, BoardSize::M, &["27C040"; 3]);
+        let device = block_on(parse_image_file(&file, first()));
+        assert_eq!(slot_addresses(&device), slots.map(Some), "{version}");
+        assert_eq!(device.check_image_file(file.len(), first()), Ok(()));
+    }
+}
+
+#[test]
+fn the_whole_metadata_region_is_read() {
+    let version = VERSIONS[1];
+    // Standby slots without an image only use metadata
+    let build = |sets: usize| {
+        let sets: Vec<String> = (0..sets)
+            .map(|n| {
+                format!(
+                    r#"{{ "type": "single",
+                        "chips": [{{ "label": "{n:0>100}", "type": "2364", "cs1": "active_low" }}],
+                        "firmware_overrides": {{ "fire": {{ "standby": true }} }} }}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{ "version": 1, "description": "metadata", "chip_sets": [{}] }}"#,
+            sets.join(",")
+        );
+        let props = FirmwareProperties::new(
+            version,
+            Board::Fire24F,
+            Variant::RP2350,
+            ServeAlg::Default,
+            false,
+        )
+        .unwrap();
+        Builder::from_json(version, Family::Rp2350, &json)
+            .unwrap()
+            .build(props)
+            .ok()
+    };
+    let (sets, (metadata, rom_data)) = (1..=255)
+        .rev()
+        .find_map(|sets| Some((sets, build(sets)?)))
+        .unwrap();
+    // Unused metadata is 0xFF
+    assert!(metadata[16 * KB..].iter().any(|&b| b != 0xFF));
+
+    let mut file = firmware_and_metadata(version, &metadata);
+    file.extend(rom_data);
     let device = block_on(parse_image_file(&file, first()));
-    assert_eq!(
-        slot_addresses(&device),
-        [0x1001_0000, 0x1009_0000, 0x1011_0000].map(Some)
-    );
-    assert_eq!(device.check_image_file(file.len(), first()), Ok(()));
+    assert_eq!(slot_addresses(&device).len(), sets);
 }
 
 /// The part of the file past the first chip is the second chip.
 #[test]
 fn an_image_file_using_the_second_chip_parses() {
-    let file = schema_file_bytes(BoardSize::L, &["27C040"; 4]);
-    assert_eq!(file.len(), 2 * MB + 512 * KB);
-    let device = block_on(parse_image_file(&file, first()));
-    assert_eq!(
-        slot_addresses(&device),
-        [0x1001_0000, 0x1009_0000, 0x1011_0000, 0x1100_0000].map(Some)
-    );
-    assert_eq!(device.check_image_file(file.len(), first()), Ok(()));
+    for (version, slots) in VERSIONS.into_iter().zip([
+        [0x1001_0000, 0x1009_0000, 0x1011_0000, 0x1100_0000],
+        [0x1002_0000, 0x100a_0000, 0x1012_0000, 0x1100_0000],
+    ]) {
+        let file = schema_file_bytes(version, BoardSize::L, &["27C040"; 4]);
+        assert_eq!(file.len(), 2 * MB + 512 * KB, "{version}");
+        let device = block_on(parse_image_file(&file, first()));
+        assert_eq!(slot_addresses(&device), slots.map(Some), "{version}");
+        assert_eq!(device.check_image_file(file.len(), first()), Ok(()));
+    }
 }
 
 #[test]
@@ -379,8 +457,14 @@ fn an_image_requires_the_smallest_board_size_holding_it() {
         (BoardSize::L, 3, BoardSize::M),
         (BoardSize::L, 4, BoardSize::L),
     ] {
-        let (device, _) = schema_file(size, &vec!["27C040"; sets]);
-        assert_eq!(device.min_board_size(), Some(min), "{size} {sets}");
+        for version in VERSIONS {
+            let (device, _) = schema_file(version, size, &vec!["27C040"; sets]);
+            assert_eq!(
+                device.min_board_size(),
+                Some(min),
+                "{version} {size} {sets}"
+            );
+        }
     }
 }
 

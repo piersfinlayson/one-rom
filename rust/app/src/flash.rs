@@ -25,6 +25,9 @@ const PAGE_SIZE: usize = 256;
 /// touches the second. A run that stops part way leaves the first chip without
 /// firmware, so the One ROM stays in the bootloader. It never boots with
 /// metadata pointing at another image's data on the second chip.
+///
+/// The first chip's first sector contains the boot header and is written last. If
+/// programming is interrupted One ROM stays in the bootloader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlashPlan<'a> {
     steps: Vec<FlashStep<'a>>,
@@ -36,18 +39,12 @@ impl<'a> FlashPlan<'a> {
         let first = chips.first();
         let first_len = first.len();
         if image.len() <= first_len {
-            return Ok(Self {
-                steps: vec![
-                    FlashStep::Erase {
-                        addr: first.start,
-                        len: sectors(image.len()),
-                    },
-                    FlashStep::Write {
-                        addr: first.start,
-                        data: image,
-                    },
-                ],
-            });
+            let mut steps = vec![FlashStep::Erase {
+                addr: first.start,
+                len: sectors(image.len()),
+            }];
+            steps.extend(first_chip_writes(first.start, image));
+            return Ok(Self { steps });
         }
 
         let second = chips.second().ok_or(FlashPlanError::SecondChipRequired)?;
@@ -55,26 +52,22 @@ impl<'a> FlashPlan<'a> {
             return Err(FlashPlanError::TooLarge);
         }
         let (first_data, second_data) = image.split_at(first_len);
-        Ok(Self {
-            steps: vec![
-                FlashStep::Erase {
-                    addr: first.start,
-                    len: first.end - first.start,
-                },
-                FlashStep::Erase {
-                    addr: second.start,
-                    len: sectors(second_data.len()),
-                },
-                FlashStep::Write {
-                    addr: second.start,
-                    data: second_data,
-                },
-                FlashStep::Write {
-                    addr: first.start,
-                    data: first_data,
-                },
-            ],
-        })
+        let mut steps = vec![
+            FlashStep::Erase {
+                addr: first.start,
+                len: first.end - first.start,
+            },
+            FlashStep::Erase {
+                addr: second.start,
+                len: sectors(second_data.len()),
+            },
+            FlashStep::Write {
+                addr: second.start,
+                data: second_data,
+            },
+        ];
+        steps.extend(first_chip_writes(first.start, first_data));
+        Ok(Self { steps })
     }
 
     /// Plans replacing the sector at `addr` with `sector`.
@@ -102,6 +95,22 @@ impl<'a> FlashPlan<'a> {
     pub fn steps(&self) -> &[FlashStep<'a>] {
         &self.steps
     }
+}
+
+/// Writes `data` to the first chip at `start`, with the first sector last.
+fn first_chip_writes(start: u32, data: &[u8]) -> impl Iterator<Item = FlashStep<'_>> {
+    let (first, rest) = data.split_at(data.len().min(SECTOR_SIZE as usize));
+    let rest = FlashStep::Write {
+        addr: start + SECTOR_SIZE,
+        data: rest,
+    };
+    let first = FlashStep::Write {
+        addr: start,
+        data: first,
+    };
+    [rest, first]
+        .into_iter()
+        .filter(|step| !matches!(step, FlashStep::Write { data: [], .. }))
 }
 
 /// `len` bytes rounded up to whole sectors. `len` is at most a chip's length.

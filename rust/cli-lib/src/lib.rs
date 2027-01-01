@@ -60,7 +60,7 @@ pub mod usb;
 mod test_keys;
 
 pub use device::{Device, DeviceState, Firmware, Link};
-pub use error::Error;
+pub use error::{Error, FlashOperation};
 pub use fetch::CliFetch;
 
 pub const LIVE_ROM_BASE: u32 = onerom_metadata::LIVE_ROM_BASE_ADDR;

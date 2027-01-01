@@ -32,7 +32,7 @@
 // exercises is the ring a device runs.
 
 // Size of the up buffer, channel 0.
-#define ONEROM_RTT_UP_BUFFER_SIZE       3072
+#define ONEROM_RTT_UP_BUFFER_SIZE       2560
 
 // Size of the down buffer, channel 1.
 #define ONEROM_RTT_DOWN_BUFFER_SIZE     512

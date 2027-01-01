@@ -231,9 +231,7 @@ static uint32_t led_park_due_us;
 static uint32_t led_write_due_us;
 static uint32_t led_pending_pixel;
 
-// The engine's flags, in one byte.  bss is capped at 3840 bytes by the linker
-// and the RTT log buffer holds 3768 of it, so what is left for the rest of the
-// firmware is measured in tens of bytes - see the ASSERT in link/common.ld.
+// LED flags using a single byte to save RAM
 //
 //   PARK_PENDING   the pin is owed back to the status LED
 //   PIN_WITH_PIO   the state machine holds it now, so an SIO write would not
@@ -783,7 +781,7 @@ static void led_rearm(uint32_t now_ms) {
         // it never set.  Setting an LED and leaving it lit schedules nothing,
         // so it reaches here and returns without touching the timer at all.
         if (LED_FLAG_IS_SET(LED_FLAG_TIMER_ARMED)) {
-            TIMER0_INTE &= ~TIMER0_INT_ALARM1;
+            TIMER0_INTE_CLR = TIMER0_INT_ALARM1;
             LED_FLAG_CLEAR(LED_FLAG_TIMER_ARMED);
         }
         return;
@@ -794,7 +792,8 @@ static void led_rearm(uint32_t now_ms) {
     // passed becomes a wait of zero, which the hardware fires immediately.
     TIMER0_INTR = TIMER0_INT_ALARM1;
     TIMER0_ALARM1 = TIMER0_TIMERAWL + wait_us;
-    TIMER0_INTE |= TIMER0_INT_ALARM1;
+    // Atomic as plugins can use TIMER0's other alarms
+    TIMER0_INTE_SET = TIMER0_INT_ALARM1;
     LED_FLAG_SET(LED_FLAG_TIMER_ARMED);
 #else // TEST_BUILD
     (void)wait_us;

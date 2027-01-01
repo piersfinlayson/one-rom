@@ -19,6 +19,10 @@
 
 #include <stdint.h>
 
+// The plugin API version, used as api_version in a plugin's header.
+// @since firmware 0.9.0
+#define ORA_PLUGIN_API_VERSION 2
+
 // Maximum byte length, excluding the NUL terminator, of the
 // onerom_firmware_config_t.serial_number string. Kept to 31 so the stored string
 // plus its terminator occupies 32 bytes.
@@ -75,21 +79,47 @@
 // @since firmware 0.8.0
 #define ORA_FLASH_CS1_BASE_ADDR ((uint32_t)0x11000000)
 
-// Offset of the system plugin region from the start of flash.
-// @since firmware 0.8.0
-#define ORA_SYSTEM_PLUGIN_OFFSET ((uint32_t)0x00010000)
-
 // Size of the system plugin region in bytes.
 // @since firmware 0.8.0
 #define ORA_SYSTEM_PLUGIN_SIZE 0x10000
 
-// Offset of the user plugin region from the start of flash.
-// @since firmware 0.8.0
-#define ORA_USER_PLUGIN_OFFSET ((uint32_t)0x00020000)
-
 // Size of the user plugin region in bytes.
 // @since firmware 0.8.0
 #define ORA_USER_PLUGIN_SIZE 0x10000
+
+// Flash offset of the system plugin region from firmware v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_SYSTEM_PLUGIN_OFFSET ((uint32_t)0x00020000)
+
+// Flash offset of the user plugin region from firmware v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_USER_PLUGIN_OFFSET ((uint32_t)0x00030000)
+
+// Address of the system plugin's RAM from firmware v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_SYSTEM_PLUGIN_RAM_BASE_ADDR ((uint32_t)0x20080E00)
+
+// Size in bytes of the system plugin's RAM, including its stack, from firmware
+// v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_SYSTEM_PLUGIN_RAM_SIZE 0xC00
+
+// Size in bytes of the system plugin's stack from firmware v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_SYSTEM_PLUGIN_STACK_SIZE 0x400
+
+// Address of the user plugin's RAM from firmware v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_USER_PLUGIN_RAM_BASE_ADDR ((uint32_t)0x20081A00)
+
+// Size in bytes of the user plugin's RAM, including its stack, from firmware
+// v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_USER_PLUGIN_RAM_SIZE 0x600
+
+// Size in bytes of the user plugin's stack from firmware v0.9.0 onwards.
+// @since firmware 0.9.0
+#define ORA_USER_PLUGIN_STACK_SIZE 0x400
 
 // Address of the live ROM image over the system USB plugin's PICOBOOT
 // interface. Outside of the RP2350's standard memory map.
@@ -332,6 +362,38 @@
 // An unspecified size.
 // @since firmware 0.8.0
 #define ORA_BOARD_SIZE_OTHER ((uint8_t)0xFF)
+
+// Not set
+// @since firmware 0.9.0
+#define ORA_DATA_SLEW_NOT_SET ((uint8_t)0)
+
+// Slow
+// @since firmware 0.9.0
+#define ORA_DATA_SLEW_SLOW ((uint8_t)1)
+
+// Fast
+// @since firmware 0.9.0
+#define ORA_DATA_SLEW_FAST ((uint8_t)2)
+
+// Not set
+// @since firmware 0.9.0
+#define ORA_DATA_DRIVE_NOT_SET ((uint8_t)0)
+
+// 2mA
+// @since firmware 0.9.0
+#define ORA_DATA_DRIVE_2MA ((uint8_t)1)
+
+// 4mA
+// @since firmware 0.9.0
+#define ORA_DATA_DRIVE_4MA ((uint8_t)2)
+
+// 8mA
+// @since firmware 0.9.0
+#define ORA_DATA_DRIVE_8MA ((uint8_t)3)
+
+// 12mA
+// @since firmware 0.9.0
+#define ORA_DATA_DRIVE_12MA ((uint8_t)4)
 
 // TIMER0 alarm 0
 // @since firmware 0.8.1

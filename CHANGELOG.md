@@ -2,6 +2,83 @@
 
 All notable changes between versions are documented in this file.
 
+## v0.9.0 - unreleased
+
+Headline changes in this release:
+- Increase size available for firmware to 96KB (from 48KB), to allow room for new features.
+  - Metadata (used for storing information about ROM images) increased to 24KB (from 16KB).
+  - Adds 8KB flash reserved for non-volatile storage for the firmware and plugins.
+  - This change means 64KB less flash available for ROM images.
+- If One ROM loses power while it's being programmed it can be programmed again over USB. Previously it could be left running incomplete firmware.
+
+This release requires new versions of all plugins.
+
+In detail:
+- Firmware:
+  - Breaking: the flash layout has changed. See [Flash Usage](/docs/FLASH-USAGE.md).
+  - The primary log buffer is 2.5KB, reduced from 3KB, to increase the RAM for user plugins.
+  - Fix: a plugin's TIMER0 alarm interrupt could stay disabled if the plugin enabled it while the firmware was updating an LED.
+- CLI:
+  - Add `--plugin` to `update firmware` to add or replace a plugin.
+  - An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update `onerom` if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
+  - `clone` now fails when the destination's firmware is too new for the CLI, unless `--force` is provided. Previously it silently went ahead, and the destination lost its instance name and USB serial override.
+  - Fix: a running One ROM wasn't stopped before its flash was erased if it was in limp mode or its firmware wasn't recognised.
+  - Fix: `update` and `save` now display "Update onerom" when One ROM's firmware is too new for the CLI. Previously the error was that it didn't have One ROM firmware.
+  - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+- Studio:
+  - An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update Studio if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
+  - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+- Plugins:
+  - USB 0.3.6
+    - A running One ROM's firmware, metadata and system plugin can no longer be erased. Previously they could be, bricking One ROM.
+  - pin-diagnostics 0.2.1
+    - Fix: `onerom monitor log` didn't list every fault found at boot on a One ROM with a lot of faults.
+- Plugin APIs:
+  - Breaking: the plugin API version is now 2. Use `ORA_PLUGIN_API_VERSION` instead of `ORA_PLUGIN_VERSION_1`, which fails to build.
+  - Breaking: the flash and RAM addresses of both plugins have changed. Plugins that don't use `plugin.ld` can use the new `ORA_SYSTEM_PLUGIN_*` and `ORA_USER_PLUGIN_*` constants.
+  - Breaking: removed these deprecated APIs:
+    - `ORA_ID_ALLOC`
+    - `ORA_ID_ENABLE_IRQ`
+    - `ORA_ID_GET_FIRMWARE_INFO`
+    - `ORA_ID_GET_FREE_MEM`
+    - `ORA_ID_GET_RUNTIME_INFO`
+    - `ORA_ID_REBOOT_BOOTSEL`
+    - `ORA_ID_REGISTER_IRQ`
+  - Breaking: removed `ORA_DEFINE_PIO_PLUGIN`. PIO plugin have never been supported.
+  - User plugins now have 1.5KB of RAM, increased from 1KB.
+  - New: a plugin can claim TIMER0 alarm 0.
+  - New: `ORA_METADATA_KEY_DATA_SLEW` and `ORA_METADATA_KEY_DATA_DRIVE` to allow a plugin to read the data pins' slew rate and drive strength.
+
+To publish:
+- Rust crates (in dependency order):
+  - onerom-metadata-gen 0.3.0
+  - onerom-metadata 0.5.0
+  - onerom-lab-metadata 0.3.0
+  - onerom-gen 0.11.0
+  - onerom-fw 0.6.0
+  - onerom-fw-parser 0.12.0
+  - onerom-lab-parser 0.3.0
+  - onerom-app 0.6.0
+  - onerom-cli 0.10.0
+  - onerom 0.8.0
+- CLI bin 0.8.0
+- Studio 0.2.10
+- All published plugins need a new version and republishing:
+  - USB 0.3.6
+  - host-control 0.1.9
+  - pin-diagnostics 0.2.1
+  - ext-flash 0.1.3
+  - activity 0.1.1
+  - blink 0.1.2
+  - rgb 0.1.4
+  - slot-colour 0.1.3
+  - Ostrich 0.1.1, from one-rom-ostrich
+  - usb-throughput 0.2.1, from one-rom-usb-throughput-plugin
+  - DriveWire, from wdathing/one-rom
+  - host-off, from BarelyBooting/one-rom-host-off
+- one-rom-wasm 0.7.0: rebuild against the published Rust crates
+- one-rom-site: pick up wasm 0.7.0
+
 ## v0.8.3 - 2026-12-31
 
 A minor feature and bug fix release.

@@ -10,11 +10,14 @@ use onerom_config::mcu::{Family, Variant};
 use onerom_config::pin::{HeaderPin, Pin, ReservedPins};
 use onerom_gen::{Builder, Error, FileData, MIN_RESERVED_PINS_VERSION};
 use onerom_metadata::{
-    DeviceMemoryView, METADATA_BASE, ONEROM_METADATA_HEADER_RESERVED_SEL_PINS_OFFSET,
+    DeviceMemoryView, FLASH_CS0_BASE_ADDR, ONEROM_METADATA_HEADER_RESERVED_SEL_PINS_OFFSET,
     ONEROM_METADATA_HEADER_RESERVED_X_PINS_OFFSET, metadata_generation_for,
 };
 
 const V0_8_0: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
+
+/// These tests use firmware before v0.9.0
+const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + 0xC000;
 
 fn config(reserved: &[&str], sets: &[String]) -> String {
     let reserved: Vec<String> = reserved.iter().map(|pin| format!("\"{pin}\"")).collect();

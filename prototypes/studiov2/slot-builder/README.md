@@ -27,7 +27,7 @@ all come from `onerom-config` and `onerom-gen`. Build runs the real
 ## Not done
 
 - **Build output is metadata and ROM images.** A flashable image also needs the
-  base firmware downloaded and padded to 48KB on the front.
+  base firmware downloaded, padded and added to the front.
 - **ROM types come out in the crates' order, not the website's.** The website
   sorts them in `js/site/utils.js`, which carries a hand-written size table.
   That sort belongs in Rust, reachable from the apps and from WASM.

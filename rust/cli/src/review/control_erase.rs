@@ -5,10 +5,11 @@
 //! `control erase`.
 
 use onerom_app::BoardSize;
+use onerom_cli::{Error, FlashOperation};
 use onerom_config::mcu::Variant;
 use onerom_gen::FlashChips;
 
-use super::{command_of, device, failed};
+use super::{command_of, device, failed, written_failure};
 use crate::args::Commands;
 use crate::args::control::{ControlCommands, ControlEraseArgs};
 use crate::control::{
@@ -72,6 +73,56 @@ fn all() {
         erase("onerom control erase --all --yes --verbose", size);
         println!();
     }
+}
+
+/// Prints the output of `line` when One ROM doesn't permit the erase.
+fn erase_not_permitted(line: &str, running: bool) {
+    println!("$ {line}");
+    let (args, verbose) = erase_args(line);
+    let chips = FlashChips::new(Variant::RP2350, BoardSize::M);
+    let ranges = build_erase_ranges(&args, &chips).unwrap();
+    println!("{}", erase_question(&ranges, verbose));
+    let mut shown = device("fire-40-a", Some(BoardSize::M));
+    if running {
+        shown = shown.replace("Stopped", "Running");
+    }
+    println!("~   {shown}");
+    println!("~ Auto-accepted (--yes)");
+    println!("~ Erasing flash - DO NOT DISCONNECT");
+    written_failure(&Error::FlashNotPermitted {
+        operation: FlashOperation::Erase,
+        address: 0x1001_8000,
+        len: 0x1000,
+        running,
+    });
+}
+
+#[test]
+fn not_permitted_while_running() {
+    erase_not_permitted(
+        "onerom control erase --offset 0x18000 --length 0x1000 --no-reboot --yes",
+        true,
+    );
+}
+
+#[test]
+fn not_permitted_while_stopped() {
+    erase_not_permitted(
+        "onerom control erase --offset 0x18000 --length 0x1000 --yes",
+        false,
+    );
+}
+
+/// Prints only the error, as `control erase` doesn't write.
+#[test]
+fn not_permitted_write() {
+    println!("### a write to a running One ROM");
+    written_failure(&Error::FlashNotPermitted {
+        operation: FlashOperation::Write,
+        address: 0x1001_8000,
+        len: 0x1000,
+        running: true,
+    });
 }
 
 /// Ranges on each chip, between the chips and across the end of the first.

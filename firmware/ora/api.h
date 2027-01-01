@@ -374,29 +374,19 @@ void *ora_host_test_staged_fn_ptr(uintptr_t addr);
  * block, naming the firmware version in which it first became available (which
  * a plugin targets via its min_fw_version). Identifiers predating this
  * convention are left unannotated rather than labelled with a guessed version.
+ *
+ * These identifiers were removed in firmware 0.9.0 and the lookup function
+ * returns NULL for them.  The IDs must not be reused.
+ * - 0x00000000 was ORA_ID_REBOOT_BOOTSEL.  Use @ref ORA_ID_REBOOT.
+ * - 0x00000001 was ORA_ID_ALLOC.  Use @ref ORA_ID_ALLOC_MEM.
+ * - 0x00000002 was ORA_ID_GET_FIRMWARE_INFO.
+ * - 0x00000006 was ORA_ID_GET_FREE_MEM.
+ * - 0x0000000A was ORA_ID_REGISTER_IRQ.  Use
+ *   ora_plugin_header_t::irq_handler.
+ * - 0x0000000E was ORA_ID_ENABLE_IRQ.  Use @ref ORA_ID_SET_IRQ_ENABLED.
+ * - 0x00000010 was ORA_ID_GET_RUNTIME_INFO.
  */
 typedef enum {
-    /**
-     * @brief Reboot into BOOTSEL mode
-     * @sa ora_reboot_bootsel_fn_t
-     * @deprecated Use ORA_ID_REBOOT
-     */
-    ORA_ID_REBOOT_BOOTSEL = 0x00000000,
-
-    /**
-     * @brief Allocate memory
-     * @sa ora_alloc_fn_t
-     * @deprecated Has always returned NULL.  Use @ref ORA_ID_ALLOC_MEM.
-     */
-    ORA_ID_ALLOC = 0x00000001,
-
-    /**
-     * @brief Get One ROM information
-     * @sa ora_get_firmware_info_fn_t
-     * @deprecated Returns NULL from v0.7.0
-     */
-    ORA_ID_GET_FIRMWARE_INFO = 0x00000002,
-
     /**
      * @brief Log a message
      * @sa ora_log_fn_t
@@ -414,13 +404,6 @@ typedef enum {
      * @sa ora_debug_log_fn_t
      */
     ORA_ID_DEBUG_LOG = 0x00000005,
-
-    /**
-     * @brief Get free memory size
-     * @sa ora_get_free_mem_fn_t
-     * @deprecated Has always returned 0.
-     */
-    ORA_ID_GET_FREE_MEM = 0x00000006,
 
     /**
      * @brief Set the status LED on or off
@@ -441,17 +424,6 @@ typedef enum {
     ORA_ID_SETUP_ADC = 0x00000009,
 
     /**
-     * @brief Register an IRQ handler
-     * @sa ora_register_irq_fn_t
-     * @deprecated Use ora_plugin_header_t::irq_handler and
-     *             @ref ORA_ID_SET_IRQ_ENABLED.
-     *             ORA_IRQ_TIMER0_IRQ_0 can't be claimed.  Claim another timer
-     *             alarm and its interrupt with @ref ORA_ID_CLAIM_HW.
-     *             ORA_IRQ_USBCTRL_IRQ requires ORA_PROPERTY1_RESERVE_USB.
-     */
-    ORA_ID_REGISTER_IRQ = 0x0000000A,
-
-    /**
      * @brief Set plugin context
      * @sa ora_set_plugin_context_fn_t
      */
@@ -470,25 +442,10 @@ typedef enum {
     ORA_ID_GET_SYSCLK_MHZ = 0x0000000D,
 
     /**
-     * @brief Enable an IRQ
-     * @sa ora_enable_irq_fn_t
-     * @deprecated Claim the interrupt with @ref ORA_ID_CLAIM_HW, then use
-     *             @ref ORA_ID_SET_IRQ_ENABLED.
-     */
-    ORA_ID_ENABLE_IRQ = 0x0000000E,
-
-    /**
     * @brief Get the clkref frequency in MHz
     * @sa ora_get_clkref_mhz_fn_t
     */
     ORA_ID_GET_CLKREF_MHZ = 0x0000000F,
-
-    /**
-     * @brief Get a pointer to the runtime info structure
-      * @sa ora_ntime_info_fn_t
-     * @deprecated Returns NULL from v0.7.0
-     */
-    ORA_ID_GET_RUNTIME_INFO = 0x00000010,
 
     /**
      * @brief Get the size of a ROM from its type
@@ -1143,7 +1100,7 @@ _Static_assert(sizeof(ora_log_category_t) == 4, "ora_log_category_t must be 4 by
  * initialised by @ref ora_init_knock_fn_t. The matches array is a flexible
  * array member — this structure must never be declared directly. Instead, use
  * @ref ORA_KNOCK_DECLARE to declare a correctly sized instance on the stack or
- * as a static, or allocate sufficient space via @ref ora_alloc_fn_t using
+ * as a static, or allocate sufficient space via @ref ora_alloc_mem_fn_t using
  * @ref ORA_KNOCK_SIZE.
  *
  * The contents of this structure must not be modified directly after
@@ -1183,7 +1140,7 @@ typedef struct {
 /**
  * @brief Calculate the size in bytes of an ora_knock_t for a given sequence length
  *
- * For use when allocating dynamically via @ref ora_alloc_fn_t.
+ * For use when allocating dynamically via @ref ora_alloc_mem_fn_t.
  *
  * @param knock_len Number of entries in the knock sequence
  */
@@ -1285,14 +1242,6 @@ typedef struct {
 #endif
 
 /**
- * @brief IRQ handler function type
- *
- * This is used by plugins to define a function that will be called when a
- * specific IRQ occurs.
- */
-typedef void (*ora_irq_handler_t)(void);
-
-/**
  * @brief A plugin's interrupt handler
  * @sa ora_plugin_header_t::irq_handler
  * @since firmware 0.8.1
@@ -1302,11 +1251,9 @@ typedef void (*ora_irq_handler_t)(void);
  * interrupt fires.  The plugin's handler is responsible for clearing the
  * interrupt's cause.
  *
- * If a handler is registered for ORA_IRQ_USBCTRL_IRQ using
- * @ref ora_register_irq_fn_t, that handler is called instead.  One ROM
- * firmware uses ORA_IRQ_IO_IRQ_BANK0, for example for VBUS detection.  When
- * using ORA_IRQ_IO_IRQ_BANK0, a plugin's handler must only clear or change the
- * GPIO interrupts the plugin enabled.
+ * One ROM firmware uses ORA_IRQ_IO_IRQ_BANK0, for example for VBUS detection.
+ * When using ORA_IRQ_IO_IRQ_BANK0, a plugin's handler must only clear or change
+ * the GPIO interrupts the plugin enabled.
  *
  * The firmware disables any firing interrupt on a core if the plugin has no
  * interrupt handler, or if the plugin hasn't claimed that interrupt.
@@ -1375,8 +1322,6 @@ typedef struct {
     /**
      * @brief ORA_ENTRY_FLAG_ values
      *
-     * Zero on firmware before 0.8.1.
-     *
      * @since firmware 0.8.1
      */
     uint8_t flags;
@@ -1386,8 +1331,7 @@ typedef struct {
      * @c ORA_METADATA_KEY_ROM_SLOT_INDEX does
      *
      * 0xFF if no slot was selected.  Valid only when
-     * @ref ORA_ENTRY_FLAG_BOOT_SLOT is set.  Firmware before 0.8.2 writes zero
-     * here.
+     * @ref ORA_ENTRY_FLAG_BOOT_SLOT is set.
      *
      * @since firmware 0.8.2
      */
@@ -1456,10 +1400,6 @@ typedef struct {
  * @brief @c boot_slot contains the slot One ROM booted with
  * @sa ora_entry_args_t
  * @since firmware 0.8.2
- *
- * Where this flag isn't set, a plugin can read the boot slot from
- * @c ORA_METADATA_KEY_ROM_SLOT_INDEX.  Firmware before 0.8.2 doesn't set the
- * flag, and doesn't change @c ORA_METADATA_KEY_ROM_SLOT_INDEX after boot.
  */
 #define ORA_ENTRY_FLAG_BOOT_SLOT             (1u << 2)
 
@@ -1642,59 +1582,6 @@ typedef void (*ora_plugin_entry_t)(
 );
 
 /**
- * @brief Reboot into BOOTSEL mode
- * @sa ORA_ID_REBOOT_BOOTSEL
- * @deprecated Use ORA_ID_REBOOT
- * 
- * DEPRECATED AS OF v0.8.1 - use ORA_ID_REBOOT with ORA_REBOOT_MODE_BOOTLOADER.
- * This function is still functional.
- *
- * Reboots One ROM into the RP2350's BOOTSEL mode, for repogramming or
- * recovery.  This (obviously) stops One ROM serving the ROM image and does
- * not return.  There may be a slight (e.g. 10ms) delay before the reboot.
- */
-typedef void (*ora_reboot_bootsel_fn_t)(void);
-
-/**
- * @brief Allocate memory
- * @sa ORA_ID_ALLOC
- * @deprecated Has always returned NULL.  Use @ref ora_alloc_mem_fn_t.
- *
- * @param size The number of bytes to allocate.
- * @return A pointer to the allocated memory, or NULL if allocation failed.
- */
-typedef void *(*ora_alloc_fn_t)(size_t size);
-
-/**
- * @brief Get One ROM information
- * @sa ORA_ID_GET_FIRMWARE_INFO
- * @deprecated Returns NULL from v0.7.0
- *
- * DEPRECATED AS OF v0.7.0 - attempt to retrieve this function pointer returns
- * NULL.
- *
- * @return A pointer to a structure containing information about the One ROM
- * firmware, the device it is running on, configured ROM sets, and runtime
- * information. The exact structure of this data is defined by the One ROM
- * firmware - see `onerom_info_t` in `firmware/generated/onerom_metadata.h` for details.
- *
- * Plugins must consider this data and any data pointed to it as read-only.
- * Some of the data resides on flash, and other data in SRAM.  However, the
- * firmware itself may rely on the immutability of any data contained within.
- * 
- * Prefer provided calls to access specific firmware information to this
- * function.  This function is provided for accessing details firmware
- * information before specific API calls have been implemented to expose it.
- * You should raise an enhancement issue if you find yourself needing to use
- * this function.
- *  
- * This function may be deprecated in a future version of the API with
- * additional targetted API calls replacing it, and the format of the
- * returned data might change in a non-backwards compatible way.
- */
-typedef const void *(*ora_get_firmware_info_fn_t)(void);
-
-/**
  * @brief Log a message
  * @sa ORA_ID_LOG
  *
@@ -1754,15 +1641,6 @@ typedef void (*ora_debug_log_fn_t)(const char *msg, ...)
     __attribute__((format(printf, 1, 2)));
 
 /**
- * @brief Get the amount of free memory
- * @sa ORA_ID_GET_FREE_MEM
- * @deprecated Has always returned 0.
- *
- * @return The number of bytes of free memory available.
- */
-typedef size_t (*ora_get_free_mem_fn_t)(void);
-
-/**
  * @brief Set the status LED on or off
  * @sa ORA_ID_SET_STATUS_LED
  *
@@ -1789,9 +1667,9 @@ typedef void (*ora_set_status_led_fn_t)(uint8_t on);
  * 
  * Sets up the USB PLL and the USB controller's clock.
  *
- * Firmware 0.8.1 and later starts the USB PLL and resets the USB controller
- * before starting the plugins.  A plugin must not reset it because the
- * firmware stores data in USB DPRAM that a reset may corrupt.
+ * The firmware starts the USB PLL and resets the USB controller before starting
+ * the plugins.  A plugin must not reset it because the firmware stores data in
+ * USB DPRAM that a reset may corrupt.
  */
 typedef void (*ora_setup_usb_fn_t)(void);
 
@@ -1799,30 +1677,10 @@ typedef void (*ora_setup_usb_fn_t)(void);
  * @brief Setup the ADC
  * @sa ORA_ID_SETUP_ADC
  *
- * Sets up the ADC.  The ADC is clocked from the USB PLL.  Firmware 0.8.1 and
- * later starts the USB PLL before starting the plugins.  This function in
- * earlier firmware starts the USB PLL if it isn't already running.
+ * Sets up the ADC.  The ADC is clocked from the USB PLL, which the firmware
+ * starts before starting the plugins.
  */
 typedef void (*ora_setup_adc_fn_t)(void);
-
-/**
- * @brief Register an IRQ handler
- * @sa ORA_ID_REGISTER_IRQ
- * @deprecated Use ora_plugin_header_t::irq_handler and
- *             @ref ora_set_irq_enabled_fn_t.
- *             ORA_IRQ_TIMER0_IRQ_0 can't be claimed.  Claim another timer
- *             alarm and its interrupt with @ref ora_claim_hw_fn_t.
- *             ORA_IRQ_USBCTRL_IRQ requires ORA_PROPERTY1_RESERVE_USB.
- *
- * DEPRECATED AS OF v0.8.1.  This function is still functional.
- * 
- * This is used by plugins that want to register an IRQ handler for a specific
- * IRQ.
- *
- * An IRQ handler can also be deregistered by calling this function with a NULL
- * handler pointer.
- */
-typedef void (*ora_register_irq_fn_t)(ora_irq_t irq, ora_irq_handler_t handler);
 
 /**
  * @brief Set plugin context
@@ -1863,22 +1721,6 @@ typedef void *(*ora_get_plugin_context_fn_t)(ora_plugin_type_t plugin);
 typedef uint32_t (*ora_get_sysclk_mhz_fn_t)(void);
 
 /**
- * @brief Enable an IRQ
- * @sa ORA_ID_ENABLE_IRQ
- * @deprecated Claim the interrupt with @ref ora_claim_hw_fn_t, then use
- *             @ref ora_set_irq_enabled_fn_t.
- *
- * DEPRECATED AS OF v0.8.1.  This function is still functional.
- * 
- * Enables or disables @p irq on the calling plugin's core, whether or not a
- * handler was registered for it with @ref ora_register_irq_fn_t.
- *
- * @param irq The IRQ to enable
- * @param enable Set to 1 to enable the IRQ, or 0 to disable it.
- */
-typedef void (*ora_enable_irq_fn_t)(ora_irq_t irq, uint8_t enable);
-
-/**
  * @brief Get the CLKREF frequency in MHz
  * @sa ORA_ID_GET_CLKREF_MHZ
  * 
@@ -1903,35 +1745,6 @@ typedef uint32_t (*ora_get_clkref_mhz_fn_t)(void);
  * @since firmware 0.7.2
  */
 typedef uint32_t (*ora_get_plugin_uptime_ms_fn_t)(void);
-
-/**
- * @brief Get a pointer to the runtime info structure
- * @sa ORA_ID_GET_RUNTIME_INFO
- * @deprecated Returns NULL from v0.7.0
- * 
- * DEPRECATED AS OF v0.7.0 - attempt to retrieve this function pointer returns
- * NULL.
- *
- * Returns a pointer to the runtime info structure, which contains information
- * about the current state of the firmware and device that may be useful for
- * plugins. The exact structure of this data is defined by the One ROM firmware
- * - see `onerom_runtime_info_t` in `firmware/generated/onerom_metadata.h` for details.
- * 
- * Plugins must consider this data and any data pointed to it as read-only.
- * Some of the data resides on flash, and other data in SRAM.  However, the
- * firmware itself may rely on the immutability of any data contained within.
- *
- * Prefer provided calls to access specific firmware information to this
- * function.  This function is provided for accessing details firmware
- * information before specific API calls have been implemented to expose it.
- * You should raise an enhancement issue if you find yourself needing to use
- * this function.
- *  
- * This function may be deprecated in a future version of the API with
- * additional targetted API calls replacing it, and the format of the
- * returned data might change in a non-backwards compatible way.
- */
-typedef const void *(*ora_get_runtime_info_fn_t)(void);
 
 /**
  * @brief Get the size of a chip type
@@ -1990,9 +1803,9 @@ typedef uint8_t (*ora_get_data_pin_nums_fn_t)(uint8_t *data_pins_out, uint8_t nu
  * internal knowledge of pin assignments to configure the PIO correctly for
  * the current hardware variant.
  *
- * From firmware 0.8.1, a chip select pulse shorter than the config's
- * addr_mon_min_cs_act_ns isn't captured.  A slightly longer one may not be
- * captured either.
+ * A chip select pulse shorter than the config's addr_mon_min_cs_act_ns isn't
+ * captured.  A slightly longer one may not be captured either due to the
+ * approximate algorithm used by the firmware.
  *
  * The ring buffer must be allocated by the caller, aligned to its own size
  * in bytes (2^ring_entries_log2 * data_size / 8), and remain valid for the
@@ -2010,15 +1823,13 @@ typedef uint8_t (*ora_get_data_pin_nums_fn_t)(uint8_t *data_pins_out, uint8_t nu
  * @param mode            The monitor mode to operate in
  * @param data_size       Number of bits to capture for each address.  Must be
  *                        8, 16 or 32.
- * @param options         Options, or NULL for the defaults.  Before firmware
- *                        0.7.3 this argument had to be NULL.
+ * @param options         Options, or NULL for the defaults.
  *                        @since firmware 0.7.3
  * @return ORA_RESULT_INVALID_SIZE if @p options->size is smaller than the
  *         structure was when it first shipped, ORA_RESULT_INVALID_ARG if
  *         @p options->priority is not an @ref ora_address_monitor_priority_t,
  *         ORA_RESULT_IN_USE if the monitor is already configured or there are
- *         no free PIO state machines or instructions for it.  Before firmware
- *         0.8.1 a second call set the monitor up again.
+ *         no free PIO state machines or instructions for it.
  */
 typedef ora_result_t (*ora_setup_address_monitor_fn_t)(
     volatile uint32_t *ring_buf,
@@ -2220,8 +2031,8 @@ typedef ora_result_t (*ora_get_unobserved_addr_bits_fn_t)(
  * before passing the structure to @ref ora_wait_for_knock_fn_t.
  *
  * Use @ref ORA_KNOCK_DECLARE to declare a correctly sized @ref ora_knock_t on
- * the stack, or @ref ORA_KNOCK_SIZE with @ref ora_alloc_fn_t to allocate one
- * dynamically.
+ * the stack, or @ref ORA_KNOCK_SIZE with @ref ora_alloc_mem_fn_t to allocate
+ * one dynamically.
  *
  * @param knock_seq   Pointer to the knock sequence as logical addresses
  * @param knock_len   Number of entries in the knock sequence
@@ -2632,10 +2443,9 @@ typedef ora_result_t (*ora_get_flash_slot_addr_fn_t)(
  * @param copy_flags  Copy behaviour flags. Pass 0 for synchronous copy.
  *                    @sa ORA_COPY_FLAG_ASYNC.  Currently unsupported.
  * @return ORA_RESULT_OK on success, ORA_RESULT_INVALID_SLOT if either index
- *         is out of range for @p flags or, from firmware 0.8.0, the flash
- *         slot lies outside the board's flash, ORA_RESULT_INVALID_SIZE if the
- *         flash slot's ROM image size does not match the currently active ROM
- *         type
+ *         is out of range for @p flags or the flash slot lies outside the
+ *         board's flash, ORA_RESULT_INVALID_SIZE if the flash slot's ROM image
+ *         size does not match the currently active ROM type
  */
 typedef ora_result_t (*ora_copy_flash_slot_to_ram_slot_fn_t)(
     uint8_t flash_slot,
@@ -2976,10 +2786,9 @@ typedef enum {
  * is fitted, what the far end of a wire is connected to, or whether something
  * else is driving the net.
  *
- * An X pin can be wired to two GPIOs, and driving either drives the pin. From
- * firmware 0.8.0 a GPIO One ROM doesn't use reports the same usage as the
- * other GPIO connected to the same X pin. Earlier firmware reports only the
- * GPIO's own use.
+ * An X pin can be wired to two GPIOs, and driving either drives the pin. A GPIO
+ * One ROM doesn't use reports the same usage as the other GPIO connected to the
+ * same X pin.
  *
  * Serving reads its address, chip select and /BYTE pins as SIO inputs with the
  * output driver disabled, so they are indistinguishable from unused pins by
@@ -3162,8 +2971,8 @@ typedef ora_result_t (*ora_gpio_set_fn_t)(
  * All three describe the same instant. There is deliberately no bulk form - a
  * caller wanting the whole device loops over this call.
  *
- * From firmware 0.8.1 a GPIO a plugin has claimed with @ref ora_claim_gpio_fn_t
- * is reported as ORA_GPIO_USE_PLUGIN unless serving or a system pin uses it.
+ * A GPIO a plugin has claimed with @ref ora_claim_gpio_fn_t is reported as
+ * ORA_GPIO_USE_PLUGIN unless serving or a system pin uses it.
  * @ref ora_gpio_info_t::uses lists every use that applies.
  *
  * The caller must set @p info_out->size to its own sizeof(ora_gpio_info_t)
@@ -4299,14 +4108,10 @@ typedef ora_result_t (*ora_get_commissioning_instance_fn_t)(
 #define ORA_PLUGIN_MAGIC 0x2041524F  // 'ORA ' backwards, so it appears forwards in little-endian
 
 /**
- * @brief Plugin API version - major version bump indicates breaking changes
- *
- * This version number is used to ensure compatibility between plugins and the
- * One ROM firmware. Plugins must specify the API version they are compatible
- * with in their header.  A One ROM firmware only supports a defined set of API
- * versions, and will refuse to run plugins with incompatible versions.
+ * @brief Unsupported.  Use @ref ORA_PLUGIN_API_VERSION.
  */
-#define ORA_PLUGIN_VERSION_1 0x00000001
+#define ORA_PLUGIN_VERSION_1                                                  \
+    _Pragma("GCC error \"Plugin API version 1 isn't supported. Firmware 0.9.0 requires version 2. Use ORA_PLUGIN_API_VERSION.\"") 1u
 
 /**
  * @brief Plugin header structure
@@ -4324,7 +4129,7 @@ typedef struct {
 
     /**
      * @brief Plugin API version
-     * @sa ORA_PLUGIN_VERSION
+     * @sa ORA_PLUGIN_API_VERSION
      */
     // offset 4
     uint32_t api_version;
@@ -4457,9 +4262,6 @@ typedef struct {
      * start a plugin that sets a value above
      * @ref ORA_USB_CONTROLLER_DPRAM_MAX.
      *
-     * Firmware before 0.8.1 doesn't read this field, so a plugin setting it
-     * must set its minimum firmware version to 0.8.1 or later.
-     *
      * @sa ora_setup_usb_fn_t
      * @since firmware 0.8.1
      */
@@ -4483,7 +4285,7 @@ typedef struct {
      * the size the larger size is used.
      *
      * A plugin isn't started if it requests more than
-     * @ref ORA_LOG_CHANNEL_2_MAX_SIZE, or if channel 2 can't be allocated.
+     * @ref ORA_LOG_CHANNEL_2_MAX_SIZE.
      *
      * @sa ORA_LOG_CHANNEL_2
      * @since firmware 0.8.1
@@ -4498,7 +4300,7 @@ typedef struct {
      * the size the larger size is used.
      *
      * A plugin isn't started if it requests more than
-     * @ref ORA_LOG_CHANNEL_3_MAX_SIZE, or if channel 3 can't be allocated.
+     * @ref ORA_LOG_CHANNEL_3_MAX_SIZE.
      *
      * @sa ORA_LOG_CHANNEL_3
      * @since firmware 0.8.1

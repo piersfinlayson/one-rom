@@ -13,7 +13,7 @@
 // Copyright (C) 2026 Piers Finlayson <piers@piers.rocks>
 // MIT License
 
-use onerom_metadata::{OneromBoardSize, Rp235xVariant};
+use onerom_metadata::{OneromBoardSize, Rp235xVariant, USER_PLUGIN_RAM_SIZE_ORA_V2};
 use onerom_metadata_gen::schema::Schema;
 use onerom_metadata_gen::{c_gen, constants_gen, keys_gen, rust_gen};
 
@@ -74,6 +74,37 @@ fn the_since_line_closes_the_constants_comment() {
         ),
         "unexpected header:\n{header}"
     );
+}
+
+#[test]
+fn a_constant_with_an_ora_name_is_in_the_header_under_that_name() {
+    let header = constants_gen::generate(&shipped());
+    let define = format!("#define ORA_USER_PLUGIN_RAM_SIZE {USER_PLUGIN_RAM_SIZE_ORA_V2:#X}\n");
+    assert!(header.contains(&define), "no '{define}' in:\n{header}");
+    assert!(!header.contains("_ORA_V2"), "unexpected header:\n{header}");
+}
+
+#[test]
+fn the_header_has_the_newest_plugin_api_version() {
+    let schema = shipped();
+    let header = constants_gen::generate(&schema);
+    let newest = schema
+        .plugin_api_versions
+        .last()
+        .expect("the shipped schema has plugin API versions");
+    let define = format!("#define ORA_PLUGIN_API_VERSION {}", newest.version);
+    assert!(header.contains(&format!("{define}\n")), "{header}");
+    assert_eq!(
+        line_above(&header, &define),
+        format!("{SINCE}{}", newest.first_release)
+    );
+}
+
+#[test]
+fn a_schema_without_plugin_api_versions_has_none_in_the_header() {
+    let schema = Schema::parse(ENUM_FIXTURE).expect("the fixture should have been accepted");
+    let header = constants_gen::generate(&schema);
+    assert!(!header.contains("ORA_PLUGIN_API_VERSION"), "{header}");
 }
 
 #[test]

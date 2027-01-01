@@ -81,15 +81,20 @@ type HeaderCase<'a> = (&'a str, &'a dyn Fn(u8), bool);
 fn check_header_fields(version: FirmwareVersion) -> Result<(), String> {
     let (major, minor, patch) = (version.major(), version.minor(), version.patch());
     let max_dpram = USB_CONTROLLER_DPRAM_MAX as u16;
-    let cases: [HeaderCase; 8] = [
+    let cases: [HeaderCase; 9] = [
         (
             "a wrong magic",
             &|i| Emulator::set_plugin_magic(i, ffi::ORA_PLUGIN_MAGIC ^ 1),
             false,
         ),
         (
+            "the previous plugin API version",
+            &|i| Emulator::set_plugin_api_version(i, ffi::ORA_PLUGIN_API_VERSION - 1),
+            false,
+        ),
+        (
             "the next plugin API version",
-            &|i| Emulator::set_plugin_api_version(i, ffi::ORA_PLUGIN_VERSION_1 + 1),
+            &|i| Emulator::set_plugin_api_version(i, ffi::ORA_PLUGIN_API_VERSION + 1),
             false,
         ),
         (

@@ -28,11 +28,12 @@
 //! device memory.  Before calling any `parse` function the caller must read
 //! the relevant memory regions into buffers and register them with the view.
 //!
-//! The largest single region is the metadata blob, which is up to
-//! [`METADATA_SIZE`] bytes (16 KB).  On an embedded system that reads device
-//! memory over a debug interface (e.g. SWD) rather than mapping it directly,
-//! those 16 KB must reside in the reader's own RAM simultaneously.  For
-//! deeply resource-constrained systems this may be a meaningful allocation.
+//! The largest single region is the metadata blob, which is
+//! [`METADATA_SIZE_0_9_0`] bytes (24 KB) from firmware v0.9.0 onwards.  On an
+//! embedded system that reads device memory over a debug interface (e.g. SWD)
+//! rather than mapping it directly, those 24 KB must reside in the reader's own
+//! RAM simultaneously.
+//! For deeply resource-constrained systems this may be a meaningful allocation.
 //!
 //! Systems where the target device's flash is memory-mapped (for example, an
 //! RP2350 reading its own XIP flash) can create a [`DeviceMemoryView`]
@@ -56,9 +57,11 @@ include!(concat!(env!("OUT_DIR"), "/device_generated.rs"));
 
 mod device;
 mod firmware_overrides_impl;
+mod flash_regions;
 pub mod otp;
 
 pub use device::{Ptr, RuntimeCell};
+pub use flash_regions::FlashRegions;
 
 // onerom-config declares the RP2350's flash base because it can't depend on
 // this crate. The two have to agree.
@@ -87,6 +90,29 @@ pub fn metadata_generation_for(version: FirmwareVersion) -> Option<u32> {
         .rev()
         .find(|(first, _)| version >= *first)
         .map(|(_, generation)| *generation)
+}
+
+// ---------------------------------------------------------------------------
+// Plugin API versions
+// ---------------------------------------------------------------------------
+
+/// The plugin API version supported by firmware version `firmware`.  `None`
+/// before v0.6.7 as it didn't support plugins.
+pub fn plugin_api_version(firmware: FirmwareVersion) -> Option<u32> {
+    PLUGIN_API_VERSIONS
+        .iter()
+        .rev()
+        .find(|(first, _)| firmware >= *first)
+        .map(|(_, version)| *version)
+}
+
+/// The first firmware version to support plugin API version `api_version`.
+/// `None` if this crate doesn't have that version.
+pub fn plugin_api_first_firmware(api_version: u32) -> Option<FirmwareVersion> {
+    PLUGIN_API_VERSIONS
+        .iter()
+        .find(|(_, version)| *version == api_version)
+        .map(|(first, _)| *first)
 }
 
 // ---------------------------------------------------------------------------
@@ -581,10 +607,12 @@ pub enum SerializeError {
 /// ## Buffer
 /// `buf` is filled with `0xFF` on entry; only the serialized object bytes
 /// are written over it.  `buf` may be any length ≥ the total serialized
-/// output.  Use [`METADATA_SIZE`] bytes to cover the full metadata region.
+/// output.  Use the length of [`FlashRegions::metadata`] to cover the full
+/// metadata region.
 ///
 /// ## Base address
-/// Use [`METADATA_BASE`] as `base_addr` for production metadata images.
+/// For production metadata images, use [`FLASH_CS0_BASE_ADDR`] plus the start of
+/// [`FlashRegions::metadata`] as `base_addr`.
 ///
 /// ## opaque_ptr fields
 /// Fields such as `OneromRomSlot::data` store raw flash addresses pointing

@@ -70,17 +70,16 @@ void (* const g_pfnVectors[])(void) = {
     Default_Handler, Default_Handler, Default_Handler, Default_Handler,
     Default_Handler, Default_Handler, Default_Handler, Default_Handler,
 #else // RP235X
-    // Interrupts plugins can claim use irq_handler_plugin, except IO_BANK0 and
-    // USBCTRL, which have their own handlers.  See onerom_irq_t for the
-    // numbers.
+    // Interrupts plugins can claim use irq_handler_plugin, except IO_BANK0,
+    // which has its own handler.  See onerom_irq_t for the numbers.
     // 0-3: TIMER0
-    irq_handler_timer0_irq_0, irq_handler_timer0_irq_1, irq_handler_plugin, irq_handler_plugin,
+    irq_handler_plugin, irq_handler_timer0_irq_1, irq_handler_plugin, irq_handler_plugin,
     // 4-7: TIMER1
     irq_handler_plugin, irq_handler_plugin, irq_handler_plugin, irq_handler_plugin,
     // 8-11: PWM wrap 0-1, DMA 0-1
     irq_handler_plugin, irq_handler_plugin, irq_handler_dma_irq_0, irq_handler_plugin,
     // 12-15: DMA 2-3, USBCTRL, PIO0 0
-    irq_handler_plugin, irq_handler_plugin, irq_handler_usbctrl_irq, irq_handler_plugin,
+    irq_handler_plugin, irq_handler_plugin, irq_handler_plugin, irq_handler_plugin,
     // 16-19: PIO0 1, PIO1 0-1, PIO2 0
     irq_handler_plugin, irq_handler_plugin, irq_handler_plugin, irq_handler_plugin,
     // 20-23: PIO2 1, IO_BANK0, IO_BANK0_NS, IO_QSPI

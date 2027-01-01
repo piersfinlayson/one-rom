@@ -14,10 +14,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use onerom_config::chip::{ChipType, ControlLineType};
+use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::{Board, HeaderRole, HeaderSlot, JumperHeader, Model};
 use onerom_config::mcu::Variant;
 use onerom_gen::compat::supported_chips;
 use onerom_gen::{ChipSetType, FileFormat, SizeHandling};
+use onerom_metadata::FlashRegions;
 
 /// The MCU every Fire board runs. A/B silicon share the RP2350 firmware, so the
 /// builder has no MCU picker.
@@ -26,9 +28,9 @@ pub const MCU: Variant = Variant::RP2350;
 /// Flash a plugin occupies once padded to its slot.
 pub const PLUGIN_SLOT_BYTES: u64 = 64 * 1024;
 
-/// Firmware plus metadata: the fixed reservation at the bottom of flash.
-pub fn reserved_bytes() -> u64 {
-    (onerom_gen::FIRMWARE_SIZE + onerom_gen::MAX_METADATA_LEN) as u64
+/// The flash used before the first slot.
+pub fn reserved_bytes(version: FirmwareVersion) -> u64 {
+    FlashRegions::new(version).slots_start.into()
 }
 
 /// Total flash the build has to fit into.

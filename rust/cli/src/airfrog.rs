@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use onerom_cli::program::STOP_BEFORE_ERASE;
 use onerom_cli::usb::{flash_read, run_ram_image};
 use onerom_cli::{DeviceState, Error, Options};
 
@@ -194,7 +195,7 @@ impl airfrog_cli::recovery::OneRom for UsbOneRom<'_> {
     }
 
     async fn run_in_ram(&mut self, address: u32, image: &[u8]) -> Result<(), airfrog_cli::Error> {
-        reboot_to_stopped(self.options, &[DeviceState::Running])
+        reboot_to_stopped(self.options, &STOP_BEFORE_ERASE)
             .await
             .map_err(failure)?;
         run_ram_image(self.device()?, address, image)

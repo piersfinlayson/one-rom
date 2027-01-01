@@ -28,7 +28,6 @@ const IRQ_COUNT: u32 = 52;
 /// read from the firmware so the test fails if the firmware refuses the wrong
 /// ones.
 const FIRMWARE_IRQS: &[Irq] = &[
-    Irq::IRQ_TIMER0_IRQ_0,
     Irq::IRQ_TIMER0_IRQ_1,
     Irq::IRQ_DMA_IRQ_0,
     Irq::IRQ_USBCTRL_IRQ,
@@ -197,9 +196,8 @@ const HW_TYPES: &[HwType] = &[
         name: "timer alarm",
         hw: ffi::ora_hw_t_ORA_HW_TIMER_ALARM,
         count: 8,
-        // TIMER0 alarm 0, whose interrupt a plugin registers with
-        // ORA_ID_REGISTER_IRQ, and alarm 1 for the LEDs.
-        firmware: 0x03,
+        // Alarm 1 is used for the LEDs
+        firmware: 0x02,
         claims: |emu| u32::from(emu.timer_alarm_claims()),
     },
     HwType {

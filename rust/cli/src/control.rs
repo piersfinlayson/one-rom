@@ -15,11 +15,14 @@ use onerom_cli::gpio;
 use onerom_cli::hint;
 use onerom_cli::picobootx::{ONEROM_FEAT_GPIO_QUERY, ONEROM_GPIO_FLAG_FORCE};
 use onerom_cli::pin::{Pin, ResolvedPin};
+use onerom_cli::program::{STOP_BEFORE_ERASE, reboot_to_stopped};
 use onerom_cli::reset::{self, PinObjection};
+#[cfg(feature = "airfrog")]
+use onerom_cli::usb::RebootArgs;
 use onerom_cli::usb::{
-    Caps, FLASH_BASE, GpioSetArgs, GpioUse, LedSubCmd, RebootArgs, ServeSlotArgs, SetLedArgs,
-    flash_erase, get_caps, gpio_query, gpio_set, read_memory, reboot, serve_slot, set_led, set_rgb,
-    set_standby, write_memory,
+    Caps, FLASH_BASE, GpioSetArgs, GpioUse, LedSubCmd, ServeSlotArgs, SetLedArgs, flash_erase,
+    get_caps, gpio_query, gpio_set, read_memory, reboot, serve_slot, set_led, set_rgb, set_standby,
+    write_memory,
 };
 use onerom_cli::{Error, Options};
 use onerom_config::chip::ChipType;
@@ -1093,28 +1096,6 @@ fn confirm_erase(options: &Options, device: &Device, ranges: &[(u32, u32)]) -> R
     Ok(matches!(input.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
-async fn ensure_stopped(options: &mut Options) -> Result<(), Error> {
-    let device = options.device.as_ref().unwrap();
-    if !device.is_running() {
-        return Ok(());
-    }
-
-    if options.verbose {
-        println!("Device is running, rebooting into stopped mode...");
-    }
-    let serial = device.serial.clone();
-    reboot(device, &RebootArgs::stopped(false, false), options).await?;
-
-    let selector = serial.as_deref();
-    let new_device = select_device(selector, options).await?;
-
-    if new_device.is_running() {
-        return Err(Error::DeviceStillRunning);
-    }
-    options.device = Some(new_device);
-    Ok(())
-}
-
 async fn erase_ranges(options: &Options, ranges: &[(u32, u32)]) -> Result<(), Error> {
     let device = options.device.as_ref().unwrap();
 
@@ -1163,7 +1144,7 @@ pub async fn cmd_erase(
     }
 
     if !args.no_reboot {
-        ensure_stopped(options).await?;
+        reboot_to_stopped(options, &STOP_BEFORE_ERASE).await?;
     } else if options.verbose {
         println!("Not rebooting before erase");
     }

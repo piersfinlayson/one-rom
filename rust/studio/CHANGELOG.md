@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.10 - unreleased
+
+- Supports firmware v0.9.0.
+- If One ROM loses power while it's being programmed it can be programmed again over USB. Previously it could be left running incomplete firmware.
+- An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update Studio if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
+- Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+
 ## v0.2.9 - 2026-12-31
 
 - Supports `data_slew` and `data_drive` in ROM configs, which set the data pins' slew rate and drive strength.

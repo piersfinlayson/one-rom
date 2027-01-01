@@ -9,8 +9,8 @@
 ORA_USER_PLUGIN(
     activity_setup,
     activity_loop,
-    0, 1, 0, 0,     // Plugin version
-    0, 7, 2         // Minimum One ROM firmware version required
+    0, 1, 1, 0,     // Plugin version
+    0, 9, 0         // Minimum One ROM firmware version required
 );
 
 #define CHECK_INTERVAL_MS   50

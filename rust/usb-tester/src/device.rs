@@ -14,8 +14,8 @@ use std::sync::Mutex;
 
 use onerom_fw_emulator::Emulator;
 use onerom_metadata::{
-    FLASH_CS0_BASE_ADDR, SYSTEM_PLUGIN_OFFSET, SYSTEM_PLUGIN_SIZE, USB_DPRAM_SIZE,
-    USER_PLUGIN_OFFSET, USER_PLUGIN_SIZE, onerom_firmware_flag_t,
+    FLASH_CS0_BASE_ADDR, SYSTEM_PLUGIN_OFFSET_ORA_V2, SYSTEM_PLUGIN_SIZE, USB_DPRAM_SIZE,
+    USER_PLUGIN_OFFSET_ORA_V2, USER_PLUGIN_SIZE, onerom_firmware_flag_t,
 };
 use onerom_plugin_tester::harness::Plugin;
 
@@ -189,6 +189,12 @@ impl<'a> Device<'a> {
     pub fn pb_write(&mut self, addr: u32, data: &[u8]) -> i32 {
         // SAFETY: `data` outlives the call.
         unsafe { ffi::usb_host_test_write(addr, data.as_ptr(), data.len() as u32) }
+    }
+
+    /// Returns the plugin's response to a flash erase. Nothing is erased.
+    pub fn pb_erase_prepare(&mut self, addr: u32, size: u32) -> i32 {
+        // SAFETY: no pointers.
+        unsafe { ffi::usb_host_test_erase_prepare(addr, size) }
     }
 
     /// The device descriptor, as long as its own `bLength` says it is.
@@ -530,11 +536,11 @@ static SAVED_SLOT_ADDRS: Mutex<Option<[u32; 2]>> = Mutex::new(None);
 
 const PLUGIN_REGIONS: [(u32, u32); 2] = [
     (
-        FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET,
+        FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET_ORA_V2,
         SYSTEM_PLUGIN_SIZE as u32,
     ),
     (
-        FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET,
+        FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET_ORA_V2,
         USER_PLUGIN_SIZE as u32,
     ),
 ];

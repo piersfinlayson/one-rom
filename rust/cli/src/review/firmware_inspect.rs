@@ -5,15 +5,17 @@
 //! `firmware inspect`.
 
 use onerom_app::BoardSize;
-use onerom_gen::FIRMWARE_SIZE;
+use onerom_config::fw::FirmwareVersion;
+use onerom_config::hw::Board;
+use onerom_metadata::FlashRegions;
 
 use super::{command_of, failed};
 use crate::args::Commands;
 use crate::args::firmware::FirmwareCommands;
 use crate::firmware::cmd_inspect;
 use crate::test_board::{
-    base_firmware, image_2364, image_addr_mon, image_data_slew_drive, image_file, image_overrides,
-    original_image,
+    base_firmware, image_2364, image_2364_version, image_addr_mon, image_data_slew_drive,
+    image_file, image_overrides, original_image,
 };
 
 /// Prints the transcript of `line`, which starts `onerom firmware inspect` and
@@ -122,17 +124,27 @@ async fn an_image_with_data_slew_and_drive() {
     inspect_both(&image_data_slew_drive(global, &slots).await).await;
 }
 
-/// v0.8.0 base firmware, which doesn't contain metadata.
+/// Base firmware doesn't contain metadata.
 #[tokio::test]
 async fn base_firmware_alone() {
-    inspect_both(&base_firmware(8)).await;
+    for minor in [8, 9] {
+        inspect_both(&base_firmware(minor)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_v0_9_0_image() {
+    let version = FirmwareVersion::new(0, 9, 0, 0);
+    let sets = ["single", "banked"];
+    inspect_both(&image_2364_version(version, Board::Fire24F, &sets, &[]).await).await;
 }
 
 /// A built image cut off part way through its metadata.
 #[tokio::test]
 async fn an_image_cut_off_in_its_metadata() {
     let mut image = image_file(BoardSize::M, 1).await;
-    image.truncate(FIRMWARE_SIZE + 0x100);
+    let regions = FlashRegions::new(FirmwareVersion::new(0, 8, 0, 0));
+    image.truncate(regions.metadata.start as usize + 0x100);
     inspect("onerom firmware inspect --firmware image.bin", &image).await;
 }
 

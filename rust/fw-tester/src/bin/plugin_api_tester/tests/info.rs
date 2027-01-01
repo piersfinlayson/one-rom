@@ -14,9 +14,9 @@ use onerom_fw_tester::geometry;
 use onerom_gen::Config;
 use onerom_metadata::otp::format_chip_id;
 use onerom_metadata::{
-    OTP_BOOT_FLAGS0_FLASH_DEVINFO_ENABLE, OTP_BOOT_FLAGS0_ROW, OTP_FLASH_DEVINFO_CS0_SIZE_SHIFT,
-    OTP_FLASH_DEVINFO_CS1_SIZE_SHIFT, OTP_FLASH_DEVINFO_ROW, OTP_FLASH_DEVINFO_SIZE_BITS,
-    OneromBoardSize, OneromFlashSize,
+    DataDrive, DataSlew, OTP_BOOT_FLAGS0_FLASH_DEVINFO_ENABLE, OTP_BOOT_FLAGS0_ROW,
+    OTP_FLASH_DEVINFO_CS0_SIZE_SHIFT, OTP_FLASH_DEVINFO_CS1_SIZE_SHIFT, OTP_FLASH_DEVINFO_ROW,
+    OTP_FLASH_DEVINFO_SIZE_BITS, OneromBoardSize, OneromFlashSize, onerom_data_slew_drive_t,
 };
 
 use crate::setup::setup;
@@ -474,6 +474,87 @@ pub fn test_metadata_clk_peri_hz(emu: &Emulator) -> Result<(), String> {
         ));
     }
     println!("  CLK_PERI_HZ: {USB_PLL_HZ}");
+    Ok(())
+}
+
+/// Tests the DATA_SLEW and DATA_DRIVE keys with every global setting and the
+/// defaults.  Also tests that they fail with the string and indexed getters.
+///
+/// This reboots the firmware, so it runs before the boot used by other tests.
+pub fn test_metadata_data_slew_drive(
+    board: Board,
+    jumpers: &Jumpers,
+    log_enabled: bool,
+    sel_image: u8,
+) -> Result<(), String> {
+    let global = Emulator::data_slew_drive();
+    let result = check_data_slew_drive(board, jumpers, log_enabled, sel_image);
+    Emulator::set_data_slew_drive(global);
+    result
+}
+
+/// Changes the global setting, which the caller restores.
+fn check_data_slew_drive(
+    board: Board,
+    jumpers: &Jumpers,
+    log_enabled: bool,
+    sel_image: u8,
+) -> Result<(), String> {
+    use DataDrive::{DataDrive2ma, DataDrive4ma, DataDrive8ma, DataDrive12ma, DataDriveNotSet};
+    use DataSlew::{DataSlewFast, DataSlewNotSet, DataSlewSlow};
+
+    const KEYS: [(ffi::ora_metadata_key_t, &str); 2] = [
+        (
+            ffi::ora_metadata_key_t_ORA_METADATA_KEY_DATA_SLEW,
+            "DATA_SLEW",
+        ),
+        (
+            ffi::ora_metadata_key_t_ORA_METADATA_KEY_DATA_DRIVE,
+            "DATA_DRIVE",
+        ),
+    ];
+
+    // Global setting and expected values
+    let cases = [
+        (
+            (DataSlewNotSet, DataDriveNotSet),
+            (DataSlewFast, DataDrive8ma),
+        ),
+        ((DataSlewSlow, DataDrive2ma), (DataSlewSlow, DataDrive2ma)),
+        ((DataSlewFast, DataDrive4ma), (DataSlewFast, DataDrive4ma)),
+        ((DataSlewSlow, DataDrive8ma), (DataSlewSlow, DataDrive8ma)),
+        ((DataSlewFast, DataDrive12ma), (DataSlewFast, DataDrive12ma)),
+    ];
+    for ((slew, drive), (want_slew, want_drive)) in cases {
+        Emulator::set_data_slew_drive(
+            ((slew as u8) << onerom_data_slew_drive_t::DATA_SLEW_DRIVE_SLEW_SHIFT)
+                | ((drive as u8) << onerom_data_slew_drive_t::DATA_SLEW_DRIVE_DRIVE_SHIFT),
+        );
+        let (emu, _) = setup(board, jumpers, log_enabled, sel_image);
+        for ((key, name), want) in KEYS.iter().zip([want_slew as u32, want_drive as u32]) {
+            let (status, value) = emu.get_metadata_uint(*key);
+            if !status.is_ok() || value != Some(want) {
+                return Err(format!(
+                    "{name} with {slew:?} and {drive:?}: got {status:?}/{value:?}, expected {want}"
+                ));
+            }
+            let (status, _) = emu.get_metadata_str(*key);
+            if status != OraResult::TypeMismatch {
+                return Err(format!(
+                    "{name} via str: expected TypeMismatch, got {status:?}"
+                ));
+            }
+            let (status, _) = emu.get_metadata_uint_at(*key, 0);
+            if status != OraResult::TypeMismatch {
+                return Err(format!(
+                    "{name} via uint_at: expected TypeMismatch, got {status:?}"
+                ));
+            }
+        }
+        println!(
+            "  DATA_SLEW/DATA_DRIVE with {slew:?} and {drive:?}: {want_slew:?}/{want_drive:?}"
+        );
+    }
     Ok(())
 }
 

@@ -7,8 +7,7 @@
 //! - Only one plugin can reserve USB controller DPRAM. If both do, the user
 //!   plugin doesn't start.
 //! - The pool starts at the reservation rounded up to 4 bytes.
-//! - A system plugin requiring firmware before 0.8.1 leaves the pool empty. A
-//!   user plugin requiring firmware before 0.8.1 doesn't.
+//! - The plugins' minimum firmware versions don't affect this.
 
 use onerom_fw_emulator::{Emulator, OraResult, ffi};
 use onerom_metadata::{
@@ -31,7 +30,10 @@ pub fn run(report: &mut TestReport) {
 
     report.add_check("usb dpram: one reservation", check_one_reservation());
     report.add_check("usb dpram: pool start", check_pool_start(&emulator));
-    report.add_check("usb dpram: older plugins", check_older_plugins(&emulator));
+    report.add_check(
+        "usb dpram: minimum firmware version",
+        check_min_fw_version(&emulator),
+    );
 
     emulator.set_firmware_flags(flags);
     Emulator::restore_rom_slots();
@@ -40,11 +42,10 @@ pub fn run(report: &mut TestReport) {
     }
 }
 
-/// Both plugins require firmware 0.8.1 and reserve `sizes`.
+/// Sets each plugin's USB DPRAM reservation.
 fn place(sizes: [u16; 2]) {
     for (p, size) in PLUGINS.iter().zip(sizes) {
         p.place(true, 0, 0);
-        Emulator::set_plugin_min_fw_version(p.index, 0, 8, 1);
         Emulator::set_plugin_usb_controller_dpram_size(p.index, size);
     }
 }
@@ -109,20 +110,16 @@ fn check_pool_start(emu: &Emulator) -> Result<(), String> {
     Ok(())
 }
 
-fn check_older_plugins(emu: &Emulator) -> Result<(), String> {
-    for (p, minor, expected) in [
-        (&PLUGINS[0], 8, Err(OraResult::InsufficientFreeMem)),
-        (&PLUGINS[0], 7, Err(OraResult::InsufficientFreeMem)),
-        (&PLUGINS[1], 8, Ok(USB_DPRAM_BASE_ADDR)),
-    ] {
-        place([0, 0]);
-        Emulator::set_plugin_min_fw_version(p.index, 0, minor, 0);
+fn check_min_fw_version(emu: &Emulator) -> Result<(), String> {
+    for p in &PLUGINS {
+        place([0x340, 0]);
+        Emulator::set_plugin_min_fw_version(p.index, 0, 7, 2);
         emu.launch_usb_dpram(0);
         let found = first_alloc(emu);
-        if found != expected {
+        if found != Ok(USB_DPRAM_BASE_ADDR + 0x340) {
             return Err(format!(
-                "a {} plugin requiring firmware 0.{minor}.0: the first allocation is \
-                 {found:x?}, not {expected:x?}",
+                "a {} plugin requiring firmware 0.7.2: the first allocation is {found:x?}, \
+                 not at offset 0x340",
                 p.label
             ));
         }

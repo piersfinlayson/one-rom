@@ -16,7 +16,7 @@ use onerom_config::hw::Board;
 use crate::MetadataWriter;
 use crate::image::{ChipSet, ChipSetType};
 use crate::meta::fw_overrides_core;
-use crate::{Error, FIRMWARE_SIZE, METADATA_VERSION, MIN_FIRMWARE_OVERRIDES_VERSION, Result};
+use crate::{Error, METADATA_VERSION, MIN_FIRMWARE_OVERRIDES_VERSION, Result};
 use crate::{FireServeMode, FirmwareConfig, ServeAlgParams};
 
 pub const PAD_METADATA_BYTE: u8 = 0xFF;
@@ -24,13 +24,13 @@ pub const PAD_METADATA_BYTE: u8 = 0xFF;
 const HEADER_MAGIC: &[u8; 16] = b"ONEROM_METADATA\0";
 
 // Metadata starts at 48KB from the start of flash.
-const METADATA_START: u32 = FIRMWARE_SIZE as u32;
+const METADATA_START: u32 = 49152;
 
 // ROM images start at 64KB from the start of flash.
 const ROM_IMAGE_DATA_START: u32 = 65536;
 
 /// Metadata max length
-pub const MAX_METADATA_LEN: usize = 16384;
+const MAX_METADATA_LEN: usize = 16384;
 
 const METADATA_HEADER_LEN: usize = 256; // onerom_metadata_header_t
 

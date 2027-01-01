@@ -30,7 +30,7 @@
 
 #define VERSION_MAJOR 0u
 #define VERSION_MINOR 1u
-#define VERSION_PATCH 2u
+#define VERSION_PATCH 3u
 
 void ext_flash_main(
     ora_lookup_fn_t ora_lookup_fn,
@@ -42,7 +42,7 @@ void ext_flash_main(
 ORA_SECTION(".plugin_header")
 const ora_plugin_header_t ora_plugin_header = {
     .magic = ORA_PLUGIN_MAGIC,
-    .api_version = ORA_PLUGIN_VERSION_1,
+    .api_version = ORA_PLUGIN_API_VERSION,
     .major_version = VERSION_MAJOR,
     .minor_version = VERSION_MINOR,
     .patch_version = VERSION_PATCH,
@@ -51,9 +51,8 @@ const ora_plugin_header_t ora_plugin_header = {
     .plugin_type = ORA_PLUGIN_TYPE_USER,
     .sam_usage = 255,
     .properties1 = ORA_PROPERTY1_SUPPORTS_YIELD,
-    // Firmware 0.8.0 first shipped the FLASH_DEVINFO constants
     .min_fw_major_version = 0,
-    .min_fw_minor_version = 8,
+    .min_fw_minor_version = 9,
     .min_fw_patch_version = 0,
 };
 
@@ -278,8 +277,8 @@ static __attribute__((noinline)) int32_t erase(uint32_t offset, uint32_t size) {
 // Program a 64KB block with the test's data, over the QSPI bus directly.
 //
 // Direct mode is used because the bootrom's flash_op needs a 256-byte page
-// buffer, and the plugin's stack doesn't have room for it.  Programming doesn't
-// report a result, and the readback that follows checks it.
+// buffer on the plugin's stack.  Programming doesn't return a result so the
+// block is read afterwards to check it.
 static __attribute__((noinline)) uint8_t program_block(uint32_t offset) {
     if (s_ctx.enter() != ORA_RESULT_OK) {
         return 0u;

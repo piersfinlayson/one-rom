@@ -35,8 +35,8 @@ use onerom_config::mcu::{Family, Variant as McuVariant};
 use onerom_fw_emulator::{Emulator, OraResult};
 use onerom_gen::{Builder, Config};
 use onerom_metadata::{
-    DeviceMemoryView, Generations, GpioOverride, METADATA_BASE, MaybeKnown, OneromAlgAddrConfig,
-    OneromMetadataHeader, RomSlotType,
+    DeviceMemoryView, FLASH_CS0_BASE_ADDR, FlashRegions, Generations, GpioOverride, MaybeKnown,
+    OneromAlgAddrConfig, OneromMetadataHeader, RomSlotType,
 };
 
 pub use onerom_fw_geometry::substitution::chip_substitution;
@@ -191,8 +191,9 @@ pub fn build_header(
         .build(props)
         .map_err(|e| format!("builder.build: {e}"))?;
 
-    let view = DeviceMemoryView::new(&metadata_buf, METADATA_BASE);
-    let header = OneromMetadataHeader::parse(&view, METADATA_BASE, Generations::UNKNOWN)
+    let metadata_base = FLASH_CS0_BASE_ADDR + FlashRegions::new(fw_version).metadata.start;
+    let view = DeviceMemoryView::new(&metadata_buf, metadata_base);
+    let header = OneromMetadataHeader::parse(&view, metadata_base, Generations::UNKNOWN)
         .map_err(|e| format!("metadata parse: {e:?}"))?;
     headers.push(((fw_version, board, config_json), header.clone()));
     Ok(header)

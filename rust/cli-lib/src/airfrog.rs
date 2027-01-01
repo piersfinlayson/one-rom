@@ -4,9 +4,11 @@
 
 //! One ROMs reached over WiFi through an Airfrog.
 
+use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::Board;
 use onerom_config::pin::{HeaderPin, ReservedPins};
 use onerom_fw_parser::ParsedDevice;
+use onerom_metadata::FlashRegions;
 use std::time::Duration;
 
 pub use airfrog_client::{Airfrog, AirfrogError, FoundAirfrog, Service, TargetInfo};
@@ -124,16 +126,19 @@ pub(crate) fn transport_failure(host: &str, e: picoboot::Error) -> Error {
 /// pins are reserved and their GPIOs are an I2C SDA and SCL pair, as
 /// `i2c_pins()` in plugins/system/usb/src/usb_i2c.c checks.
 pub fn manageable(image: &ParsedDevice, firmware: &[u8], board: &Board) -> bool {
-    let plugin = image.is_usb_run_capable() && plugin_has_i2c(firmware);
+    let plugin = image.is_usb_run_capable()
+        && image
+            .version()
+            .is_some_and(|version| plugin_has_i2c(firmware, version));
     i2c_on_sel_a_and_b(plugin, image.reserved_pins(), board)
 }
 
 const FIRST_I2C_PLUGIN: (u16, u16, u16) = (0, 3, 4);
 
-/// Whether the system plugin in `firmware` is a version with I2C. The
-/// version is at offset 8 of the plugin's header (`ora_plugin_header_t`).
-fn plugin_has_i2c(firmware: &[u8]) -> bool {
-    let start = onerom_metadata::SYSTEM_PLUGIN_OFFSET as usize;
+/// Whether the system plugin in the image `firmware` supports I2C. Its version
+/// is at offset 8 of `ora_plugin_header_t`.
+fn plugin_has_i2c(firmware: &[u8], version: FirmwareVersion) -> bool {
+    let start = FlashRegions::new(version).slots_start as usize;
     let Some(header) = firmware.get(start..start + 16) else {
         return false;
     };
@@ -215,9 +220,15 @@ mod tests {
         assert!(!i2c_on_sel_a_and_b(true, reserved(0b1100, 0), &b));
     }
 
-    /// A firmware image with a system plugin header of `version`.
-    fn with_plugin(version: (u16, u16, u16)) -> Vec<u8> {
-        let start = onerom_metadata::SYSTEM_PLUGIN_OFFSET as usize;
+    /// Firmware before and after the flash layout changed
+    const LAYOUTS: [FirmwareVersion; 2] = [
+        FirmwareVersion::new(0, 8, 2, 0),
+        FirmwareVersion::new(0, 9, 0, 0),
+    ];
+
+    /// An image with a system plugin of version `version`.
+    fn with_plugin(firmware: FirmwareVersion, version: (u16, u16, u16)) -> Vec<u8> {
+        let start = FlashRegions::new(firmware).slots_start as usize;
         let mut image = vec![0xFF; start + 256];
         image[start..start + 4].copy_from_slice(&onerom_metadata::PLUGIN_MAGIC.to_le_bytes());
         for (i, part) in [version.0, version.1, version.2].iter().enumerate() {
@@ -230,14 +241,17 @@ mod tests {
     /// it runs but Airfrog can't reach it.
     #[test]
     fn i2c_needs_usb_plugin_0_3_4() {
-        assert!(!plugin_has_i2c(&with_plugin((0, 3, 3))));
-        assert!(plugin_has_i2c(&with_plugin((0, 3, 4))));
-        assert!(plugin_has_i2c(&with_plugin((0, 4, 0))));
-        assert!(plugin_has_i2c(&with_plugin((1, 0, 0))));
-        let mut no_magic = with_plugin((0, 3, 4));
-        no_magic[onerom_metadata::SYSTEM_PLUGIN_OFFSET as usize] = 0;
-        assert!(!plugin_has_i2c(&no_magic));
-        assert!(!plugin_has_i2c(&[0xFF; 0x100]));
+        for firmware in LAYOUTS {
+            let has_i2c = |image: &[u8]| plugin_has_i2c(image, firmware);
+            assert!(!has_i2c(&with_plugin(firmware, (0, 3, 3))), "{firmware}");
+            assert!(has_i2c(&with_plugin(firmware, (0, 3, 4))), "{firmware}");
+            assert!(has_i2c(&with_plugin(firmware, (0, 4, 0))), "{firmware}");
+            assert!(has_i2c(&with_plugin(firmware, (1, 0, 0))), "{firmware}");
+            let mut no_magic = with_plugin(firmware, (0, 3, 4));
+            no_magic[FlashRegions::new(firmware).slots_start as usize] = 0;
+            assert!(!has_i2c(&no_magic), "{firmware}");
+            assert!(!has_i2c(&[0xFF; 0x100]), "{firmware}");
+        }
     }
 
     #[test]

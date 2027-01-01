@@ -247,7 +247,10 @@ impl Screen {
 
     /// How the flash fills up under the current form.
     pub fn usage(&self) -> Usage {
-        build::usage(&self.slots, self.plugins().len())
+        let version = self
+            .version
+            .map_or(onerom_gen::MIN_SUPPORTED_FIRMWARE_VERSION_V2, |v| v.0);
+        build::usage(version, &self.slots, self.plugins().len())
     }
 
     /// The plugins that would go into a build, system first.

@@ -52,7 +52,7 @@ static void usb_irq_handler(ora_irq_t irq);
 ORA_SECTION(".plugin_header")
 const ora_plugin_header_t ora_plugin_header = {
     .magic    = ORA_PLUGIN_MAGIC,
-    .api_version  = ORA_PLUGIN_VERSION_1,
+    .api_version  = ORA_PLUGIN_API_VERSION,
     .major_version = MAJOR_VERSION,
     .minor_version = MINOR_VERSION,
     .patch_version = PATCH_VERSION,
@@ -63,8 +63,8 @@ const ora_plugin_header_t ora_plugin_header = {
     .overrides1 = ORA_OVERRIDE1_DISABLE_VBUS_DETECT,
     .properties1 = ORA_PROPERTY1_SUPPORTS_YIELD | ORA_PROPERTY1_RESERVE_USB,
     .min_fw_major_version = 0,
-    .min_fw_minor_version = 8,
-    .min_fw_patch_version = 1,
+    .min_fw_minor_version = 9,
+    .min_fw_patch_version = 0,
     .usb_controller_dpram_size = CFG_TUD_RP2040_DPRAM_SIZE,
 #if defined(ORA_HOST_TEST)
     // A host build's addresses don't fit the field and nothing reads it.
@@ -394,13 +394,13 @@ static void usb_irq_handler(ora_irq_t irq) {
 // its USB controller interrupt handler, which dcd_int_handler() calls, so
 // registering and removing a handler do nothing.
 #if !defined(ORA_HOST_TEST)
-void irq_add_shared_handler(uint32_t num, ora_irq_handler_t handler, uint8_t order) {
+void irq_add_shared_handler(uint32_t num, void (*handler)(void), uint8_t order) {
     (void)num;
     (void)handler;
     (void)order;
 }
 
-void irq_remove_handler(uint32_t num, ora_irq_handler_t handler) {
+void irq_remove_handler(uint32_t num, void (*handler)(void)) {
     (void)num;
     (void)handler;
 }

@@ -25,7 +25,7 @@ use crate::device::Device;
 use crate::{Ctx, Scenario};
 use onerom_metadata::{
     FLASH_CS0_BASE_ADDR, LIVE_ROM_BASE_ADDR, USB_DPRAM_BASE_ADDR, USB_DPRAM_SIZE,
-    USER_PLUGIN_OFFSET,
+    USER_PLUGIN_OFFSET_ORA_V2, USER_PLUGIN_SIZE,
 };
 use onerom_plugin_tester::run::Outcome;
 
@@ -732,7 +732,7 @@ fn active_slot_size(dev: &Device) -> Result<u32, String> {
 /// touch: `FLASH_PROTECTED_END` from `usb_picobootx.h`, which is the firmware,
 /// its metadata and the system plugin slot.
 const FLASH_BASE: u32 = FLASH_CS0_BASE_ADDR;
-const FLASH_PROTECTED_END: u32 = FLASH_BASE + USER_PLUGIN_OFFSET;
+const FLASH_PROTECTED_END: u32 = FLASH_BASE + USER_PLUGIN_OFFSET_ORA_V2;
 
 /// The logical ROM range reads the image the device is serving.
 fn the_logical_rom_range_is_readable(dev: &mut Device, _ctx: &Ctx) -> Result<Outcome, String> {
@@ -885,12 +885,9 @@ fn a_write_past_the_logical_rom_range_is_refused(
 
 /// The firmware's own flash is not writable through picoboot.
 ///
-/// A host that overwrites the first 128KB of flash bricks the device, so the
-/// plugin refuses that range outright — and refuses it as NOT_PERMITTED,
-/// "understood and refused", rather than as the NOT_FOUND that means no range
-/// owns the address.  What must be refused with it is a write that starts below
-/// flash and runs into it, which is why the check is a range overlap rather than
-/// a test of where the write begins.
+/// Overwriting the firmware, metadata or system plugin bricks a running One ROM,
+/// so it must fail with NOT_PERMITTED.  This includes a write that starts below
+/// flash and runs into it.
 fn a_write_into_protected_flash_is_refused(
     dev: &mut Device,
     _ctx: &Ctx,
@@ -957,6 +954,46 @@ fn a_write_past_protected_flash_reaches_the_default_range(
         ));
     }
 
+    Ok(Outcome::Pass)
+}
+
+/// Erasing the firmware, metadata or system plugin bricks a running One ROM.
+fn an_erase_of_protected_flash_is_refused(dev: &mut Device, _ctx: &Ctx) -> Result<Outcome, String> {
+    const SECTOR: u32 = 4096;
+    let cases = [
+        ("the whole of flash", FLASH_BASE, 0x20_0000, NOT_PERMITTED),
+        ("the first sector", FLASH_BASE, SECTOR, NOT_PERMITTED),
+        (
+            "the last protected sector",
+            FLASH_PROTECTED_END - SECTOR,
+            SECTOR,
+            NOT_PERMITTED,
+        ),
+        (
+            "the sectors either side of the end of the protected region",
+            FLASH_PROTECTED_END - SECTOR,
+            2 * SECTOR,
+            NOT_PERMITTED,
+        ),
+        (
+            "the user plugin's first sector",
+            FLASH_PROTECTED_END,
+            SECTOR,
+            OK,
+        ),
+        (
+            "the first ROM slot's first sector",
+            FLASH_PROTECTED_END + USER_PLUGIN_SIZE as u32,
+            SECTOR,
+            OK,
+        ),
+    ];
+    for (label, addr, size, want) in cases {
+        let found = dev.pb_erase_prepare(addr, size);
+        if found != want {
+            return Err(format!("an erase of {label} answered {found}, not {want}"));
+        }
+    }
     Ok(Outcome::Pass)
 }
 
@@ -1228,6 +1265,12 @@ pub static SCENARIOS: &[Scenario] = &[
         name: "picobootx.a_write_past_protected_flash_reaches_the_default_range",
         about: "flash past the protected region is left to the default range handler",
         run: a_write_past_protected_flash_reaches_the_default_range,
+        before_start: None,
+    },
+    Scenario {
+        name: "picobootx.an_erase_of_protected_flash_is_refused",
+        about: "an erase overlapping the firmware's own flash answers NOT_PERMITTED, and one past it OK",
+        run: an_erase_of_protected_flash_is_refused,
         before_start: None,
     },
     Scenario {

@@ -589,12 +589,13 @@ mod tests {
         let image = vec![0; 2 * 1024 * 1024 + 4096];
         let plan = FlashPlan::new(&image, &chips(BoardSize::L)).unwrap();
         let lines = plan_lines(&plan);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 5);
         for (line, values) in lines.iter().zip([
             ["2097152", "0x10000000"],
             ["4096", "0x11000000"],
             ["4096", "0x11000000"],
-            ["2097152", "0x10000000"],
+            ["2093056", "0x10001000"],
+            ["4096", "0x10000000"],
         ]) {
             assert!(holds(line, &values), "{line}");
         }

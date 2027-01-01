@@ -60,7 +60,7 @@ fn emit_file_header(schema: &Schema, out: &mut String) {
 //
 // {desc}
 //
-{region}// Copyright (C) 2026 Piers Finlayson <piers@piers.rocks>
+// Copyright (C) 2026 Piers Finlayson <piers@piers.rocks>
 //
 // MIT License
 //
@@ -81,12 +81,6 @@ fn emit_file_header(schema: &Schema, out: &mut String) {
 ",
         name = schema.schema.name,
         desc = schema.schema.description,
-        region = match schema.metadata_region() {
-            Some((base, size)) => {
-                format!("// Metadata base address: 0x{base:08X}  ({size} bytes reserved)\n//\n")
-            }
-            None => String::new(),
-        },
         guard = guard,
         source = schema.source,
     ));

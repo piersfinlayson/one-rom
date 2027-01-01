@@ -25,6 +25,8 @@ pub struct Schema {
     #[serde(default)]
     pub versions: Vec<StructVersion>,
     #[serde(default)]
+    pub plugin_api_versions: Vec<PluginApiVersion>,
+    #[serde(default)]
     pub constants: Vec<Constant>,
     #[serde(default)]
     pub type_aliases: Vec<TypeAlias>,
@@ -371,6 +373,24 @@ pub struct StructVersion {
 }
 
 // ---------------------------------------------------------------------------
+// [[plugin_api_versions]]
+// ---------------------------------------------------------------------------
+
+/// The plugin API constant for the last `[[plugin_api_versions]]` entry.
+pub const ORA_PLUGIN_API_VERSION: &str = "ORA_PLUGIN_API_VERSION";
+
+/// Used for schemas without a `[[plugin_api_versions]]` table.
+pub const FIRST_PLUGIN_API_VERSION: u32 = 1;
+
+/// A plugin API version and its first firmware release.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PluginApiVersion {
+    pub version: u32,
+    pub first_release: String,
+}
+
+// ---------------------------------------------------------------------------
 // [[constants]]
 // ---------------------------------------------------------------------------
 
@@ -408,6 +428,9 @@ pub struct Constant {
     #[serde(default)]
     pub ora_api: bool,
 
+    /// The plugin API name, if it isn't `ORA_` plus this constant's name.
+    pub ora_name: Option<String>,
+
     /// Whether this constant is also written into the linker-script fragment,
     /// which a linker script can include where it cannot include a C header.
     /// False for every constant no linker script uses.
@@ -428,13 +451,20 @@ pub struct Constant {
     pub deprecated_release: Option<String>,
 }
 
+const ORA_PREFIX: &str = "ORA_";
+
+/// The default plugin API name of a schema item.
+pub(crate) fn derived_ora_name(name: &str) -> String {
+    format!("{ORA_PREFIX}{name}")
+}
+
 impl Constant {
     /// The name this constant takes in the ORA plugin API.
-    ///
-    /// Derived rather than given, so the two names always correspond and
-    /// either can be found from the other.
     pub fn ora_name(&self) -> String {
-        format!("ORA_{}", self.name)
+        match &self.ora_name {
+            Some(name) => name.clone(),
+            None => derived_ora_name(&self.name),
+        }
     }
 
     /// What every generator writes above this constant: its comment, plus the
@@ -483,6 +513,13 @@ pub(crate) fn with_deprecation_note(
 }
 
 impl Schema {
+    /// The newest plugin API version.
+    pub fn plugin_api_version(&self) -> u32 {
+        self.plugin_api_versions
+            .last()
+            .map_or(FIRST_PLUGIN_API_VERSION, |v| v.version)
+    }
+
     /// The constants the ORA plugin API carries, in schema order.
     pub fn ora_constants(&self) -> impl Iterator<Item = &Constant> {
         self.constants.iter().filter(|c| c.ora_api)
@@ -499,7 +536,7 @@ impl Schema {
 
     /// Every name the generated plugin headers define, each with what it is
     /// the name of: the `ora_api` constants, enum values, bit field masks and
-    /// shifts, then the metadata keys.
+    /// shifts, the metadata keys, then the plugin API version.
     fn ora_names(&self) -> Vec<(String, String)> {
         let mut names: Vec<(String, String)> = self
             .ora_constants()
@@ -531,6 +568,12 @@ impl Schema {
             names.push((
                 crate::keys_gen::ora_name(&entry.key.name),
                 format!("plugin key {}", entry.key.name),
+            ));
+        }
+        if !self.plugin_api_versions.is_empty() {
+            names.push((
+                ORA_PLUGIN_API_VERSION.to_string(),
+                "the plugin API version".to_string(),
             ));
         }
         names
@@ -677,10 +720,9 @@ impl EnumVariant {
         with_deprecation_note(self.comment.as_deref(), self.deprecated_release.as_deref())
     }
 
-    /// The name this value takes in the ORA plugin API, derived as a
-    /// constant's is.
+    /// The name this value takes in the ORA plugin API.
     pub fn ora_name(&self) -> String {
-        format!("ORA_{}", self.name)
+        derived_ora_name(&self.name)
     }
 
     /// What the plugin-facing header writes above this value: everything
@@ -779,11 +821,11 @@ impl BitfieldMember {
     }
 
     pub fn ora_name(&self) -> String {
-        format!("ORA_{}", self.name)
+        derived_ora_name(&self.name)
     }
 
     pub fn ora_shift_name(&self) -> String {
-        format!("ORA_{}", self.shift_name())
+        derived_ora_name(&self.shift_name())
     }
 
     pub fn documentation(&self) -> Option<String> {
@@ -1344,10 +1386,12 @@ impl Schema {
         schema.validate_gated_counts()?;
         schema.validate_marker_order()?;
         schema.validate_release_strings()?;
+        schema.validate_plugin_api_versions()?;
         schema.validate_constant_releases()?;
         schema.validate_constant_deprecations()?;
         schema.validate_enum_releases()?;
         schema.validate_bitfield_releases()?;
+        schema.validate_constant_ora_names()?;
         schema.validate_ora_names()?;
         schema.validate_linker_constants()?;
         schema.validate_metadata_region()?;
@@ -2073,6 +2117,14 @@ impl Schema {
                 ));
             }
         }
+        for v in &self.plugin_api_versions {
+            if !is_release(&v.first_release) {
+                return Err(bad(
+                    format!("first_release on plugin API version {}", v.version),
+                    &v.first_release,
+                ));
+            }
+        }
         for c in &self.constants {
             if let Some(release) = &c.first_release
                 && !is_release(release)
@@ -2148,6 +2200,37 @@ impl Schema {
                         release,
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that plugin API versions are consecutive from 1, each with a later
+    /// release than the last.  Lookups by firmware version require this order.
+    fn validate_plugin_api_versions(&self) -> Result<(), Box<dyn std::error::Error>> {
+        for (v, expected) in self
+            .plugin_api_versions
+            .iter()
+            .zip(FIRST_PLUGIN_API_VERSION..)
+        {
+            if v.version != expected {
+                return Err(format!(
+                    "[[plugin_api_versions]] has version {} where version {expected} belongs - \
+                     the versions start at {FIRST_PLUGIN_API_VERSION} and rise by 1",
+                    v.version
+                )
+                .into());
+            }
+        }
+        for pair in self.plugin_api_versions.windows(2) {
+            let [older, newer] = pair else { continue };
+            if release_parts(&newer.first_release) <= release_parts(&older.first_release) {
+                return Err(format!(
+                    "plugin API version {} is from {} and version {} is from {} - each version is \
+                     from a later release than the one before",
+                    older.version, older.first_release, newer.version, newer.first_release
+                )
+                .into());
             }
         }
         Ok(())
@@ -2247,6 +2330,31 @@ impl Schema {
         Ok(())
     }
 
+    /// Check that a constant with an `ora_name` has `ora_api`, and that the name
+    /// starts with `ORA_`.
+    fn validate_constant_ora_names(&self) -> Result<(), Box<dyn std::error::Error>> {
+        for c in &self.constants {
+            let Some(ora_name) = &c.ora_name else {
+                continue;
+            };
+            if !c.ora_api {
+                return Err(format!(
+                    "constant {} has the ora_name {ora_name} but is not in the plugin API",
+                    c.name
+                )
+                .into());
+            }
+            if !ora_name.starts_with(ORA_PREFIX) {
+                return Err(format!(
+                    "constant {}'s ora_name is {ora_name}, which doesn't start with {ORA_PREFIX}",
+                    c.name
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     /// Check that no two things take the same name in the generated plugin
     /// headers.  A plugin includes both through `api.h`, where two definitions
     /// of one name fail its build, or pass unnoticed where the values match.
@@ -2306,9 +2414,8 @@ impl Schema {
     /// Check the constants describing the metadata region, where the schema
     /// declares either of the two that make one.
     ///
-    /// The generated Rust defines `METADATA_BASE: u32` as the sum of two of
-    /// them, so both are `u32`.  Hosts size their buffers from
-    /// `METADATA_SIZE`, so it is a `usize`.
+    /// Hosts add the offset to the flash chip's address, so both are `u32`.
+    /// They size their buffers from `METADATA_SIZE`, so it is a `usize`.
     fn validate_metadata_region(&self) -> Result<(), Box<dyn std::error::Error>> {
         let declared = |name: &str| self.constants.iter().find(|c| c.name == name);
         if declared(METADATA_OFFSET).is_none() && declared(METADATA_SIZE).is_none() {

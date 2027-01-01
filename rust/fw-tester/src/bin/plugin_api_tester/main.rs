@@ -269,6 +269,10 @@ fn run_slot(
         tests::info::test_metadata_board_size(board, jumpers, log_enabled, sel),
     );
     report.add(
+        "metadata_data_slew_drive",
+        tests::info::test_metadata_data_slew_drive(board, jumpers, log_enabled, sel),
+    );
+    report.add(
         "standby_boot",
         tests::standby::test_standby_boot(board, jumpers, log_enabled, set_idx, sel),
     );
@@ -343,16 +347,8 @@ fn run_slot(
         "reboot_bootrom_fails",
         tests::reboot::test_reboot_bootrom_fails(&emulator),
     );
-    report.add(
-        "reboot_bootsel",
-        tests::reboot::test_reboot_bootsel(&emulator),
-    );
 
     // Platform: memory, clocks, peripherals and the cooperative yield.
-    report.add(
-        "no_allocator",
-        tests::platform::test_no_allocator(&emulator),
-    );
     report.add("alloc_mem", tests::platform::test_alloc_mem(&emulator));
     report.add("peer_data", tests::peer::test_peer_data(&emulator));
     report.add("hw_claims", tests::claim_hw::test_hw_claims(&emulator));
@@ -375,8 +371,8 @@ fn run_slot(
         report.skip("pio_led_claim", "board has no RGB LED");
     }
     report.add(
-        "peripheral_and_irq_calls",
-        tests::platform::test_peripheral_and_irq_calls(&emulator, tests::gpio::max_gpios(board)),
+        "setup_adc",
+        tests::platform::test_setup_adc(&emulator, tests::gpio::max_gpios(board)),
     );
     report.add("yield", tests::platform::test_yield(&emulator));
 

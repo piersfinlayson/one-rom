@@ -23,6 +23,7 @@ use onerom_config::Model;
 use onerom_config::mcu::Rp235xChipId;
 use onerom_metadata::{MaybeKnown, OneromBoardSize, USB_PLUGIN_PID, USB_PLUGIN_VID};
 
+use crate::analyse::DetectState;
 use crate::app::AppMessage;
 use crate::hw::HardwareInfo;
 use crate::internal_error;
@@ -172,6 +173,15 @@ impl Address {
         };
 
         base + offset
+    }
+}
+
+/// Increases `words` if it's too few to include a Fire's metadata. Detect Device
+/// tries Ice first, which requests less.
+pub(crate) fn usb_read_words(model: Model, words: usize) -> usize {
+    match model {
+        Model::Fire => words.max(DetectState::Fire.read_len() / 4),
+        Model::Ice => words,
     }
 }
 
@@ -587,6 +597,30 @@ pub(crate) fn load_error(error: CliError) -> String {
     }
 }
 
+/// Flash error text. Replaces advice to update onerom with advice to update
+/// Studio.
+#[allow(clippy::wildcard_enum_match_arm)]
+pub(crate) fn flash_error(error: &CliError) -> String {
+    match error {
+        CliError::FlashNotPermitted {
+            operation,
+            address,
+            len,
+            running,
+        } => {
+            let stop = if *running {
+                "\n  Stop One ROM and try again."
+            } else {
+                ""
+            };
+            format!(
+                "One ROM refused to {operation} {len} bytes at {address:#010x}.{stop}\n  If its firmware is newer than this version of Studio, update Studio."
+            )
+        }
+        _ => error.to_string(),
+    }
+}
+
 // Generic read back method
 async fn read_back_async(device: DeviceType, client: Client, hw_info: HardwareInfo) -> AppMessage {
     match device {
@@ -672,6 +706,28 @@ mod tests {
     use super::*;
     use probe_rs::probe::DebugProbeInfo;
     use probe_rs::probe::cmsisdap::CmsisDapFactory;
+
+    /// Quotes the line that's only displayed for a running One ROM.
+    #[test]
+    fn a_flash_change_that_isnt_permitted_is_worded_for_studio() {
+        for running in [true, false] {
+            let error = CliError::FlashNotPermitted {
+                operation: onerom_cli::FlashOperation::Erase,
+                address: 0x1001_8000,
+                len: 4096,
+                running,
+            };
+            let text = flash_error(&error);
+            assert!(
+                text.contains("4096") && text.contains("0x10018000"),
+                "{text}"
+            );
+            assert!(!text.contains("onerom"), "{text}");
+            assert_eq!(text.contains("Stop One ROM"), running, "{text}");
+        }
+        let other = CliError::UnknownFlashStep;
+        assert_eq!(flash_error(&other), other.to_string());
+    }
 
     fn probe(serial: &str) -> ProbeType {
         let serial = Some(serial.to_string());

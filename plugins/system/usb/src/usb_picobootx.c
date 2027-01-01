@@ -533,13 +533,13 @@ pb_status_t app_picoboot_flash_erase_prepare(
         return st;
     }
 
-#if 0
+    // Erasing these while One ROM is running bricks it
     if (args->addr < FLASH_PROTECTED_END &&
         (args->addr + args->size) > ORA_FLASH_CS0_BASE_ADDR) {
-        ERR("flash_erase_prepare: address in protected flash region: addr=0x%08x size=%u", args->addr, args->size);
+        LOG("flash_erase_prepare: address in protected flash region: addr=0x%08lx size=%lu",
+            (unsigned long)args->addr, (unsigned long)args->size);
         return PB_STATUS_NOT_PERMITTED;
     }
-#endif
 
     return PB_STATUS_OK;
 }

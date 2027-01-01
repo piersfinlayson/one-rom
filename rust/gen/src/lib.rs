@@ -38,7 +38,7 @@ pub use ihex::{IhexError, decode_ihex, encode_ihex};
 pub use image::{Chip, ChipSet, ChipSetType, CsConfig, CsLogic, FileFormat, SizeHandling};
 pub use image::{MAX_IMAGE_SIZE, PAD_BLANK_BYTE, PAD_NO_CHIP_BYTE};
 pub use image::{num_excess_addr_lines, requires_half_select_cs1};
-pub use meta::{MAX_METADATA_LEN, Metadata, PAD_METADATA_BYTE};
+pub use meta::{Metadata, PAD_METADATA_BYTE};
 use onerom_config::mcu::{Family, Variant};
 pub use recover::{
     ChipData, RecoverError, RecoveredConfig, RecoveryProblem, SlotName, check_known, recover_config,
@@ -74,34 +74,6 @@ pub use v2::unscramble::{UnscrambleError, unscramble_slot};
 /// Version of metadata produced by this version of the crate
 pub const METADATA_VERSION: u32 = 1;
 const METADATA_VERSION_STR: &str = "1";
-
-/// Firmware size reserved at the start of flash, before metadata
-pub const FIRMWARE_SIZE: usize = onerom_metadata::FIRMWARE_SIZE;
-
-// The V1 and V2 metadata regions are the same size, which is what lets
-// [`rom_data_space`] serve both build paths. `MAX_METADATA_LEN` bounds what the
-// V1 writer emits; `METADATA_SIZE` is the fixed region the V2 layout reserves.
-// If they ever diverge, `rom_data_space` needs to take the metadata size (or
-// the schema) as an argument rather than assuming one value.
-const _: () = assert!(MAX_METADATA_LEN == onerom_metadata::METADATA_SIZE);
-
-/// Flash available for ROM image data on the first flash chip with
-/// `mcu_variant`, in bytes.
-///
-/// This is the whole first chip less the two fixed regions that precede the
-/// ROM images: the firmware ([`FIRMWARE_SIZE`], 48KB) and the metadata region
-/// (16KB). On the RP2350's 2MB flash that leaves 1984KB.
-///
-/// The V1 builder bounds its composed ROM data with this. The V2 builder
-/// places slots here and on a second chip where the board has one (see
-/// [`FlashChips`]).
-/// Note the separate, smaller [`MAX_IMAGE_SIZE`] cap that applies to any
-/// *single* slot - that is a RAM limit, not a flash one, so a set of images can
-/// be within this space yet still contain a slot that is too large to serve.
-pub fn rom_data_space(mcu_variant: onerom_config::mcu::Variant) -> usize {
-    let first = FlashChips::first_for(mcu_variant);
-    (first.end - first.start) as usize - FIRMWARE_SIZE - MAX_METADATA_LEN
-}
 
 pub const MIN_FIRMWARE_OVERRIDES_VERSION: FirmwareVersion = FirmwareVersion::new(0, 6, 0, 0);
 
@@ -296,6 +268,12 @@ pub enum Error {
     Base64,
     Base16,
     InvalidPluginImage {
+        plugin_type: ChipType,
+        image_file: String,
+        error: String,
+    },
+    /// A plugin has a different plugin API version or requires later firmware.
+    PluginForOtherFirmware {
         plugin_type: ChipType,
         image_file: String,
         error: String,
@@ -666,6 +644,11 @@ impl core::fmt::Display for Error {
             Error::Base64 => write!(f, "Base64 encoding/decoding error"),
             Error::Base16 => write!(f, "Base16 encoding/decoding error"),
             Error::InvalidPluginImage {
+                plugin_type,
+                image_file,
+                error,
+            }
+            | Error::PluginForOtherFirmware {
                 plugin_type,
                 image_file,
                 error,
@@ -1575,28 +1558,5 @@ mod tests {
         assert!(second_chip_supported(fire_40_a, new));
         assert!(!second_chip_supported(fire_40_a, old));
         assert!(!second_chip_supported(fire_24_f, new));
-    }
-
-    /// The ROM budget is the flash less the firmware and metadata regions -
-    /// 1984KB of the RP2350's 2MB. Both builder paths bound their composed ROM
-    /// data with this, so a wrong value here silently changes what builds.
-    #[test]
-    fn rom_data_space_excludes_the_firmware_and_metadata_regions() {
-        let space = rom_data_space(Variant::RP2350);
-        assert_eq!(space, 1984 * 1024);
-        let first = onerom_metadata::otp::FlashLayout::of(BoardSize::M).cs0;
-        assert_eq!(
-            space,
-            onerom_metadata::otp::flash_size_bytes(first) - FIRMWARE_SIZE - MAX_METADATA_LEN
-        );
-        assert_eq!(rom_data_space(Variant::RP2350B), space);
-    }
-
-    /// A single slot can be at most MAX_IMAGE_SIZE, which must stay well inside
-    /// the whole-flash budget - otherwise the per-slot RAM cap, not flash,
-    /// would be what limits a single-image build.
-    #[test]
-    fn a_single_slot_fits_the_rom_budget() {
-        assert!(MAX_IMAGE_SIZE < rom_data_space(Variant::RP2350));
     }
 }

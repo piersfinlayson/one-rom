@@ -9,8 +9,8 @@
 ORA_USER_PLUGIN(
     slot_colour_setup,
     slot_colour_loop,
-    0, 1, 2, 0,     // Plugin version
-    0, 7, 2         // Minimum One ROM firmware version required
+    0, 1, 3, 0,     // Plugin version
+    0, 9, 0         // Minimum One ROM firmware version required
 );
 
 #define BRIGHTNESS_PERCENT  50u

@@ -2,18 +2,12 @@
 //
 // MIT License
 
-//! Tests for the platform calls: memory, peripherals, interrupts and the
-//! cooperative yield.
+//! Tests for the platform calls: memory, the ADC and the cooperative yield.
 //!
 //! # What this build can see
 //!
-//! `ora_setup_adc`, `ora_enable_irq` and `ora_register_irq` all touch hardware
-//! this process does not have — the ADC block, the USB PLL and the NVIC — so
-//! under `TEST_BUILD` each is compiled down to a log line that goes to the
-//! host's stdout.  The tests below therefore pin their entry points and the
-//! argument range a plugin passes, and fence them against disturbing anything
-//! the rest of the API reports.  They cannot assert the register writes, and
-//! nothing in this build can.
+//! `ora_setup_adc` only logs in a `TEST_BUILD`, as the ADC and USB PLL aren't
+//! emulated.  Its test can't check the register writes.
 //!
 //! `ora_get_clkref_mhz` is worse off and has no test at all: it dereferences
 //! the absolute address of the RP2350 clocks block, which is unmapped in this
@@ -25,36 +19,6 @@ use onerom_metadata::{
     ALLOC_REQUEST_MIN_SIZE, USB_DPRAM_ACCESS_CYCLES, USB_DPRAM_BASE_ADDR, USB_DPRAM_SIZE,
     onerom_firmware_flag_t,
 };
-
-/// A handler address to hand `ora_register_irq`.  The firmware stores the
-/// pointer and nothing in this process ever dispatches to it.
-unsafe extern "C" fn dummy_irq_handler() {}
-
-/// The deprecated `ora_alloc` and `plugin_get_free_mem` hand out no memory.
-pub fn test_no_allocator(emu: &Emulator) -> Result<(), String> {
-    let free = emu.get_free_mem();
-    let mut errors = Vec::new();
-
-    if free != 0 {
-        errors.push(format!("get_free_mem reports {free} bytes free"));
-    }
-
-    for size in [0usize, 1, 4, 1024, 512 * 1024, usize::MAX] {
-        let p = emu.alloc(size);
-        if p != 0 {
-            errors.push(format!(
-                "alloc({size}) returned 0x{p:X} from a {free} byte pool"
-            ));
-        }
-    }
-
-    if errors.is_empty() {
-        println!("  deprecated allocator: free_mem 0, alloc always NULL");
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
-}
 
 const ALL_LIMITATIONS: u32 =
     ffi::ORA_MEM_ACCEPT_ALIGNED_ONLY | ffi::ORA_MEM_ACCEPT_NO_EXEC | ffi::ORA_MEM_ACCEPT_SLOWER;
@@ -205,17 +169,8 @@ pub fn test_alloc_mem(emu: &Emulator) -> Result<(), String> {
     Ok(())
 }
 
-/// The peripheral and interrupt calls take every argument a plugin passes them
-/// and leave the running device alone.
-///
-/// Each of the three is a hardware call this build compiles out (see the module
-/// docs), so what is asserted is the boundary: both declared IRQs, a handler
-/// and the NULL that deregisters it, enable and disable, and the ADC setup that
-/// brings up the USB PLL on a device.  The fence is what the rest of the API
-/// says afterwards — the clocks, the active RAM slot and the GPIO
-/// classification are all read back, because on a device these calls touch
-/// clocks and the NVIC and a plugin's next call must still be answered.
-pub fn test_peripheral_and_irq_calls(emu: &Emulator, max_gpios: u8) -> Result<(), String> {
+/// Tests that ADC setup doesn't change the clocks, active RAM slot or GPIO uses.
+pub fn test_setup_adc(emu: &Emulator, max_gpios: u8) -> Result<(), String> {
     let sysclk_before = emu.sysclk_mhz();
     let (slot_result_before, slot_before) = emu.get_active_ram_slot();
     let uses_before: Vec<u8> = (0..max_gpios)
@@ -223,17 +178,6 @@ pub fn test_peripheral_and_irq_calls(emu: &Emulator, max_gpios: u8) -> Result<()
         .collect();
 
     emu.setup_adc();
-
-    for irq in [
-        onerom_metadata::onerom_irq_t::IRQ_TIMER0_IRQ_0.0,
-        onerom_metadata::onerom_irq_t::IRQ_USBCTRL_IRQ.0,
-    ] {
-        emu.register_irq(irq, Some(dummy_irq_handler));
-        emu.enable_irq(irq, true);
-        emu.enable_irq(irq, false);
-        // A NULL handler deregisters, which on a device also disables the IRQ.
-        emu.register_irq(irq, None);
-    }
 
     let mut errors = Vec::new();
     let sysclk_after = emu.sysclk_mhz();
@@ -259,7 +203,7 @@ pub fn test_peripheral_and_irq_calls(emu: &Emulator, max_gpios: u8) -> Result<()
     }
 
     if errors.is_empty() {
-        println!("  ADC setup and 2 IRQs registered, enabled, disabled, released");
+        println!("  ADC setup changed nothing else");
         Ok(())
     } else {
         Err(errors.join("; "))

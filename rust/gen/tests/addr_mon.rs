@@ -11,12 +11,15 @@ use onerom_gen::{
     Builder, Error, FileData, MAX_ADDR_MON_MIN_CS_ACT_NS, MIN_ADDR_MON_MIN_CS_ACT_VERSION,
 };
 use onerom_metadata::{
-    ADDR_MON_MIN_CS_ACT_NOT_SET, DeviceMemoryView, Generations, METADATA_BASE,
+    ADDR_MON_MIN_CS_ACT_NOT_SET, DeviceMemoryView, FLASH_CS0_BASE_ADDR, Generations,
     OneromMetadataHeader, metadata_generation_for,
 };
 
 const V0_8_0: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
 const V0_8_1: FirmwareVersion = FirmwareVersion::new(0, 8, 1, 0);
+
+/// These tests use firmware before v0.9.0
+const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + 0xC000;
 
 const NOT_SET: u8 = ADDR_MON_MIN_CS_ACT_NOT_SET;
 const MAX: u16 = MAX_ADDR_MON_MIN_CS_ACT_NS;

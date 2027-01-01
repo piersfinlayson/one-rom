@@ -16,7 +16,7 @@ ORA_USER_PLUGIN(
     c64_char_led_setup,
     c64_char_led_loop,
     0, 1, 1, 0,     // Plugin version
-    0, 6, 9         // Minimum One ROM firmware version required
+    0, 9, 0         // Minimum One ROM firmware version required
 );
 
 // Ring buffer for captured addresses from PIO, written by DMA.  Must be

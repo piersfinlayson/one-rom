@@ -19,8 +19,8 @@ use crate::device::{self, Device};
 use crate::{Ctx, Scenario, ffi};
 use onerom_fw_emulator::{Emulator, OraResult, ffi as fw_ffi};
 use onerom_metadata::{
-    FLASH_CS0_BASE_ADDR, SYSTEM_PLUGIN_OFFSET, USB_PLUGIN_PID, USB_PLUGIN_VID, USER_PLUGIN_OFFSET,
-    USER_PLUGIN_SIZE,
+    FLASH_CS0_BASE_ADDR, SYSTEM_PLUGIN_OFFSET_ORA_V2, USB_PLUGIN_PID, USB_PLUGIN_VID,
+    USER_PLUGIN_OFFSET_ORA_V2, USER_PLUGIN_SIZE,
 };
 use onerom_plugin_tester::run::Outcome;
 
@@ -389,7 +389,7 @@ fn the_device_asks_for_usb_2_1(dev: &mut Device, _ctx: &Ctx) -> Result<Outcome, 
 // ---------------------------------------------------------------------------
 
 /// Address of the user plugin's peer data block, past its header.
-const PEER_DATA_ADDR: u32 = FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET + 0x200;
+const PEER_DATA_ADDR: u32 = FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET_ORA_V2 + 0x200;
 
 /// Write a version 1 USBc block with `flags` and the descriptions' addresses as words
 /// 3 to 5, followed by the 0 word, and point the user plugin's header at it.
@@ -420,9 +420,6 @@ pub(crate) fn request_serial_ports(
     channel_3_size: u16,
 ) {
     if device::install_plugin_slots(emu, 0) {
-        for index in [0, 1] {
-            Emulator::set_plugin_min_fw_version(index, 0, 8, 1);
-        }
         Emulator::set_plugin_channel_sizes(1, 0x100, channel_3_size);
         set_peer_data(flags, port_1_desc, port_2_desc);
     }
@@ -489,7 +486,7 @@ fn arrange_version_0_peer_data(emu: &Emulator) {
 
 /// The description is in the system plugin's region, not the user plugin's.
 fn arrange_serial_port_2_misplaced_description(emu: &Emulator) {
-    request_serial_port_2(emu, FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET, 0x40);
+    request_serial_port_2(emu, FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET_ORA_V2, 0x40);
 }
 
 /// A skip if the config has fewer than two ROM slots for the plugin headers.
@@ -600,7 +597,7 @@ fn serial_port_2_description_without_a_user_plugin(
 /// change the peer data and the flash between requests.  `default` is the
 /// description that replaces a bad one.
 fn check_descs(dev: &Device, word: usize, index: u8, default: &str) -> Result<Outcome, String> {
-    let region = FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET;
+    let region = FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET_ORA_V2;
     let end = region + USER_PLUGIN_SIZE as u32;
     let at = region + 0x100;
     let longest = "x".repeat(USB_PEER_SERIAL_PORT_DESC_MAX_LEN);
@@ -723,7 +720,7 @@ fn the_usbi_block_is_found_by_format(dev: &mut Device, _ctx: &Ctx) -> Result<Out
     }
 
     // As on a device, the system plugin's header contains the address.
-    let addr = FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET + 0x200;
+    let addr = FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET_ORA_V2 + 0x200;
     Emulator::set_flash_words(addr, &words);
     Emulator::set_plugin_peer_data(0, addr);
     let emu = dev.emulator();

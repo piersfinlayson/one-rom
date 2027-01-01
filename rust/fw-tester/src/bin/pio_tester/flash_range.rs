@@ -5,15 +5,14 @@
 //! The firmware's check that a ROM slot lies within the flash before it reads
 //! the slot.
 //!
-//! - The check at the edges of each chip and at the plugin regions on a first
-//!   chip too small to hold them.
+//! - The check at the edges of each chip, and for plugins on a small first chip.
 //! - Serving a slot on chip select 1 of an M board enters limp mode with
 //!   `LIMP_MODE_INVALID_CONFIG`. On an L board the same slot serves where the
 //!   board has a secondary flash chip select.
 //! - A plugin slot outside the flash fails the firmware's plugin check.
 //! - A valid plugin header passes the plugin check with its slot in its region
 //!   and fails with the slot on chip select 1 of an M board or its entry point
-//!   past its region.
+//!   outside its region.
 //! - The boot plugin parse applies a VBUS detect override only from a plugin
 //!   the firmware starts.
 //! - A plugin's yield capability comes from its header only where its slot
@@ -29,8 +28,8 @@ use onerom_metadata::otp::flash_size_bytes;
 use onerom_metadata::{
     FLASH_CS0_BASE_ADDR, FLASH_CS1_BASE_ADDR, LimpModePattern,
     OTP_BOOT_FLAGS0_FLASH_DEVINFO_ENABLE, OTP_BOOT_FLAGS0_ROW, OTP_FLASH_DEVINFO_CS0_SIZE_SHIFT,
-    OTP_FLASH_DEVINFO_CS1_SIZE_SHIFT, OTP_FLASH_DEVINFO_ROW, OneromFlashSize, SYSTEM_PLUGIN_OFFSET,
-    SYSTEM_PLUGIN_SIZE, USER_PLUGIN_OFFSET, USER_PLUGIN_SIZE,
+    OTP_FLASH_DEVINFO_CS1_SIZE_SHIFT, OTP_FLASH_DEVINFO_ROW, OneromFlashSize,
+    SYSTEM_PLUGIN_OFFSET_ORA_V2, SYSTEM_PLUGIN_SIZE, USER_PLUGIN_OFFSET_ORA_V2, USER_PLUGIN_SIZE,
 };
 
 use crate::report::TestReport;
@@ -61,14 +60,14 @@ pub(crate) const PLUGINS: [Plugin; 2] = [
         label: "system",
         index: 0,
         plugin_type: ffi::ora_plugin_type_t_ORA_PLUGIN_TYPE_SYSTEM,
-        region: FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET,
+        region: FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET_ORA_V2,
         size: SYSTEM_PLUGIN_SIZE as u32,
     },
     Plugin {
         label: "user",
         index: 1,
         plugin_type: ffi::ora_plugin_type_t_ORA_PLUGIN_TYPE_USER,
-        region: FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET,
+        region: FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET_ORA_V2,
         size: USER_PLUGIN_SIZE as u32,
     },
 ];
@@ -213,12 +212,18 @@ fn check_placement(board: Board, generated: u32) -> Result<(), String> {
     let cs0_end = FLASH_CS0_BASE_ADDR + mb2;
     let cs1_end = FLASH_CS1_BASE_ADDR + mb2;
     let cs1_counts = board.external_flash_cs_pin().is_some();
-    let small = Some((
+    let kb128 = Some((
         OneromFlashSize::FlashSize128kb,
         OneromFlashSize::FlashSizeNone,
     ));
+    let kb256 = Some((
+        OneromFlashSize::FlashSize256kb,
+        OneromFlashSize::FlashSizeNone,
+    ));
+    let kb256_end = FLASH_CS0_BASE_ADDR + flash_size_bytes(OneromFlashSize::FlashSize256kb) as u32;
+    let [system, user] = &PLUGINS;
 
-    let cases: [(&str, Chips, u32, bool); 10] = [
+    let cases: [(&str, Chips, u32, bool); 11] = [
         ("where the generator put it", None, generated, true),
         ("ending at the first chip's end", None, cs0_end - size, true),
         (
@@ -259,15 +264,21 @@ fn check_placement(board: Board, generated: u32) -> Result<(), String> {
         ),
         (
             "at the system plugin region of a 128KB first chip",
-            small,
-            FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET,
-            size as usize <= SYSTEM_PLUGIN_SIZE,
+            kb128,
+            system.region,
+            false,
         ),
         (
-            "at the user plugin region of a 128KB first chip",
-            small,
-            FLASH_CS0_BASE_ADDR + USER_PLUGIN_OFFSET,
-            false,
+            "at the system plugin region of a 256KB first chip",
+            kb256,
+            system.region,
+            system.region + size <= kb256_end,
+        ),
+        (
+            "at the user plugin region of a 256KB first chip",
+            kb256,
+            user.region,
+            user.region + size <= kb256_end,
         ),
     ];
 
@@ -348,6 +359,13 @@ fn check_valid_plugin() -> Result<(), String> {
             (
                 "with its entry point past its region",
                 p.region + p.size,
+                p.region,
+                false,
+            ),
+            // Where the user plugin was before v0.9.0
+            (
+                "with its entry point in the region before its own",
+                p.entry() - p.size,
                 p.region,
                 false,
             ),

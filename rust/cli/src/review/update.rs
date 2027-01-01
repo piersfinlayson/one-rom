@@ -13,7 +13,9 @@ use std::path::Path;
 
 use onerom_app::{BoardSize, ReadBack, RecoveryProblem, published_plugins, read_back_file};
 use onerom_cli::Error;
+use onerom_cli::error::clone_destination_warning;
 use onerom_cli::image::parse_firmware;
+use onerom_cli::plugin::PluginType;
 use onerom_cli::read_back::{device_read_back_error, inline_files};
 use onerom_cli::slot::{check_slot_chip_types, parse_slots};
 use onerom_cli::usb::{FLASH_BASE, RAM_BASE};
@@ -33,12 +35,15 @@ use super::{command_of, failed, refused_lines, written_failure};
 use crate::args::Commands;
 use crate::firmware::{build_rom_image, resolve_release};
 use crate::test_board::{
-    Files, IMAGE_2364, NoFetch, USB_URL, base_firmware, image_2364_sets, image_2364_version,
-    image_with_plugins, image_with_usb,
+    Files, HOST_CONTROL_URL, IMAGE_2364, NoFetch, USB_URL, base_firmware, firmware_releases,
+    image_2364_sets, image_2364_version, image_file, image_with_plugins,
+    image_with_plugins_version, image_with_usb, inline_plugin, plugin_catalogue, published_plugin,
+    published_plugin_for, stub_plugin,
 };
 use crate::update::{
-    Command, add_slots, boot_slot_line, boot_slot_value, build_failure, check_recovered,
-    clone_config, plugin_config, read_source, source_error,
+    Command, add_slots, boot_slot_line, boot_slot_value, build_failure, build_with,
+    check_recovered, clone_config, firmware_config, firmware_failure, plugin_config, read_source,
+    source_error,
 };
 use onerom_cli::update::{SlotImage, firmware_change, plugin_changes, replace_rom};
 
@@ -110,7 +115,7 @@ async fn a_setting_that_isnt_recognised() {
 }
 
 /// The One ROM's firmware is the release after this build's, and new.bin's
-/// is v0.9.0, newer than the parser reads.
+/// is v0.10.0, which is too new to parse.
 #[tokio::test]
 async fn newer_firmware() {
     let image = image_2364_sets(Board::Fire24F, &["single"], &[]).await;
@@ -139,7 +144,7 @@ async fn newer_firmware() {
 
     let dir = tempfile::tempdir().unwrap();
     let new = dir.path().join("new.bin");
-    std::fs::write(&new, base_firmware(9)).unwrap();
+    std::fs::write(&new, base_firmware(10)).unwrap();
     clone_from(&new, "new.bin").await;
     println!();
 
@@ -237,7 +242,8 @@ async fn the_boot_slot() {
         println!();
     }
     for patch in [2, 1] {
-        let image = image_2364_version(patch, Board::Fire24F, &["single"; 3], &[]).await;
+        let version = FirmwareVersion::new(0, 8, patch, 0);
+        let image = image_2364_version(version, Board::Fire24F, &["single"; 3], &[]).await;
         println!("$ onerom update boot-slot --slot 7");
         written_failure(&boot_slot_value(&parse_firmware(&image).await, Some(7)).unwrap_err());
         println!();
@@ -278,6 +284,19 @@ fn a_version_that_isnt_released_for_the_board() {
     }
 }
 
+#[test]
+fn clone_onto_newer_firmware() {
+    let version = FirmwareVersion::new(0, 10, 0, 0);
+    println!("$ onerom clone --from old.bin --to FC9D67248E8E8023");
+    written_failure(&Error::CloneDestinationTooNew { version });
+    println!();
+    println!("$ onerom clone --from old.bin --to FC9D67248E8E8023 --force");
+    for line in clone_destination_warning(version).lines() {
+        println!("~ {line}");
+    }
+    println!("~ (the clone goes ahead)");
+}
+
 /// The source contains the published usb plugin, the unpublished
 /// activity.bin and kernal.bin. The clone reuses every slot.
 #[tokio::test]
@@ -309,6 +328,132 @@ async fn verbose_reused_slots() {
         println!("~ {line}");
     }
     println!("~ (the lines after are unchanged)");
+}
+
+/// usb has a release for v0.9.0 and host-control doesn't. my-plugin.bin isn't
+/// published.
+#[tokio::test]
+async fn a_plugin_that_doesnt_support_the_new_firmware() {
+    let old = FirmwareVersion::new(0, 8, 2, 0);
+    let new = FirmwareVersion::new(0, 9, 0, 0);
+    let (_, Files(mut served)) = published_plugin_for(PluginType::System, "usb", new);
+    served.extend(published_plugin(PluginType::User, "host-control").1.0);
+    served.push(plugin_catalogue());
+    served.push(firmware_releases(&["0.9.0", "0.8.2"]));
+    let served = Files(served);
+    for (plugins, sources) in [
+        ("usb and host-control", &[USB_URL, HOST_CONTROL_URL][..]),
+        ("my-plugin.bin", &["my-plugin.bin"][..]),
+    ] {
+        println!("### a One ROM with {plugins}");
+        println!("$ onerom update firmware --version 0.9.0");
+        let image = image_with_plugins_version(old, sources).await;
+        let read_back = read_back_file(&image).await.unwrap();
+        let config = inline_files(&read_back);
+        let e = build_with(Command::Update, &config, new, read_back.board, &served)
+            .await
+            .unwrap_err();
+        failed(e);
+        println!();
+    }
+}
+
+/// The fire-24-a is updated to v0.9.0, which has less space. The L fire-40-a is
+/// changed to v0.7.3, which only supports M.
+#[tokio::test]
+async fn a_rom_slot_that_doesnt_fit_the_new_firmware() {
+    let v0_8_2 = FirmwareVersion::new(0, 8, 2, 0);
+    let v0_9_0 = FirmwareVersion::new(0, 9, 0, 0);
+    let v0_7_3 = FirmwareVersion::new(0, 7, 3, 0);
+    let fire_24_a = async |sets: usize| {
+        image_2364_version(v0_8_2, Board::Fire24A, &vec!["single"; sets], &[]).await
+    };
+    let l_fire_40_a = image_file(BoardSize::L, 4).await;
+    for (image, plugin, version) in [
+        (fire_24_a(31).await, false, v0_9_0),
+        (fire_24_a(30).await, true, v0_9_0),
+        (l_fire_40_a.clone(), false, v0_7_3),
+        (l_fire_40_a, true, v0_7_3),
+    ] {
+        let mut read_back = read_back_file(&image).await.unwrap();
+        println!(
+            "### {} with firmware {}, {} ROM slots{}",
+            read_back.board.name(),
+            read_back.version,
+            read_back.config.chip_sets.len(),
+            if plugin { " and a system plugin" } else { "" }
+        );
+        if version == v0_9_0 {
+            // Avoids a warning about the image select jumpers
+            read_back.config.boot_slot = Some(0);
+        }
+        if plugin {
+            read_back.config.insert_chip_set(0, inline_plugin(version));
+        }
+        println!("$ onerom update firmware --version {version}");
+        failed(firmware_failure(&read_back, &[], version).await);
+        println!();
+    }
+}
+
+#[tokio::test]
+async fn a_firmware_update_with_a_plugin_of_the_one_roms_own() {
+    let v0_8_2 = FirmwareVersion::new(0, 8, 2, 0);
+    let v0_9_0 = FirmwareVersion::new(0, 9, 0, 0);
+    let image = image_with_plugins_version(v0_8_2, &["my-plugin.bin"]).await;
+    let read_back = read_back_file(&image).await.unwrap();
+    println!("$ onerom update firmware --version 0.9.0");
+    failed(firmware_failure(&read_back, &[], v0_9_0).await);
+    println!();
+
+    let dir = tempfile::tempdir().unwrap();
+    let spec = |name: &str, plugin_type| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, stub_plugin(plugin_type, v0_9_0)).unwrap();
+        format!("file={}", path.display())
+    };
+    println!("$ onerom update firmware --version 0.9.0 --plugin file=my-old-plugin.bin");
+    let path = dir.path().join("my-old-plugin.bin");
+    std::fs::write(&path, stub_plugin(PluginType::System, v0_8_2)).unwrap();
+    let old = [format!("file={}", path.display())];
+    // Remove the temporary directory from the path
+    let e = firmware_failure(&read_back, &old, v0_9_0).await.to_string();
+    failed(e.replace(&format!("{}/", dir.path().display()), ""));
+    println!();
+
+    println!("$ onerom update firmware --version 0.9.0 --plugin file=my-new-plugin.bin");
+    let (config, _) = firmware_config(
+        &read_back,
+        &[spec("my-new-plugin.bin", PluginType::System)],
+        &v0_9_0,
+        &onerom_cli::CliFetch,
+    )
+    .await
+    .unwrap();
+    let built = build_with(
+        Command::Update,
+        &config,
+        v0_9_0,
+        read_back.board,
+        &onerom_cli::CliFetch,
+    )
+    .await;
+    match built {
+        Ok(_) => {
+            if let Some(line) = firmware_change(Some(v0_8_2), v0_9_0) {
+                println!("~ {line}");
+            }
+            println!("~ Programming device - DO NOT DISCONNECT");
+            println!("~ Programming complete");
+        }
+        Err(e) => failed(e),
+    }
+    println!();
+
+    println!("$ onerom update firmware --plugin file=a.bin --plugin file=b.bin");
+    let specs = ["a.bin", "b.bin"].map(|name| spec(name, PluginType::System));
+    let e = firmware_config(&read_back, &specs, &v0_9_0, &onerom_cli::CliFetch).await;
+    failed(e.unwrap_err());
 }
 
 /// The One ROM has standby set in slot 0, which v0.7.3 predates.

@@ -9,8 +9,7 @@
  * have to run from RAM.  They stay in flash here and the plugin copies the one
  * it needs onto its stack, so the RAM they cost is the size of the largest one
  * for the length of one call, rather than the sum of all of them for the life
- * of the plugin.  A user plugin has 1KB for its static RAM and its stack
- * together, and the sum does not fit in it.
+ * of the plugin.
  */
 
 /* 
@@ -39,14 +38,13 @@ USER_PLUGIN_TYPE = 1;
 SYSTEM_PLUGIN_BASE = ORA_FLASH_CS0_BASE_ADDR + ORA_SYSTEM_PLUGIN_OFFSET;
 USER_PLUGIN_BASE = ORA_FLASH_CS0_BASE_ADDR + ORA_USER_PLUGIN_OFFSET;
 
-TOP_OF_SRAM = 0x20082000;
-
-SYSTEM_PLUGIN_DATA_BASE = 0x20081000;
-SYSTEM_PLUGIN_DATA_LIMIT = 0x20081800;
-SYSTEM_PLUGIN_STACK_TOP = 0x20081C00; /* 1KB stack, grows downwards and may collide with data after 1KB */
-USER_PLUGIN_DATA_BASE = 0x20081C00;
-USER_PLUGIN_DATA_LIMIT = 0x20081E00;  /* Arbitrary - up to plugin to avoid blowing its own stack */
-USER_PLUGIN_STACK_TOP = 0x20082000;   /* 1KB shared between stack and static RAM */
+/* Stack is at the top of the plugin's RAM */
+SYSTEM_PLUGIN_DATA_BASE = ORA_SYSTEM_PLUGIN_RAM_BASE_ADDR;
+SYSTEM_PLUGIN_STACK_TOP = SYSTEM_PLUGIN_DATA_BASE + ORA_SYSTEM_PLUGIN_RAM_SIZE;
+SYSTEM_PLUGIN_DATA_LIMIT = SYSTEM_PLUGIN_STACK_TOP - ORA_SYSTEM_PLUGIN_STACK_SIZE;
+USER_PLUGIN_DATA_BASE = ORA_USER_PLUGIN_RAM_BASE_ADDR;
+USER_PLUGIN_STACK_TOP = USER_PLUGIN_DATA_BASE + ORA_USER_PLUGIN_RAM_SIZE;
+USER_PLUGIN_DATA_LIMIT = USER_PLUGIN_STACK_TOP - ORA_USER_PLUGIN_STACK_SIZE;
 
 ASSERT(DEFINED(PLUGIN_TYPE) && (PLUGIN_TYPE == SYSTEM_PLUGIN_TYPE || PLUGIN_TYPE == USER_PLUGIN_TYPE),
     "ERROR: PLUGIN_TYPE must be defined as 0 (system) or 1 (user)")
@@ -131,10 +129,8 @@ SECTIONS
 }
 
 /* Each staged routine is copied onto the stack into a buffer the C sizes from
- * the matching Makefile number.  Only the linker has each routine's actual
- * size, so it checks the two agree here.  A routine that
- * has grown past its buffer fails the link, naming itself, rather than
- * overrunning a 1KB stack on the device.
+ * the matching Makefile number.  The link fails if a routine is larger than its
+ * buffer.
  */
 ASSERT(__stage_probe_end - __stage_probe_start <= STAGE_PROBE_WORDS * 4,
        "ERROR: .stage_probe is larger than STAGE_PROBE_WORDS")

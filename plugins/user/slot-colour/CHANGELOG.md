@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - unreleased
+
+Requires firmware 0.9.0.
+
 ## [0.1.2] - 2026-12-10
 
 The colour changes when the slot served is switched while One ROM runs. The

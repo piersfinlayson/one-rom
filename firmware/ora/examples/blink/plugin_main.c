@@ -13,9 +13,9 @@
 #error "PLUGIN_IS_SYSTEM is not defined - build this with ora/plugin.mk"
 #endif
 #if PLUGIN_IS_SYSTEM
-ORA_SYSTEM_PLUGIN(plugin_setup, plugin_loop, 0, 1, 0, 0, 0, 7, 2);
+ORA_SYSTEM_PLUGIN(plugin_setup, plugin_loop, 0, 1, 0, 0, 0, 9, 0);
 #else // User plugin
-ORA_USER_PLUGIN(plugin_setup, plugin_loop, 0, 1, 0, 0, 0, 7, 2);
+ORA_USER_PLUGIN(plugin_setup, plugin_loop, 0, 1, 0, 0, 0, 9, 0);
 #endif // Plugin type check
 
 static ora_set_status_led_fn_t set_status_led;

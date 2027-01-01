@@ -13,7 +13,7 @@ It checks the chip is compatible with One ROM - specifically:
 On a One ROM commissioned with a size other than M it also checkes whether
 the commissioned data matches the expected value for an L board.
 
-Requires One ROM firmware v0.8.0 or later.
+Requires One ROM firmware v0.9.0 or later.
 
 ## Building
 

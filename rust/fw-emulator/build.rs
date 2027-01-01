@@ -422,7 +422,7 @@ fn main() {
         .allowlist_function("ffi_set_plugin_api_version")
         .allowlist_function("ffi_set_plugin_min_fw_version")
         .allowlist_var("ORA_PLUGIN_MAGIC")
-        .allowlist_var("ORA_PLUGIN_VERSION_1")
+        .allowlist_var("ORA_PLUGIN_API_VERSION")
         .allowlist_function("ffi_set_plugin_filename")
         .allowlist_function("ffi_set_rom_slot_count")
         // The USB controller's reset, the log's move to USB DPRAM and the

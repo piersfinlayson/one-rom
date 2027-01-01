@@ -68,7 +68,7 @@ static void test_lazy_init(void) {
           _SEGGER_RTT.max_up_buffers);
     CHECK(_SEGGER_RTT.max_down_buffers == 3, "max_down_buffers %d, want 3",
           _SEGGER_RTT.max_down_buffers);
-    CHECK(up0()->size == 3072, "up[0] size %u, want 3072",
+    CHECK(up0()->size == 2560, "up[0] size %u, want 2560",
           up0()->size);
     CHECK(up0()->buffer != NULL, "up[0] has no buffer");
     CHECK(up0()->flags == ONEROM_RTT_MODE_NO_BLOCK_SKIP, "up[0] not skip mode");
@@ -99,7 +99,7 @@ static void test_plugins_init(void) {
           "max_up_buffers %d after plugins init, want 3",
           _SEGGER_RTT.max_up_buffers);
     CHECK(up0()->buffer != NULL, "up[0] has no buffer after plugins init");
-    CHECK(up0()->size == 3072, "up[0] size %u after plugins init, want 3072",
+    CHECK(up0()->size == 2560, "up[0] size %u after plugins init, want 2560",
           up0()->size);
     CHECK(up0()->write_offset == 0u, "WrOff %u after plugins init, want 0",
           up0()->write_offset);
@@ -463,7 +463,7 @@ static void test_query_arithmetic(void) {
     // Empty.
     arm_at(0u);
     onerom_rtt_query(0, &size, &avail, &pending);
-    CHECK(size == 3072u, "query size %u, want 3072", size);
+    CHECK(size == 2560u, "query size %u, want 2560", size);
     CHECK(pending == 0u, "query pending %u on an empty ring", pending);
     CHECK(avail == size - 1u, "query free %u on an empty ring, want %u",
           avail, size - 1u);
@@ -762,7 +762,7 @@ static void test_move_log(void) {
     // up[0] is still channel 0 and its RAM buffer is empty.
     CHECK(onerom_rtt_log_moved() == 1u, "the log didn't move");
     CHECK(up0()->buffer == ram, "up[0] isn't channel 0's RAM buffer");
-    CHECK(up0()->size == 3072u, "up[0] size %u, want 3072", up0()->size);
+    CHECK(up0()->size == 2560u, "up[0] size %u, want 2560", up0()->size);
     CHECK(up0()->name == name, "up[0] lost channel 0's name");
     CHECK(up0()->flags == ONEROM_RTT_MODE_NO_BLOCK_SKIP, "up[0] not skip mode");
     CHECK(up0()->read_offset == 12u && up0()->write_offset == 12u,

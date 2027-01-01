@@ -188,13 +188,10 @@ pub enum ControlCommands {
     /// stopped (and the default is this command will reboot the device if
     /// required before erasing to make it so).
     ///
-    /// Use with extreme caution while One ROM is running.  Erasing the core
-    /// firmware or the system plugin's flash will cause the USB stack to be
-    /// non-functional, requiring manually forcing into BOOTSEL mode using One
-    /// ROM's header pins.  In addition, erasing flash causes One ROM to
-    /// temporarily suspend interrupts and cause flash to become inaccessible.
-    /// Anything else running from flash (like a user plugin) may well crash
-    /// as a result.
+    /// Use with extreme caution while One ROM is running.  Erasing flash causes
+    /// One ROM to temporarily suspend interrupts and cause flash to become
+    /// inaccessible.  Anything else running from flash (like a user plugin) may
+    /// well crash as a result.
     ///
     /// For a similar reason, large erase operations while running may cause
     /// One ROM's USB support to become unavailable and then re-enumerate

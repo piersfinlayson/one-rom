@@ -20,6 +20,7 @@ use onerom_gen::compat::{
     ChipCompat, CompatResult, check_chip_set_on_board, default_cs_config, format_size, is_v2_chip,
     pin_offset_order, supported_chips,
 };
+use onerom_metadata::{FIRMWARE_RELEASE, FlashRegions};
 
 // ── Repository paths ──────────────────────────────────────────────────────────
 
@@ -364,9 +365,10 @@ fn generate_document(w: &mut impl Write) -> io::Result<()> {
                  ROM itself, due to the way One ROM works."
     )?;
     writeln!(w)?;
+    let reserved_kb = FlashRegions::new(FIRMWARE_RELEASE).slots_start / 1024;
     writeln!(
         w,
-        "One ROM typically has a 2MB flash, with 64KB reserved for the firmware \
+        "One ROM typically has a 2MB flash, with {reserved_kb}KB reserved for the firmware \
                  and metadata. The remainder is available for ROM images. The total number \
                  of images that can be supported is based on the image size of each ROM."
     )?;

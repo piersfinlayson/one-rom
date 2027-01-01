@@ -9,17 +9,17 @@ OBJDUMP := $(if $(TOOLCHAIN),$(TOOLCHAIN)/arm-none-eabi-objdump,arm-none-eabi-ob
 
 MAJOR_VERSION := 0
 MINOR_VERSION := 1
-PATCH_VERSION := 8
+PATCH_VERSION := 9
 BUILD_VERSION := 0
 
 # Maximum size of the flash erase routine.  This is copied onto the stack at
 # NV commit time.  Used to size the buffer and checked at link time.
 NV_ERASE_FN_MAX := 80
 
-# Static data limit. Core 0's 1KB is split:
+# Static data limit. Core 0's 1.5KB is split:
 # - 48 bytes of firmware frames under the plugin entry
 # - up to 420 bytes of static data
-# - 556 bytes of stack
+# - 1,068 bytes of stack
 #
 # Stack use, measured:
 # - boot: 528

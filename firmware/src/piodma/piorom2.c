@@ -292,10 +292,7 @@ int setup_serving_gpios(const onerom_rom_slot_t *slot) {
     uint8_t slew = (slew_drive & DATA_SLEW_DRIVE_SLEW) >> DATA_SLEW_DRIVE_SLEW_SHIFT;
     uint8_t drive = ((slew_drive & DATA_SLEW_DRIVE_DRIVE) >> DATA_SLEW_DRIVE_DRIVE_SHIFT)
         - DATA_DRIVE_2MA + APIO_DRIVE_2MA;
-#if (ONEROM_VERSION_MAJOR > 0) || (ONEROM_VERSION_MINOR >= 9) || !REAL_HARDWARE
-    // Doesn't fit in v0.8's 48KB firmware region.
     LOG("Data pins: drive=%u slew=%u", drive, slew);
-#endif
 
     // Data pins: PIO-controlled input/output
     for (int ii = 0; ii < gpio_init.num_data_pins; ii++) {

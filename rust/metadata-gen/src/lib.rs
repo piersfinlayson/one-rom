@@ -65,6 +65,7 @@
 //!   - the plugin-facing linker-script fragment ([`linker_constants_gen`])
 //!   - `ORA_` names for constants, enum values and bit field members
 //!     ([`schema`])
+//!   - `ORA_PLUGIN_API_VERSION` ([`schema`], [`constants_gen`])
 //!   - the `onerom_runtime_info_t` root for plugin keys ([`schema`])
 //!   - the release check on plugin keys ([`layout`])
 //! - The info structure's firmware release fields, read with a bit field

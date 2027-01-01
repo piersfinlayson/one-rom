@@ -1,4 +1,4 @@
-# One ROM Chip Compatibility — firmware v0.8.3
+# One ROM Chip Compatibility — firmware v0.9.0
 
 This document shows which chips each One ROM Fire hardware variant emulates.
 
@@ -6,7 +6,7 @@ This document shows which chips each One ROM Fire hardware variant emulates.
 
 **Image size** is the space used on One ROM device's internal flash to emulate that chip. This can be larger than the original ROM itself, due to the way One ROM works.
 
-One ROM typically has a 2MB flash, with 64KB reserved for the firmware and metadata. The remainder is available for ROM images. The total number of images that can be supported is based on the image size of each ROM.
+One ROM typically has a 2MB flash, with 128KB reserved for the firmware and metadata. The remainder is available for ROM images. The total number of images that can be supported is based on the image size of each ROM.
 
 Some lower pin count ROMs can be emulated by larger One ROMs, by inserting the larger One ROM in the smaller socket, with the top pins (1, 2, ...) hanging out (and it is not necessary to solder these pins to One ROM if using like this). If doing this, it is _extremely_ important that power is rerouted to One ROM's VCC pin, or to the 5V header pin, or One ROM may be damaged.
 

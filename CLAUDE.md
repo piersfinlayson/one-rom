@@ -89,7 +89,8 @@ go-ahead before editing this file.
 - The **firmware carries the in-development branch version** (e.g. `0.7.1`) and
   nothing else. That version signals newly available plugin APIs and is what a
   plugin's `min_fw_version` targets. `firmware/ora/api.h` bumps only for a
-  non-backwards-compatible change, which stays off the table.
+  non-backwards-compatible change, which requires my approval and a new
+  `api_version`.
 
 ## Documents that go stale
 
@@ -354,9 +355,10 @@ for back-compat.
 
 Plugins are separate binaries run on a spare RP2350 core once serving has
 started — system and user types, ~1KB stack each, no sandbox. The plugin API
-(`firmware/ora/`) is **stable**: it may be extended, and changes stay
-backwards compatible. The system USB plugin provides the device-side USB stack
-and exposes the `picobootx` interface. `host-control` implements RBCP.
+(`firmware/ora/`) is **stable**: it may be extended. A change that isn't
+backwards compatible requires my approval and a new `api_version`. The system USB
+plugin provides the device-side USB stack and exposes the `picobootx` interface.
+`host-control` implements RBCP.
 
 - **Extending the API:** add `ORA_ID_*` values additively, each taking the next
   unused number, with existing ones keeping their meaning for good. Give every
@@ -404,7 +406,7 @@ compares the two. One declaration reaches all four:
 | --- | --- | --- |
 | Firmware C | `firmware/generated/onerom_metadata.h` | the schema name |
 | Rust (CLI, tools, tests) | `pub const` on `onerom_metadata` | the schema name |
-| Plugins (`ora_api = true` only) | `firmware/ora/onerom_constants_generated.h`, included by `api.h` | `ORA_` + the schema name |
+| Plugins (`ora_api = true` only) | `firmware/ora/onerom_constants_generated.h`, included by `api.h` | `ORA_` + the schema name, or its `ora_name` |
 | Linker scripts (`linker_script = true` only) | `firmware/generated/onerom_metadata.ld`, included by `firmware/link/common_vars.ld` | the schema name |
 
 ```toml
@@ -419,8 +421,8 @@ comment = """The longest hold either LED accepts, in milliseconds."""
 - **`ora_api = true` puts it in the plugin API.** A plugin builds against
   `firmware/ora` alone and cannot include the firmware's metadata header, so a
   value it must agree with the firmware on needs this tag. The ORA name is
-  derived rather than given, so either name finds the other. Most constants are
-  firmware-and-host only, and the plugin API is a published surface.
+  `ORA_` plus the schema name, unless the constant's `ora_name` sets it. Most
+  constants are firmware-and-host only, and the plugin API is a published surface.
 - **Two constants that happen to share a value stay two constants.**
   `ORA_LED_MAX_HOLD_MS` and `ORA_GPIO_MAX_HOLD_MS` are both 60000 for different
   reasons.

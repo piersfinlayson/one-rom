@@ -50,7 +50,7 @@ runs on each core.  The two keep in step using the SIO doorbells, which each
 core rings on the other.  Flashed as one plugin only, it runs the checks one
 instance can run and reports SOLO.
 
-Requires One ROM firmware v0.8.1 or later.
+Requires One ROM firmware v0.9.0 or later.
 
 The plugin header is written out by hand, because `ORA_SYSTEM_PLUGIN` and
 `ORA_USER_PLUGIN` don't set `irq_handler`.

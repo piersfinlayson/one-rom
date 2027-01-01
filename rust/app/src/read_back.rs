@@ -14,6 +14,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::Range;
 
 use onerom_config::chip::ChipType;
 use onerom_config::fw::FirmwareVersion;
@@ -23,13 +24,13 @@ use onerom_fw_parser::{
     OneRom, ParsedDevice, Parser, Reader, SlotKind, SlotReadError, image_file_reader,
 };
 use onerom_gen::{
-    Builder, ChipSetConfig, Config, Error as GenError, FIRMWARE_SIZE, FileData, FlashChips,
-    RecoverError, RecoveryProblem, UnscrambleError, check_known, recover_config, unscramble_slot,
+    Builder, ChipSetConfig, Config, Error as GenError, FileData, FlashChips, RecoverError,
+    RecoveryProblem, UnscrambleError, check_known, recover_config, unscramble_slot,
 };
-use onerom_metadata::{FIRMWARE_RELEASE, MIN_SCHEMA_VERSION, OneromMetadataHeader};
+use onerom_metadata::{FIRMWARE_RELEASE, FlashRegions, MIN_SCHEMA_VERSION, OneromMetadataHeader};
 
 use crate::plugin::official_plugin_from_source;
-use crate::{PluginType, PluginVersion};
+use crate::{CheckedImage, PluginType, PluginVersion};
 
 /// A One ROM, or an image file, read back into the config that builds it.
 #[derive(Debug, Clone)]
@@ -51,8 +52,11 @@ pub struct ReadBack {
     pub plugins: Vec<RecordedPlugin>,
     /// Settings the config couldn't recover.
     pub problems: Vec<RecoveryProblem>,
-    /// The base firmware, the image's first [`FIRMWARE_SIZE`] bytes.
+    /// The base firmware.
     pub base_firmware: Vec<u8>,
+    /// The reserved region. `None` if the firmware doesn't have one or the file
+    /// doesn't include all of it.
+    pub reserved: Option<Vec<u8>>,
     /// Each published plugin's slot, for [`ReadBack::reuse_plugin_slots`].
     plugin_slots: Vec<PluginSlot>,
 }
@@ -123,6 +127,11 @@ pub enum ReadBackError<E> {
         /// The reader's error.
         error: E,
     },
+    /// The reserved region couldn't be read.
+    ReadReserved {
+        /// The reader's error.
+        error: E,
+    },
     /// The config couldn't be recovered.
     Recover(RecoverError),
     /// It doesn't have the requested ROM slot.
@@ -165,6 +174,9 @@ impl<E: fmt::Display> fmt::Display for ReadBackError<E> {
             Self::ReadFirmware { error } => {
                 write!(f, "The base firmware couldn't be read: {error}")
             }
+            Self::ReadReserved { error } => {
+                write!(f, "The reserved region couldn't be read: {error}")
+            }
             Self::Recover(error) => write!(f, "{error}"),
             Self::NoSlot { slot, slots: 0 } => {
                 write!(
@@ -183,8 +195,7 @@ impl<E: fmt::Display> fmt::Display for ReadBackError<E> {
     }
 }
 
-/// Reads back a One ROM `device` was parsed from, reading its base firmware
-/// and slots through `reader`.
+/// Reads back the One ROM that `device` was parsed from, using `reader`.
 ///
 /// `board_size` is the device's size, which its runtime info or OTP records.
 pub async fn read_back<R: Reader>(
@@ -193,16 +204,40 @@ pub async fn read_back<R: Reader>(
     board_size: Option<BoardSize>,
 ) -> Result<ReadBack, ReadBackError<R::Error>> {
     let (version, metadata) = readable(device, Source::OneRom)?;
-    let mut base_firmware = vec![0; FIRMWARE_SIZE];
-    reader
-        .read(RP235X_BASE_FLASH, &mut base_firmware)
+    let regions = FlashRegions::new(version);
+    let base_firmware = read_region(reader, &regions.firmware)
         .await
         .map_err(|error| ReadBackError::ReadFirmware { error })?;
+    let reserved = match &regions.reserved {
+        Some(region) => Some(
+            read_region(reader, region)
+                .await
+                .map_err(|error| ReadBackError::ReadReserved { error })?,
+        ),
+        None => None,
+    };
     let slots = device
         .read_slots(reader)
         .await
         .map_err(ReadBackError::Read)?;
-    from_slots(device, version, metadata, board_size, &slots, base_firmware)
+    from_slots(
+        device,
+        version,
+        metadata,
+        board_size,
+        &slots,
+        base_firmware,
+        reserved,
+    )
+}
+
+/// Reads `region` of flash.
+async fn read_region<R: Reader>(reader: &mut R, region: &Range<u32>) -> Result<Vec<u8>, R::Error> {
+    let mut data = vec![0; region.len()];
+    reader
+        .read(RP235X_BASE_FLASH + region.start, &mut data)
+        .await?;
+    Ok(data)
 }
 
 /// Reads back an image file. Its board size is the smallest the image fits.
@@ -217,7 +252,12 @@ pub async fn read_back_file(image: &[u8]) -> Result<ReadBack, ReadBackError<Stri
         .read_slots(&mut reader)
         .await
         .map_err(ReadBackError::Read)?;
-    let base_firmware = image[..FIRMWARE_SIZE.min(image.len())].to_vec();
+    let regions = FlashRegions::new(version);
+    let base_firmware = image[..regions.firmware.len().min(image.len())].to_vec();
+    let reserved = regions
+        .reserved
+        .and_then(|region| image.get(region.start as usize..region.end as usize))
+        .map(<[u8]>::to_vec);
     from_slots(
         &device,
         version,
@@ -225,6 +265,7 @@ pub async fn read_back_file(image: &[u8]) -> Result<ReadBack, ReadBackError<Stri
         device.min_board_size(),
         &slots,
         base_firmware,
+        reserved,
     )
 }
 
@@ -322,6 +363,7 @@ fn from_slots<E>(
     board_size: Option<BoardSize>,
     slots: &[Option<Vec<u8>>],
     base_firmware: Vec<u8>,
+    reserved: Option<Vec<u8>>,
 ) -> Result<ReadBack, ReadBackError<E>> {
     let recovered = recover_config(metadata, slots).map_err(ReadBackError::Recover)?;
     let board = device.get_board().ok_or_else(|| {
@@ -393,6 +435,7 @@ fn from_slots<E>(
         plugins,
         problems: recovered.problems,
         base_firmware,
+        reserved,
         plugin_slots,
     })
 }
@@ -551,6 +594,23 @@ impl ReadBack {
             chip.label = Some(source);
             chip.file = file.name.clone();
             self.files.insert(at, file);
+        }
+    }
+
+    /// Copies the [`reserved`](Self::reserved) region to `built`, if both images
+    /// have one.
+    pub fn keep_reserved(&self, built: &mut CheckedImage) {
+        let region = built
+            .device
+            .version()
+            .and_then(|version| FlashRegions::new(version).reserved)
+            .and_then(|region| {
+                built
+                    .image
+                    .get_mut(region.start as usize..region.end as usize)
+            });
+        if let (Some(contents), Some(region)) = (&self.reserved, region) {
+            region.copy_from_slice(contents);
         }
     }
 

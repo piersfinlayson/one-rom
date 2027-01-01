@@ -63,7 +63,7 @@ fn original_image(major: u16, minor: u16, patch: u16) -> Vec<u8> {
 /// runtime pointers are null, so the whole header parses with those two
 /// absent.  The magic is the one a device of that version carries - ORRM from
 /// v0.8.0 and SDRR before it.  The structure generation stays at 2, because
-/// these tests are about the version boundaries and a v0.9.0 device's
+/// these tests are about the version boundaries and a v0.10.0 device's
 /// generation is not knowable here.
 fn schema_image(major: u16, minor: u16, patch: u16) -> Vec<u8> {
     let mut image = vec![0u8; 0x400];
@@ -179,8 +179,17 @@ fn schema_path_takes_v0_8_999() {
 }
 
 #[test]
-fn schema_path_refuses_v0_9_0() {
-    let mut reader = MemoryReader::new(schema_image(0, 9, 0), RP235X_FLASH_BASE);
+fn schema_path_takes_v0_9_999() {
+    let mut reader = MemoryReader::new(schema_image(0, 9, 999), RP235X_FLASH_BASE);
+    let mut parser = schema_parser(&mut reader);
+    let onerom = block_on(parser.parse_format_schema()).expect("v0.9.999 should parse");
+    let info = onerom.info().expect("info should be present");
+    assert_eq!((info.minor_version, info.patch_version), (9, 999));
+}
+
+#[test]
+fn schema_path_refuses_v0_10_0() {
+    let mut reader = MemoryReader::new(schema_image(0, 10, 0), RP235X_FLASH_BASE);
     let mut parser = schema_parser(&mut reader);
     let err = block_on(parser.parse_format_schema()).unwrap_err();
     assert!(err.contains("unsupported"), "unexpected error: {err}");
@@ -195,8 +204,8 @@ fn schema_path_refuses_v1_0_0() {
 }
 
 #[test]
-fn a_v0_9_0_device_is_not_recognised() {
-    let mut reader = MemoryReader::new(schema_image(0, 9, 0), RP235X_FLASH_BASE);
+fn a_v0_10_0_device_is_not_recognised() {
+    let mut reader = MemoryReader::new(schema_image(0, 10, 0), RP235X_FLASH_BASE);
     let mut parser = schema_parser(&mut reader);
     let device = block_on(parser.parse_device());
     assert!(!device.is_recognised());
@@ -205,10 +214,10 @@ fn a_v0_9_0_device_is_not_recognised() {
 /// The version of firmware above the ceiling is kept. A version that parses
 /// isn't newer.
 #[test]
-fn a_v0_9_0_device_has_its_newer_version() {
+fn a_v0_10_0_device_has_its_newer_version() {
     for (minor, patch, newer) in [
-        (9, 0, Some(FirmwareVersion::new(0, 9, 0, 0))),
-        (8, 999, None),
+        (10, 0, Some(FirmwareVersion::new(0, 10, 0, 0))),
+        (9, 999, None),
     ] {
         let mut reader = MemoryReader::new(schema_image(0, minor, patch), RP235X_FLASH_BASE);
         let mut parser = schema_parser(&mut reader);
@@ -223,8 +232,8 @@ fn a_v0_9_0_device_has_its_newer_version() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn detect_finds_a_v0_9_0_device() {
-    let mut reader = MemoryReader::new(schema_image(0, 9, 0), RP235X_FLASH_BASE);
+fn detect_finds_a_v0_10_0_device() {
+    let mut reader = MemoryReader::new(schema_image(0, 10, 0), RP235X_FLASH_BASE);
     let mut parser = schema_parser(&mut reader);
     assert!(block_on(parser.detect()));
 }

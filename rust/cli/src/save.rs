@@ -509,10 +509,10 @@ mod tests {
     #[tokio::test]
     async fn newer_firmware_isnt_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let firmware = image_file(dir.path(), &base_firmware(9));
+        let firmware = image_file(dir.path(), &base_firmware(10));
         let path = dir.path().join("c64").to_string_lossy().into_owned();
         let output = dir.path().join("rom.bin").to_string_lossy().into_owned();
-        let newer = FirmwareVersion::new(0, 9, 0, 0);
+        let newer = FirmwareVersion::new(0, 10, 0, 0);
 
         for args in [
             path_args(&firmware, &path, false),

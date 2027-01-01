@@ -9,14 +9,17 @@ use onerom_config::hw::Board;
 use onerom_config::mcu::{Family, Variant};
 use onerom_gen::{Builder, Error, FileData};
 use onerom_metadata::{
-    DeviceMemoryView, Generations, METADATA_BASE, METADATA_SIZE, MaybeKnown, OneromMetadataHeader,
+    DeviceMemoryView, FLASH_CS0_BASE_ADDR, Generations, MaybeKnown, OneromMetadataHeader,
     OverrideState, Pointer, ROM_SLOT_NO_IMAGE,
 };
 
 const V0_8_0: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
 
+/// These tests use firmware before v0.9.0
+const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + 0xC000;
+
 /// Where ROM data starts, after the metadata region.
-const ROM_DATA_BASE: u32 = METADATA_BASE + METADATA_SIZE as u32;
+const ROM_DATA_BASE: u32 = METADATA_BASE + 0x4000;
 
 /// A 2364's ROM table on a fire-24-a.
 const TABLE_2364: u32 = 64 * 1024;

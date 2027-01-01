@@ -6,8 +6,7 @@
 //
 // These stay in flash.  The caller copies the one it needs onto its stack and
 // runs it there, so the RAM cost is the largest single routine for the length
-// of one call.  Holding them all in RAM for the life of the plugin would not
-// fit: a user plugin has 1KB for its static RAM and its stack together.
+// of one call.
 //
 // This file is compiled -fPIC -fno-plt, since each routine runs from wherever
 // the stack put it.  Two rules follow.  Every call a staged routine makes stays
@@ -155,10 +154,8 @@ ORA_SECTION(".stage_op") void ext_flash_op_critical(
 // ---------------------------------------------------------------------------
 // Direct mode program
 //
-// The bootrom's flash_op needs more stack than this plugin can spare once a
-// 256 byte page buffer is on it.  This does the same job over the QSPI bus,
-// generating the page as it clocks it out, so it doesn't need a buffer or the
-// bootrom.
+// Programs flash over the QSPI bus.  The bootrom's flash_op isn't used as it
+// requires a 256 byte buffer.
 // ---------------------------------------------------------------------------
 
 ORA_SECTION(".stage_qspi") __attribute__((noinline)) static uint32_t qmi_direct_begin(void) {

@@ -16,16 +16,13 @@ use onerom_fw_parser::readers::MemoryReader;
 use onerom_fw_parser::{ParsedDevice, Parser, SDRR_INFO_FW_OFFSET};
 use onerom_gen::{Builder, FileData};
 use onerom_metadata::{
-    FLASH_CS0_BASE_ADDR, FirmwareType, METADATA_BASE, ONEROM_FAMILY_MAGIC,
+    FLASH_CS0_BASE_ADDR, FirmwareType, FlashRegions, ONEROM_FAMILY_MAGIC,
     ONEROM_INFO_FIRMWARE_TYPE_OFFSET as TYPE_OFF, ONEROM_INFO_METADATA_OFFSET as METADATA_OFF,
     ONEROM_INFO_VERSION, ONEROM_INFO_VERSION_OFFSET as VERSION_OFF,
 };
 
 const RP235X_FLASH_BASE: u32 = FLASH_CS0_BASE_ADDR;
 const RP235X_RAM_BASE: u32 = 0x2008_0000;
-
-/// The length of the firmware and metadata regions.
-const ROM_DATA_OFFSET: usize = 0x1_0000;
 
 /// Runs a future to completion.  The reader is backed by memory and never
 /// pends, so one poll always completes.
@@ -64,7 +61,8 @@ fn device(minor: u16, reserved: &[&str]) -> ParsedDevice {
     let (metadata, _) = builder.build(props).unwrap();
 
     // Firmware stands in as a bare onerom_info_t pointing at the metadata.
-    let mut image = vec![0u8; ROM_DATA_OFFSET];
+    let regions = FlashRegions::new(version);
+    let mut image = vec![0u8; regions.slots_start as usize];
     let base = SDRR_INFO_FW_OFFSET as usize;
     let mut put = |offset: usize, bytes: &[u8]| {
         image[base + offset..base + offset + bytes.len()].copy_from_slice(bytes);
@@ -73,13 +71,17 @@ fn device(minor: u16, reserved: &[&str]) -> ParsedDevice {
     put(6, &minor.to_le_bytes());
     // build_date, into the zeroed tail of the header's page
     put(12, &(RP235X_FLASH_BASE + 0x300).to_le_bytes());
-    put(METADATA_OFF, &METADATA_BASE.to_le_bytes());
+    let metadata_offset = regions.metadata.start;
+    put(
+        METADATA_OFF,
+        &(RP235X_FLASH_BASE + metadata_offset).to_le_bytes(),
+    );
     put(VERSION_OFF, &ONEROM_INFO_VERSION.to_le_bytes());
     put(
         TYPE_OFF,
         &(FirmwareType::FirmwareTypeOneRom as u16).to_le_bytes(),
     );
-    let metadata_offset = (METADATA_BASE - RP235X_FLASH_BASE) as usize;
+    let metadata_offset = metadata_offset as usize;
     image[metadata_offset..metadata_offset + metadata.len()].copy_from_slice(&metadata);
 
     let mut reader = MemoryReader::new(image, RP235X_FLASH_BASE);
@@ -102,7 +104,12 @@ fn the_reserved_pins_are_read_from_the_metadata() {
     let mut expected = ReservedPins::new();
     expected.insert(HeaderPin::Select(2));
     expected.insert(HeaderPin::X1);
-    assert_eq!(device(8, &["sel_c", "x1"]).reserved_pins(), Some(expected));
+    for minor in [8, 9] {
+        assert_eq!(
+            device(minor, &["sel_c", "x1"]).reserved_pins(),
+            Some(expected)
+        );
+    }
 }
 
 #[test]

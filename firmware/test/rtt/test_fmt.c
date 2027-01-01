@@ -269,7 +269,7 @@ static void sweep_real_world(void) {
     diff("RT Overclock Enabled: 0x%02X", 1u);
     diff("Core 1 launching plugin at 0x%08x", 0x10001234u);
     diff("Painting core 1 stack from 0x%08x to 0x%08x with 0x%02x",
-         0x20081800u, 0x20081c00u, 0x55u);
+         0x20081600u, 0x20081a00u, 0x55u);
     diff("CS2: qual_base=%u qual_pins=%u inact_pat=0x%02x", 3u, 2u, 0xffu);
     diff("Sel GPIO val: 0x%08lX%08lX #: %lu mask 0x%08lX%08lX",
          0x12345678ul, 0x9abcdef0ul, 4ul, 0xfedcba98ul, 0x76543210ul);

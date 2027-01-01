@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.6] - unreleased
+
+Requires firmware 0.9.0.
+
+A running One ROM's firmware, metadata and system plugin can no longer be erased. Previously they could be, bricking One ROM.
+
 ## [0.3.5] - 2026-12-13
 
 Requires firmware 0.8.1.

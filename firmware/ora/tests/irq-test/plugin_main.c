@@ -30,7 +30,7 @@ static void it_irq(ora_irq_t irq);
 ORA_SECTION(".plugin_header")
 const ora_plugin_header_t ora_plugin_header = {
     .magic = ORA_PLUGIN_MAGIC,
-    .api_version = ORA_PLUGIN_VERSION_1,
+    .api_version = ORA_PLUGIN_API_VERSION,
     .major_version = 0,
     .minor_version = 1,
     .patch_version = 0,
@@ -44,8 +44,8 @@ const ora_plugin_header_t ora_plugin_header = {
     .sam_usage = 255,
     .properties1 = ORA_PROPERTY1_SUPPORTS_YIELD,
     .min_fw_major_version = 0,
-    .min_fw_minor_version = 8,
-    .min_fw_patch_version = 1,
+    .min_fw_minor_version = 9,
+    .min_fw_patch_version = 0,
     .irq_handler = it_irq,
 };
 

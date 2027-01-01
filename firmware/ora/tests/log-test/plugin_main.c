@@ -25,9 +25,9 @@
 #error "PLUGIN_IS_SYSTEM is not defined - build this with ora/plugin.mk"
 #endif
 #if PLUGIN_IS_SYSTEM
-ORA_DEFINE_SYSTEM_PLUGIN(log_test_main, 0, 1, 0, 0, 0, 7, 2);
+ORA_DEFINE_SYSTEM_PLUGIN(log_test_main, 0, 1, 0, 0, 0, 9, 0);
 #else // User plugin
-ORA_DEFINE_USER_PLUGIN(log_test_main, 0, 1, 0, 0, 0, 7, 2);
+ORA_DEFINE_USER_PLUGIN(log_test_main, 0, 1, 0, 0, 0, 9, 0);
 #endif // Plugin type check
 
 // ---------------------------------------------------------------------------
@@ -37,8 +37,7 @@ ORA_DEFINE_USER_PLUGIN(log_test_main, 0, 1, 0, 0, 0, 7, 2);
 // passes, and everything above names the check that failed.  README.md carries
 // the same table, with every cause each code covers.
 //
-// A steady lit LED, with no flashing at all, means the logging API could not
-// be looked up.
+// A steady LED means log-test didn't start or couldn't look up the plugin API.
 // ---------------------------------------------------------------------------
 
 #define LT_PASS             1u  // Two instances, all checks passed
@@ -71,9 +70,8 @@ ORA_DEFINE_USER_PLUGIN(log_test_main, 0, 1, 0, 0, 0, 7, 2);
 
 #define LT_CH               ORA_LOG_CHANNEL_0
 
-// Bytes moved per read.  Small, because every buffer here lives on a 512 byte
-// stack that the ORA and ring frames of each API call are pushed onto too -
-// ora_log_read plus onerom_rtt_read is another 72 bytes below every read here.
+// Bytes moved per read.  Small because the buffers are on the stack, and
+// ora_log_read and onerom_rtt_read use another 72 bytes of it.
 // It is independent of the payload length, which reads back in two goes.
 #define LT_CHUNK            16u
 
@@ -164,9 +162,7 @@ _Static_assert(LT_CHUNK >= LT_VERDICT_LEN,
 // ---------------------------------------------------------------------------
 // The API functions this plugin uses
 //
-// Kept on the stack, as ora/plugin.h recommends.  The user plugin's static RAM
-// and its stack share 1KB, so a plugin that puts nothing in static RAM leaves
-// the whole 512 byte stack half for the stack.
+// Stored on the stack
 // ---------------------------------------------------------------------------
 
 typedef struct {
@@ -324,8 +320,7 @@ static uint8_t lt_take_read(lt_api_t *api, uint32_t rounds, uint8_t may_credit) 
 // Writing text to the channel
 //
 // ora_log_write takes bytes rather than a format string, so reporting needs no
-// scratch buffer and almost no stack.  That matters here: ora_log's formatter
-// runs on the calling plugin's stack, and the user plugin has 512 bytes of it.
+// scratch buffer and almost no stack.
 //
 // Every call needs the write claim.  A refused write is ignored - the LED is
 // the primary report, and the summary is a convenience for a probe.

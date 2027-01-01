@@ -1179,6 +1179,52 @@ fn a_constant_and_an_enum_value_sharing_a_plugin_api_name_are_refused() {
     );
 }
 
+/// The fixture with a constant whose `ora_name` is `ora_name`.
+fn ora_name_toml(attrs: &str, ora_name: &str) -> String {
+    schema_toml(
+        "",
+        &format!(
+            "\n[[constants]]\nname = \"SPARE_V2\"\ntype = \"u8\"\nvalue = 1\n{attrs}\n\
+             ora_name = \"{ora_name}\""
+        ),
+    )
+}
+
+const IN_PLUGIN_API: &str = "ora_api = true\nfirst_release = \"0.8.0\"";
+
+#[test]
+fn a_plugin_constant_with_an_ora_name_is_accepted() {
+    accepted(&ora_name_toml(IN_PLUGIN_API, "ORA_SPARE"));
+}
+
+#[test]
+fn an_ora_name_on_a_firmware_only_constant_is_refused() {
+    refused(
+        &ora_name_toml("", "ORA_SPARE"),
+        "constant SPARE_V2 has the ora_name ORA_SPARE but is not in the plugin API",
+    );
+}
+
+#[test]
+fn an_ora_name_without_the_prefix_is_refused() {
+    refused(
+        &ora_name_toml(IN_PLUGIN_API, "SPARE"),
+        "constant SPARE_V2's ora_name is SPARE, which doesn't start with ORA_",
+    );
+}
+
+#[test]
+fn an_ora_name_another_constant_has_is_refused() {
+    let toml = format!(
+        "{}\n\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n{IN_PLUGIN_API}",
+        ora_name_toml(IN_PLUGIN_API, "ORA_SPARE")
+    );
+    refused(
+        &toml,
+        "ORA_SPARE is the plugin API name of both constant SPARE_V2 and constant SPARE",
+    );
+}
+
 /// The key header opens and closes with two sentinels of its own.
 #[test]
 fn a_plugin_key_named_like_a_key_sentinel_is_refused() {
@@ -1186,6 +1232,74 @@ fn a_plugin_key_named_like_a_key_sentinel_is_refused() {
         &keyed("name = \"NONE\", id = 1, first_release = \"0.8.0\""),
         "ORA_METADATA_KEY_NONE is the plugin API name of both the metadata key header's NONE \
          sentinel and plugin key NONE",
+    );
+}
+
+// ===========================================================================
+// Plugin API versions
+// ===========================================================================
+
+/// The fixture with a `[[plugin_api_versions]]` table of `versions`.
+fn api_versions_toml(versions: &[(u32, &str)]) -> String {
+    let table: String = versions
+        .iter()
+        .map(|(version, release)| {
+            format!(
+                "\n[[plugin_api_versions]]\nversion = {version}\nfirst_release = \"{release}\"\n"
+            )
+        })
+        .collect();
+    schema_toml("", &table)
+}
+
+#[test]
+fn a_plugin_api_version_table_is_accepted() {
+    accepted(&api_versions_toml(&[(1, "0.6.7"), (2, "0.8.0")]));
+}
+
+#[test]
+fn a_plugin_api_version_table_not_starting_at_1_is_refused() {
+    refused(
+        &api_versions_toml(&[(2, "0.8.0")]),
+        "[[plugin_api_versions]] has version 2 where version 1 belongs",
+    );
+}
+
+#[test]
+fn a_skipped_plugin_api_version_is_refused() {
+    refused(
+        &api_versions_toml(&[(1, "0.6.7"), (3, "0.8.0")]),
+        "[[plugin_api_versions]] has version 3 where version 2 belongs",
+    );
+}
+
+#[test]
+fn a_plugin_api_version_from_the_release_of_the_one_before_is_refused() {
+    refused(
+        &api_versions_toml(&[(1, "0.8.0"), (2, "0.8.0")]),
+        "plugin API version 1 is from 0.8.0 and version 2 is from 0.8.0",
+    );
+}
+
+#[test]
+fn a_plugin_api_version_release_that_is_not_a_version_is_refused() {
+    refused(
+        &api_versions_toml(&[(1, "v0.6.7")]),
+        "first_release on plugin API version 1 is 'v0.6.7'",
+    );
+}
+
+#[test]
+fn a_constant_with_the_plugin_api_versions_name_is_refused() {
+    let toml = format!(
+        "{}\n[[constants]]\nname = \"PLUGIN_API_VERSION\"\ntype = \"u8\"\nvalue = 1\n\
+         {IN_PLUGIN_API}",
+        api_versions_toml(&[(1, "0.6.7")])
+    );
+    refused(
+        &toml,
+        "ORA_PLUGIN_API_VERSION is the plugin API name of both constant PLUGIN_API_VERSION and \
+         the plugin API version",
     );
 }
 
@@ -1240,7 +1354,6 @@ fn a_metadata_region_is_accepted() {
     accepted(&with_region(&REGION));
 }
 
-/// The generated Rust adds the offset to the base address.
 #[test]
 fn a_metadata_region_without_the_base_address_is_refused() {
     refused(&with_region(&REGION[1..]), "FLASH_CS0_BASE_ADDR");

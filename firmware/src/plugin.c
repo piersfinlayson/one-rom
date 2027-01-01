@@ -14,27 +14,6 @@ STATIC_ASSERT(ORA_PLUGIN_MAGIC == PLUGIN_MAGIC, "plugin magic");
 
 #define PLUGIN_ERR(...) do { if (log) { ERR(__VA_ARGS__); } } while (0)
 
-// A firmware version as one number, so versions compare in order.
-static inline uint64_t fw_version(uint16_t major, uint16_t minor, uint16_t patch) {
-    return ((uint64_t)major << 32) | ((uint64_t)minor << 16) | patch;
-}
-
-// Whether `header` requires firmware before major.minor.patch.
-static uint8_t plugin_predates(
-    const ora_plugin_header_t *header,
-    uint16_t major,
-    uint16_t minor,
-    uint16_t patch
-) {
-    uint64_t required = fw_version(header->min_fw_major_version,
-        header->min_fw_minor_version, header->min_fw_patch_version);
-    return required < fw_version(major, minor, patch);
-}
-
-static uint8_t plugin_sets_log_channels(const ora_plugin_header_t *header) {
-    return (header->channel_2_size != 0u) || (header->channel_3_size != 0u);
-}
-
 static uint8_t plugin_valid(
     const onerom_rom_slot_t *slot,
     const ora_plugin_type_t expected_type,
@@ -53,7 +32,7 @@ static uint8_t plugin_valid(
         PLUGIN_ERR("ORA badmagic 0x%08lx", (unsigned long)header->magic);
         return 0;
     }
-    if (header->api_version != ORA_PLUGIN_VERSION_1) {
+    if (header->api_version != ORA_PLUGIN_API_VERSION) {
         PLUGIN_ERR("ORA version 0x%08lx", (unsigned long)header->api_version);
         return 0;
     }
@@ -62,14 +41,14 @@ static uint8_t plugin_valid(
         return 0;
     }
 
-    STATIC_ASSERT(USER_PLUGIN_OFFSET == SYSTEM_PLUGIN_OFFSET + SYSTEM_PLUGIN_SIZE,
+    STATIC_ASSERT(USER_PLUGIN_OFFSET_ORA_V2 == SYSTEM_PLUGIN_OFFSET_ORA_V2 + SYSTEM_PLUGIN_SIZE,
         "The user plugin region must follow the system plugin region");
     STATIC_ASSERT(USER_PLUGIN_SIZE == SYSTEM_PLUGIN_SIZE,
         "The plugin regions must be the same size");
-    uint32_t expected_launch_region = FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET
+    uint32_t expected_launch_region = FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET_ORA_V2
         + (index * SYSTEM_PLUGIN_SIZE);
     uint32_t entry_addr = (uint32_t)(uintptr_t)header->entry;
-    if ((entry_addr & ~expected_launch_region) >= SYSTEM_PLUGIN_SIZE) {
+    if ((entry_addr - expected_launch_region) >= SYSTEM_PLUGIN_SIZE) {
         PLUGIN_ERR("ORA 0x%08lx vs ep 0x%08lx", (unsigned long)entry_addr,
         (unsigned long)expected_launch_region);
         return 0;
@@ -101,10 +80,6 @@ static uint8_t plugin_valid(
     if (header->channel_3_size > LOG_CHANNEL_3_MAX_SIZE) {
         PLUGIN_ERR("ORA channel 3 size 0x%x above 0x%x",
             header->channel_3_size, LOG_CHANNEL_3_MAX_SIZE);
-        return 0;
-    }
-    if (plugin_sets_log_channels(header) && plugin_predates(header, 0, 8, 1)) {
-        PLUGIN_ERR("ORA log channels require firmware 0.8.1");
         return 0;
     }
 
@@ -152,24 +127,13 @@ static uint8_t usb_controller_dpram_clash(
         && (user->usb_controller_dpram_size != 0u);
 }
 
-// A system plugin requiring firmware before 0.8.1 leaves the pool empty, so the
-// user plugin's log channels can't be allocated.  See usb_dpram_pool_init().
-static uint8_t log_channels_unavailable(
-    const ora_plugin_header_t *system,
-    const ora_plugin_header_t *user
-) {
-    return plugin_sets_log_channels(user)
-        && plugin_predates(system, 0, 8, 1);
-}
-
 const ora_plugin_header_t *user_plugin_to_start(void) {
     const ora_plugin_header_t *system = system_plugin_to_start();
     if (system == NULL) {
         return NULL;
     }
     const ora_plugin_header_t *user = plugin_header(1);
-    if ((user != NULL) && (usb_controller_dpram_clash(system, user)
-                           || log_channels_unavailable(system, user))) {
+    if ((user != NULL) && usb_controller_dpram_clash(system, user)) {
         return NULL;
     }
     return user;
@@ -196,7 +160,7 @@ static uint8_t in_plugin_region(uint8_t index, uint32_t addr) {
     onerom_flash_size_t cs1;
     otp_flash_sizes(&cs0, &cs1);
 
-    uint32_t region = FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET
+    uint32_t region = FLASH_CS0_BASE_ADDR + SYSTEM_PLUGIN_OFFSET_ORA_V2
         + (index * SYSTEM_PLUGIN_SIZE);
     return ((addr - region) < SYSTEM_PLUGIN_SIZE)
         && ((addr - FLASH_CS0_BASE_ADDR) < flash_size_bytes(cs0));
@@ -360,25 +324,6 @@ ora_result_t ora_reboot(const ora_reboot_request_t *req) {
     return ORA_RESULT_OK;
 }
 
-void ora_reboot_bootsel(void) {
-    const ora_reboot_request_t req = {
-        .size = sizeof(req),
-        .mode = ORA_REBOOT_MODE_BOOTLOADER,
-        .delay_ms = 10,
-    };
-    (void)ora_reboot(&req);
-
-#if !defined(TEST_BUILD)
-    // Do not return
-    while (1);
-#endif // !TEST_BUILD
-}
-
-void *ora_alloc(size_t size) {
-    (void)size;
-    return NULL;
-}
-
 // ---------------------------------------------------------------------------
 // Memory pool
 // ---------------------------------------------------------------------------
@@ -414,20 +359,9 @@ static void mem_pool_unlock(uint32_t primask) {
 }
 #endif // TEST_BUILD
 
-// A plugin requiring firmware before 0.8.1 can't reserve USB controller DPRAM
-// but may use it.  The 0.8.0 USB plugin zeroes all of USB DPRAM at start.
-static uint8_t plugin_predates_usb_controller_dpram(const ora_plugin_header_t *header) {
-    return plugin_predates(header, 0, 8, 1);
-}
-
 static void usb_dpram_pool_init(void) {
     const ora_plugin_header_t *system = system_plugin_to_start();
     const ora_plugin_header_t *user = user_plugin_to_start();
-
-    if ((system != NULL) && plugin_predates_usb_controller_dpram(system)) {
-        RUNTIME->usb_dpram_pool_offset = USB_DPRAM_SIZE;
-        return;
-    }
 
     // usb_controller_dpram_clash() leaves at most one reservation.
     uint32_t reserved = 0u;
@@ -464,9 +398,7 @@ static uint8_t usb_dpram_pool_alloc(uint32_t bytes, uint32_t *addr_out) {
     return 1;
 }
 
-// Log channels 2 and 3 are allocated from the pool before either plugin
-// starts, so both always fit unless a system plugin requiring firmware before
-// 0.8.1 leaves the pool empty.
+// Log channels 2 and 3 are allocated before the plugins start
 STATIC_ASSERT(LOG_CHANNEL_2_MAX_SIZE + LOG_CHANNEL_3_MAX_SIZE
     <= USB_DPRAM_SIZE - USB_CONTROLLER_DPRAM_MAX - USB_DPRAM_LOG_SIZE,
     "Log channels 2 and 3 must fit the smallest pool");
@@ -590,10 +522,6 @@ void ora_debug_log(const char* msg, ...) {
 #endif // PLUGIN_LOGGING && DEBUG_LOGGING
 }
 
-size_t plugin_get_free_mem(void) {
-    return 0;
-}
-
 void ora_set_status_led(uint8_t on) {
     ora_led_request_t req = {0};
 
@@ -631,7 +559,7 @@ void ora_setup_adc(void) {
 #endif // !TEST_BUILD
 }
 
-void ora_enable_irq(ora_irq_t irq, uint8_t enable) {
+static void ora_enable_irq(ora_irq_t irq, uint8_t enable) {
 #if !defined(TEST_BUILD)
     if (enable) {
         if (irq < 32) {
@@ -648,30 +576,6 @@ void ora_enable_irq(ora_irq_t irq, uint8_t enable) {
     }
 #else // TEST_BUILD
     LOG("ORA enable IRQ %d %d", irq, enable);
-#endif // !TEST_BUILD
-}
-
-void ora_register_irq(ora_irq_t irq, ora_irq_handler_t handler) {
-#if !defined(TEST_BUILD)
-    switch (irq) {
-        case ORA_IRQ_TIMER0_IRQ_0:
-            RUNTIME->timer0_irq_0_handler = handler;
-            if (handler == NULL) {
-                ora_enable_irq(ORA_IRQ_TIMER0_IRQ_0, 0);
-            }
-            break;
-        case ORA_IRQ_USBCTRL_IRQ:
-            RUNTIME->usbctrl_irq_handler = handler;
-            if (handler == NULL) {
-                ora_enable_irq(ORA_IRQ_USBCTRL_IRQ, 0);
-            }
-            break;
-        default:
-            ERR("Invalid IRQ number for registration: %d", irq);
-            break;
-    }
-#else // TEST_BUILD
-    LOG("ORA register IRQ %d %p", irq, handler);
 #endif // !TEST_BUILD
 }
 
@@ -1392,9 +1296,8 @@ ora_result_t ora_get_metadata_uint(ora_metadata_key_t key, uint32_t *out) {
     // non-numeric key returns ORA_RESULT_TYPE_MISMATCH. Keys unknown to this
     // firmware fall through to the default below.
     //
-    // The keys of the schema's [[plugin_keys]] table have no stored field and
-    // are resolved here by hand.  The flash sizes are read from OTP on each
-    // call, as they are not stored in runtime info.
+    // The schema's [[plugin_keys]] are handled here.  Flash sizes are read from
+    // OTP as they aren't in runtime info.
     switch (key) {
         ONEROM_METADATA_UINT_CASES(out)
         case ORA_METADATA_KEY_FLASH_CS0_SIZE:
@@ -1407,6 +1310,12 @@ ora_result_t ora_get_metadata_uint(ora_metadata_key_t key, uint32_t *out) {
         }
         case ORA_METADATA_KEY_CLK_PERI_HZ:
             *out = CLK_PERI_HZ;
+            return ORA_RESULT_OK;
+        case ORA_METADATA_KEY_DATA_SLEW:
+            *out = (RUNTIME->data_slew_drive & DATA_SLEW_DRIVE_SLEW) >> DATA_SLEW_DRIVE_SLEW_SHIFT;
+            return ORA_RESULT_OK;
+        case ORA_METADATA_KEY_DATA_DRIVE:
+            *out = (RUNTIME->data_slew_drive & DATA_SLEW_DRIVE_DRIVE) >> DATA_SLEW_DRIVE_DRIVE_SHIFT;
             return ORA_RESULT_OK;
         default:
             return ORA_RESULT_NOT_SUPPORTED;
@@ -2040,7 +1949,7 @@ ora_result_t ora_get_peer_data(
     }
 
     uint32_t start = FLASH_CS0_BASE_ADDR + ((other_type == ORA_PLUGIN_TYPE_USER)
-        ? USER_PLUGIN_OFFSET : SYSTEM_PLUGIN_OFFSET);
+        ? USER_PLUGIN_OFFSET_ORA_V2 : SYSTEM_PLUGIN_OFFSET_ORA_V2);
     uint32_t end = start + ((other_type == ORA_PLUGIN_TYPE_USER)
         ? USER_PLUGIN_SIZE : SYSTEM_PLUGIN_SIZE);
 
@@ -2617,7 +2526,7 @@ static void hw_claim_write(const hw_claim_field_t *f, uint32_t claims) {
 // Interrupts a plugin can't claim.  IRQ_USBCTRL_IRQ is claimed only by the USB
 // reservation.
 #define IRQ_BIT(irq) (1ull << (irq))
-#define FIRMWARE_IRQS (IRQ_BIT(IRQ_TIMER0_IRQ_0) | IRQ_BIT(IRQ_TIMER0_IRQ_1) |  \
+#define FIRMWARE_IRQS (IRQ_BIT(IRQ_TIMER0_IRQ_1) |                             \
     IRQ_BIT(IRQ_DMA_IRQ_0) | IRQ_BIT(IRQ_USBCTRL_IRQ) |                        \
     IRQ_BIT(IRQ_IO_IRQ_BANK0_NS) | IRQ_BIT(IRQ_IO_IRQ_QSPI) |                  \
     IRQ_BIT(IRQ_IO_IRQ_QSPI_NS) | IRQ_BIT(IRQ_SIO_IRQ_FIFO) |                  \
@@ -2965,34 +2874,24 @@ uint8_t addr_monitor_pio_record(uint8_t addr_monitor_pio) {
 
 void *ora_fn_lookup(api_id_t id) {
     switch (id) {
-        case ORA_ID_REBOOT_BOOTSEL:
-            return ora_reboot_bootsel;
-        case ORA_ID_ALLOC:
-            return ora_alloc;
         case ORA_ID_LOG:
             return ora_log;
         case ORA_ID_ERR_LOG:
             return ora_err_log;
         case ORA_ID_DEBUG_LOG:
             return ora_debug_log;
-        case ORA_ID_GET_FREE_MEM:
-            return plugin_get_free_mem;
         case ORA_ID_SET_STATUS_LED:
             return ora_set_status_led;
         case ORA_ID_SETUP_USB:
             return ora_setup_usb;
         case ORA_ID_SETUP_ADC:
             return ora_setup_adc;
-        case ORA_ID_REGISTER_IRQ:
-            return ora_register_irq;
         case ORA_ID_SET_PLUGIN_CONTEXT:
             return ora_set_plugin_context;
         case ORA_ID_GET_PLUGIN_CONTEXT:
             return ora_get_plugin_context;
         case ORA_ID_GET_SYSCLK_MHZ:
             return ora_get_sysclk_mhz;
-        case ORA_ID_ENABLE_IRQ:
-            return ora_enable_irq;
         case ORA_ID_GET_CLKREF_MHZ:
             return ora_get_clkref_mhz;
         case ORA_ID_GET_PLUGIN_UPTIME_MS:
@@ -3124,9 +3023,6 @@ void *ora_fn_lookup(api_id_t id) {
         case ORA_ID_SET_ROM_SLOT_INDEX:
             return ora_set_rom_slot_index;
 
-        // Deprecated functions
-        case ORA_ID_GET_FIRMWARE_INFO:
-        case ORA_ID_GET_RUNTIME_INFO:
         default:
             return NULL;
     }
@@ -3166,24 +3062,24 @@ uint8_t launch_usb_dpram(uint8_t entry_flags) {
     return moved;
 }
 
-// MUST be kept in sync with the values in plugin.ld and changing them forces
-// a change to the plugin version.
+#define SYSTEM_PLUGIN_STACK_TOP                                               \
+    (SYSTEM_PLUGIN_RAM_BASE_ADDR_ORA_V2 + SYSTEM_PLUGIN_RAM_SIZE_ORA_V2)
+#define USER_PLUGIN_STACK_TOP                                                 \
+    (USER_PLUGIN_RAM_BASE_ADDR_ORA_V2 + USER_PLUGIN_RAM_SIZE_ORA_V2)
+
 static const ora_entry_args_t system_plugin_args = {
     .core = ORA_CORE_1,
-    .static_ram_base = 0x20081000,
-    .static_ram_size = 0x800,
-    .stack_top = 0x20081C00,
-    .stack_size = 0x400,
+    .static_ram_base = SYSTEM_PLUGIN_RAM_BASE_ADDR_ORA_V2,
+    .static_ram_size = SYSTEM_PLUGIN_RAM_SIZE_ORA_V2 - SYSTEM_PLUGIN_STACK_SIZE_ORA_V2,
+    .stack_top = SYSTEM_PLUGIN_STACK_TOP,
+    .stack_size = SYSTEM_PLUGIN_STACK_SIZE_ORA_V2,
 };
-// Note this arbitrarily splits the available 0x400 bytes in half, with one
-// half for static RAM and the other half for stack - it's up to the plugin to
-// manage.
 static const ora_entry_args_t user_plugin_args = {
     .core = ORA_CORE_0,
-    .static_ram_base = 0x20081C00,
-    .static_ram_size = 0x200,
-    .stack_top = 0x20082000,
-    .stack_size = 0x200,
+    .static_ram_base = USER_PLUGIN_RAM_BASE_ADDR_ORA_V2,
+    .static_ram_size = USER_PLUGIN_RAM_SIZE_ORA_V2 - USER_PLUGIN_STACK_SIZE_ORA_V2,
+    .stack_top = USER_PLUGIN_STACK_TOP,
+    .stack_size = USER_PLUGIN_STACK_SIZE_ORA_V2,
 };
 #define ENTRY_FLAGS_ALL (ORA_ENTRY_FLAG_EXCLUSIVE_SERIAL_IN | ORA_ENTRY_FLAG_USB_RESERVED)
 
@@ -3244,10 +3140,6 @@ const ora_plugin_header_t *user_plugin_to_launch(uint8_t system_launched) {
     const ora_plugin_header_t *system = system_plugin_to_start();
     if ((system != NULL) && usb_controller_dpram_clash(system, user)) {
         ERR("Both plugins reserve USB controller DPRAM - user plugin not started");
-        return NULL;
-    }
-    if ((system != NULL) && log_channels_unavailable(system, user)) {
-        ERR("No USB DPRAM for log channels - user plugin not started");
         return NULL;
     }
 
@@ -3351,18 +3243,12 @@ static void core1_main(void) {
     }
 }
 
-extern uint32_t _Min_Stack_Size;
-extern uint32_t _estack;
-
 // Paint core 1's stack with a known value to make it easier to detect stack
 // usage
 void paint_stack_core1(void) {
-    uint32_t stack_top = (uint32_t)&_estack;
     uint8_t paint_val = 0x55;
-    uint32_t total_stack_size = (uint32_t)&_Min_Stack_Size;
-    uint32_t core1_stack_size = total_stack_size / 2;
-    uint32_t core1_stack_bottom = stack_top - total_stack_size;
-    uint32_t core1_stack_top = core1_stack_bottom + core1_stack_size;
+    uint32_t core1_stack_top = SYSTEM_PLUGIN_STACK_TOP;
+    uint32_t core1_stack_bottom = core1_stack_top - SYSTEM_PLUGIN_STACK_SIZE_ORA_V2;
     DEBUG("Painting core 1 stack from 0x%08lx to 0x%08lx with 0x%02x",
           (unsigned long)core1_stack_bottom, (unsigned long)core1_stack_top,
           paint_val);
@@ -3370,12 +3256,11 @@ void paint_stack_core1(void) {
         ((uint8_t *)addr)[0] = paint_val;
     }
 }
-// Implemented in assembly, as this function clears this core's free stack.
+// Implemented in assembly as this clears the running core's free stack.
 void __attribute__((naked)) paint_stack_core0(void) {
     __asm volatile (
-        "ldr  r0, =_estack          \n"  // r0 = top of all stack (_estack addr is the value)
-        "ldr  r1, =_Min_Stack_Size  \n"  // r1 = total stack size (linker symbol addr is the value)
-        "lsr  r1, r1, #1            \n"  // r1 = core 0 stack size (half of total)
+        "ldr  r0, =_estack          \n"  // r0 = core 0 stack top
+        "ldr  r1, =USER_PLUGIN_STACK_SIZE_ORA_V2 \n"  // r1 = core 0 stack size
         "sub  r2, r0, r1            \n"  // r2 = core 0 stack bottom (top - size)
         "mov  r3, sp                \n"  // r3 = current SP (caller's frame fully established)
         "movs r0, #0x33             \n"  // r0 = paint value
@@ -3391,8 +3276,6 @@ void __attribute__((naked)) paint_stack_core0(void) {
 }
 
 void launch_core1(ora_plugin_entry_t plugin_entry, uint8_t entry_flags) {
-    uint32_t core1_stack_top = (uint32_t)&_estack - 1024;
-
     // Paint core 1's stack
     paint_stack_core1();
 
@@ -3405,7 +3288,7 @@ void launch_core1(ora_plugin_entry_t plugin_entry, uint8_t entry_flags) {
         0,
         1,
         SCB_VTOR,   // Share vector table with core 0
-        core1_stack_top,
+        SYSTEM_PLUGIN_STACK_TOP,
         (uint32_t)(uintptr_t)core1_main | 1, // Set thumb bit
     };
 
@@ -3489,13 +3372,6 @@ void ora_launch_plugins(void) {
     // No system plugin, no need to yield, just return.
 }
 
-void irq_handler_timer0_irq_0(void) {
-    if (RUNTIME->timer0_irq_0_handler) {
-        ora_irq_handler_t handler = (ora_irq_handler_t)RUNTIME->timer0_irq_0_handler;
-        handler();
-    }
-}
-
 void irq_handler_timer0_irq_1(void) {
     // The alarm is one-shot: acknowledging it here and re-arming inside the
     // frame is what makes the next one land when the next LED needs it.
@@ -3533,15 +3409,6 @@ void irq_handler_plugin(void) {
     uint32_t irq = irq_active();
     if (!irq_to_plugin(irq)) {
         ora_enable_irq((ora_irq_t)irq, 0);
-    }
-}
-
-void irq_handler_usbctrl_irq(void) {
-    if (RUNTIME->usbctrl_irq_handler) {
-        ora_irq_handler_t handler = (ora_irq_handler_t)RUNTIME->usbctrl_irq_handler;
-        handler();
-    } else {
-        irq_handler_plugin();
     }
 }
 

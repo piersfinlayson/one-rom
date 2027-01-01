@@ -31,6 +31,7 @@ pub fn generate(schema: &Schema) -> String {
     push_constants(&mut out, schema);
     push_metadata_keys(&mut out, schema);
     push_metadata_generation_table(&mut out, schema);
+    push_plugin_api_version_table(&mut out, schema);
     push_type_aliases(&mut out, schema);
     push_enums(&mut out, schema);
     push_bitfields(&mut out, schema);
@@ -857,6 +858,31 @@ fn push_metadata_generation_table(out: &mut String, schema: &Schema) {
     for (generation, (major, minor, patch)) in generations {
         out.push_str(&format!(
             "    (FirmwareVersion::new({major}, {minor}, {patch}, 0), {generation}),\n"
+        ));
+    }
+    out.push_str("];\n\n");
+}
+
+/// Emit the `[[plugin_api_versions]]` table.  It's private, as onerom-metadata's
+/// `plugin_api_version` and `plugin_api_first_firmware` read it.
+fn push_plugin_api_version_table(out: &mut String, schema: &Schema) {
+    if schema.plugin_api_versions.is_empty() {
+        return;
+    }
+
+    out.push_str(
+        "// ---------------------------------------------------------------------------\n\
+         // Plugin API versions\n\
+         // ---------------------------------------------------------------------------\n\n\
+         /// Plugin API versions and their first firmware releases, oldest first.\n\
+         const PLUGIN_API_VERSIONS: &[(FirmwareVersion, u32)] = &[\n",
+    );
+    for v in &schema.plugin_api_versions {
+        let (major, minor, patch) = release_parts(&v.first_release)
+            .expect("Schema::parse fails on a malformed first_release");
+        out.push_str(&format!(
+            "    (FirmwareVersion::new({major}, {minor}, {patch}, 0), {}),\n",
+            v.version
         ));
     }
     out.push_str("];\n\n");

@@ -5,13 +5,13 @@
 //! Tests for the plugin API lookup table.
 //!
 //! Verifies that every active API ID resolves to a non-null function pointer,
-//! and that deprecated/invalid IDs correctly return null.
+//! and that invalid and removed IDs return null.
 //!
 //! # Why the header is parsed
 //!
-//! The two lists below are written by hand, so an ID added to the API and to
-//! neither list is covered by nothing and reported by nothing — which is how
-//! `ORA_ID_LED_SET` and `ORA_ID_LED_GET` arrived without a test.  So the
+//! The active and null lists below are written by hand, so an ID added to the
+//! API and to neither list is covered by nothing and reported by nothing — which
+//! is how `ORA_ID_LED_SET` and `ORA_ID_LED_GET` arrived without a test.  So the
 //! `api_id_t` enum in `firmware/ora/api.h` is read and every name in it must
 //! appear in one list or the other.  That is the API's own declaration of what
 //! it offers, rather than a second copy of these lists, so a new ID fails here
@@ -57,16 +57,12 @@ fn api_ids_in_header(base_dir: &Path) -> Result<Vec<String>, String> {
 pub fn test_lookup_coverage(emu: &Emulator, base_dir: &Path) -> Result<(), String> {
     // Active IDs — must resolve to non-null.
     let active_ids: &[(ffi::api_id_t, &str)] = &[
-        (ffi::api_id_t_ORA_ID_REBOOT_BOOTSEL, "ORA_ID_REBOOT_BOOTSEL"),
-        (ffi::api_id_t_ORA_ID_ALLOC, "ORA_ID_ALLOC"),
         (ffi::api_id_t_ORA_ID_LOG, "ORA_ID_LOG"),
         (ffi::api_id_t_ORA_ID_ERR_LOG, "ORA_ID_ERR_LOG"),
         (ffi::api_id_t_ORA_ID_DEBUG_LOG, "ORA_ID_DEBUG_LOG"),
-        (ffi::api_id_t_ORA_ID_GET_FREE_MEM, "ORA_ID_GET_FREE_MEM"),
         (ffi::api_id_t_ORA_ID_SET_STATUS_LED, "ORA_ID_SET_STATUS_LED"),
         (ffi::api_id_t_ORA_ID_SETUP_USB, "ORA_ID_SETUP_USB"),
         (ffi::api_id_t_ORA_ID_SETUP_ADC, "ORA_ID_SETUP_ADC"),
-        (ffi::api_id_t_ORA_ID_REGISTER_IRQ, "ORA_ID_REGISTER_IRQ"),
         (
             ffi::api_id_t_ORA_ID_SET_PLUGIN_CONTEXT,
             "ORA_ID_SET_PLUGIN_CONTEXT",
@@ -76,7 +72,6 @@ pub fn test_lookup_coverage(emu: &Emulator, base_dir: &Path) -> Result<(), Strin
             "ORA_ID_GET_PLUGIN_CONTEXT",
         ),
         (ffi::api_id_t_ORA_ID_GET_SYSCLK_MHZ, "ORA_ID_GET_SYSCLK_MHZ"),
-        (ffi::api_id_t_ORA_ID_ENABLE_IRQ, "ORA_ID_ENABLE_IRQ"),
         (ffi::api_id_t_ORA_ID_GET_CLKREF_MHZ, "ORA_ID_GET_CLKREF_MHZ"),
         (
             ffi::api_id_t_ORA_ID_GET_CHIP_SIZE_FROM_TYPE,
@@ -255,17 +250,18 @@ pub fn test_lookup_coverage(emu: &Emulator, base_dir: &Path) -> Result<(), Strin
         ),
     ];
 
-    // Deprecated/invalid IDs — must resolve to null.
-    let null_ids: &[(ffi::api_id_t, &str)] = &[
-        (
-            ffi::api_id_t_ORA_ID_GET_FIRMWARE_INFO,
-            "ORA_ID_GET_FIRMWARE_INFO",
-        ),
-        (
-            ffi::api_id_t_ORA_ID_GET_RUNTIME_INFO,
-            "ORA_ID_GET_RUNTIME_INFO",
-        ),
-        (ffi::api_id_t_ORA_ID_INVALID, "ORA_ID_INVALID"),
+    // Invalid IDs, which must return null
+    let null_ids: &[(ffi::api_id_t, &str)] = &[(ffi::api_id_t_ORA_ID_INVALID, "ORA_ID_INVALID")];
+
+    // IDs removed in firmware 0.9.0, which must return null
+    let removed_ids: &[(ffi::api_id_t, &str)] = &[
+        (0x00, "ORA_ID_REBOOT_BOOTSEL"),
+        (0x01, "ORA_ID_ALLOC"),
+        (0x02, "ORA_ID_GET_FIRMWARE_INFO"),
+        (0x06, "ORA_ID_GET_FREE_MEM"),
+        (0x0A, "ORA_ID_REGISTER_IRQ"),
+        (0x0E, "ORA_ID_ENABLE_IRQ"),
+        (0x10, "ORA_ID_GET_RUNTIME_INFO"),
     ];
 
     let mut errors = Vec::new();
@@ -276,7 +272,7 @@ pub fn test_lookup_coverage(emu: &Emulator, base_dir: &Path) -> Result<(), Strin
         }
     }
 
-    for (id, name) in null_ids {
+    for (id, name) in null_ids.iter().chain(removed_ids) {
         if emu.plugin_lookup_valid(*id) {
             errors.push(format!("{} returned non-NULL (expected NULL)", name));
         }

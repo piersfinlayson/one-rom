@@ -52,7 +52,7 @@ use onerom_config::mcu::{RP235X_BASE_FLASH, RP235X_BASE_SRAM, Variant as McuVari
 /// `cargo run -p doc-gen` compares the two.  The patch is 999, standing for
 /// any patch of that minor.
 pub const MAX_VERSION_MAJOR: u16 = 0;
-pub const MAX_VERSION_MINOR: u16 = 8;
+pub const MAX_VERSION_MINOR: u16 = 9;
 pub const MAX_VERSION_PATCH: u16 = 999;
 
 /// [`MAX_VERSION_MAJOR`], [`MAX_VERSION_MINOR`] and [`MAX_VERSION_PATCH`] as
@@ -96,8 +96,8 @@ use crate::parsing::{
 
 use onerom::parse_onerom_from_view;
 use onerom_metadata::{
-    BUILD_DATE_BUF_LEN, DeviceMemoryView, FLASH_CS0_BASE_ADDR, FirmwareType, Generations,
-    METADATA_SIZE, MIN_SCHEMA_VERSION, MaybeKnown, ONEROM_FAMILY_MAGIC,
+    BUILD_DATE_BUF_LEN, DeviceMemoryView, FLASH_CS0_BASE_ADDR, FirmwareType, FlashRegions,
+    Generations, MIN_SCHEMA_VERSION, MaybeKnown, ONEROM_FAMILY_MAGIC,
     ONEROM_INFO_BUILD_DATE_OFFSET, ONEROM_INFO_MAGIC, ONEROM_INFO_MAGIC_OFFSET,
     ONEROM_INFO_MAJOR_VERSION_OFFSET, ONEROM_INFO_METADATA_OFFSET,
     ONEROM_INFO_MINOR_VERSION_OFFSET, ONEROM_INFO_PATCH_VERSION_OFFSET, ONEROM_INFO_RUNTIME_OFFSET,
@@ -687,13 +687,13 @@ impl<'a, R: Reader> Parser<'a, R> {
     ///
     /// Reads the minimum set of memory regions required — the info header
     /// (`ONEROM_INFO_SIZE`), the build_date string, the metadata blob
-    /// ([`METADATA_SIZE`] bytes), and the runtime info (if present) — then
+    /// ([`FlashRegions::metadata`]), and the runtime info (if present) — then
     /// assembles a [`DeviceMemoryView`] and calls the generated parser.
     ///
     /// # Memory usage
     ///
-    /// The dominant allocation is the metadata blob (~16 KB), which has to be
-    /// held in the reader's own RAM.
+    /// The largest allocation is the metadata blob. It's 24KB from firmware v0.9.0
+    /// onwards and 16KB for earlier firmware.
     ///
     /// # Errors
     ///
@@ -813,8 +813,7 @@ impl<'a, R: Reader> Parser<'a, R> {
 
         // ---- Load memory regions ----------------------------------------
 
-        // Metadata blob — up to METADATA_SIZE bytes.
-        let mut meta_buf = vec![0u8; METADATA_SIZE];
+        let mut meta_buf = vec![0u8; FlashRegions::new(version).metadata.len()];
         let meta_ok = if metadata_ptr != 0 && metadata_ptr != 0xFFFF_FFFF {
             match self.reader.read(metadata_ptr, &mut meta_buf).await {
                 Ok(()) => true,

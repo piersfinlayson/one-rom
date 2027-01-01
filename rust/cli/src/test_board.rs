@@ -23,11 +23,11 @@ use onerom_app::{
     BoardSize, LocalFetch, MemoryOtp, Plan, Request, RequestDate, SignerTable, prepare,
 };
 use onerom_cli::plugin::{PluginType, VerifyTarget, verify_binary};
-use onerom_cli::usb::{FLASH_BASE, FLASH_READ_SIZE_BYTES};
+use onerom_cli::usb::FLASH_BASE;
+use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::Board;
-use onerom_gen::FIRMWARE_SIZE;
-use onerom_metadata::METADATA_BASE;
 use onerom_metadata::otp::pico_otp::ecc_encode;
+use onerom_metadata::{FlashRegions, plugin_api_version};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -117,7 +117,8 @@ pub fn header_image(minor: u16, build_date: u32, metadata: u32) -> Vec<u8> {
         ONEROM_INFO_MINOR_VERSION_OFFSET, ONEROM_INFO_OFFSET, ONEROM_INFO_VERSION,
         ONEROM_INFO_VERSION_OFFSET,
     };
-    let mut image = vec![0; FLASH_READ_SIZE_BYTES as usize];
+    let regions = FlashRegions::new(FirmwareVersion::new(0, minor, 0, 0));
+    let mut image = vec![0; regions.slots_start as usize];
     let header = &mut image[ONEROM_INFO_OFFSET as usize..];
     let mut put = |offset: usize, bytes: &[u8]| {
         header[offset..offset + bytes.len()].copy_from_slice(bytes);
@@ -138,8 +139,10 @@ pub fn header_image(minor: u16, build_date: u32, metadata: u32) -> Vec<u8> {
 /// Base firmware for v0.`minor`.0: One ROM's header alone, pointing at the
 /// metadata region.
 pub fn base_firmware(minor: u16) -> Vec<u8> {
-    let mut image = header_image(minor, FLASH_BASE + 0x300, METADATA_BASE);
-    image.truncate(FIRMWARE_SIZE);
+    let regions = FlashRegions::new(FirmwareVersion::new(0, minor, 0, 0));
+    let metadata = FLASH_BASE + regions.metadata.start;
+    let mut image = header_image(minor, FLASH_BASE + 0x300, metadata);
+    image.truncate(regions.firmware.len());
     image
 }
 
@@ -227,7 +230,7 @@ pub async fn image_overrides(overrides: serde_json::Value) -> Vec<u8> {
 
 /// An [`image_file`] built from `config`, which has `sets` chip sets.
 async fn image_27c400(size: BoardSize, config: &str, sets: usize) -> Vec<u8> {
-    use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
+    use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
@@ -292,21 +295,20 @@ pub async fn image_2364_for(board: Board, sets: usize, reserved: &[&str]) -> Vec
 /// An image for `board` with a set of 2364s for each of `sets`, as
 /// [`config_2364`] takes them.
 pub async fn image_2364_sets(board: Board, sets: &[&str], reserved: &[&str]) -> Vec<u8> {
-    image_2364_version(0, board, sets, reserved).await
+    image_2364_version(FirmwareVersion::new(0, 8, 0, 0), board, sets, reserved).await
 }
 
-/// [`image_2364_sets`] for firmware v0.8.`patch`.
+/// [`image_2364_sets`] for firmware `version`.
 pub async fn image_2364_version(
-    patch: u16,
+    version: FirmwareVersion,
     board: Board,
     sets: &[&str],
     reserved: &[&str],
 ) -> Vec<u8> {
-    use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
+    use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
-    let version = FirmwareVersion::new(0, 8, patch, 0);
     let config = config_2364(sets, Path::new("rom"), reserved);
     let mut builder = Builder::from_json(version, Family::Rp2350, &config).unwrap();
     let files = sets
@@ -326,7 +328,7 @@ pub async fn image_2364_version(
 /// A fire-24-f image of the stub system plugin, recorded as the published USB
 /// plugin at `version`, and a single 2364.
 pub async fn image_with_usb(version: &str) -> Vec<u8> {
-    use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
+    use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
@@ -338,10 +340,7 @@ pub async fn image_with_usb(version: &str) -> Vec<u8> {
         ] }}"#
     );
     let mut builder = Builder::from_json(firmware, Family::Rp2350, &json).unwrap();
-    let plugin = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../images/test/stub-system-plugin.bin"),
-    )
-    .unwrap();
+    let plugin = stub_plugin(PluginType::System, firmware);
     builder.add_file(FileData::new(0, plugin)).unwrap();
     builder
         .add_file(FileData::new(1, vec![0; IMAGE_2364]))
@@ -357,6 +356,39 @@ pub async fn image_with_usb(version: &str) -> Vec<u8> {
     assemble(&builder, props).await
 }
 
+/// The stub plugin, built for firmware `version`.
+pub fn stub_plugin(plugin_type: PluginType, version: FirmwareVersion) -> Vec<u8> {
+    const API_VERSION: usize = 4;
+    const MIN_FW_VERSION: usize = 24;
+    let mut stub = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../images/test")
+            .join(format!("stub-{}-plugin.bin", plugin_type.short())),
+    )
+    .unwrap();
+    let api_version = plugin_api_version(version).expect("firmware with plugins");
+    stub[API_VERSION..API_VERSION + 4].copy_from_slice(&api_version.to_le_bytes());
+    stub[MIN_FW_VERSION..MIN_FW_VERSION + 6].fill(0);
+    stub
+}
+
+/// A chip set containing the stub system plugin as base64.
+pub fn inline_plugin(version: FirmwareVersion) -> onerom_gen::ChipSetConfig {
+    let stub = stub_plugin(PluginType::System, version);
+    inline_plugin_of(PluginType::System, &stub)
+}
+
+/// A chip set containing the plugin `bin` as base64.
+pub fn inline_plugin_of(plugin_type: PluginType, bin: &[u8]) -> onerom_gen::ChipSetConfig {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    let file = format!("{}{}", onerom_gen::INLINE_BASE64, BASE64.encode(bin));
+    let mut chip_set =
+        onerom_app::plugin_to_chip_set_config(&file, plugin_type, bin.len()).unwrap();
+    chip_set.chips[0].label = Some("my-plugin.bin".to_string());
+    chip_set
+}
+
 /// The published USB plugin's release URL.
 pub const USB_URL: &str = "https://images.onerom.org/plugins/system/usb/v0.3.1/plugin.bin";
 
@@ -368,24 +400,24 @@ pub const HOST_CONTROL_URL: &str =
 /// and a single 2364. Each plugin is recorded as from its source, and the end
 /// of its slot is filled as stored data.
 pub async fn image_with_plugins(sources: &[&str]) -> Vec<u8> {
-    image_with_plugins_version(0, sources).await
+    image_with_plugins_version(FirmwareVersion::new(0, 8, 0, 0), sources).await
 }
 
-/// [`image_with_plugins`] for firmware v0.8.`patch`.
-pub async fn image_with_plugins_version(patch: u16, sources: &[&str]) -> Vec<u8> {
-    use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
+/// [`image_with_plugins`] for firmware `firmware`.
+pub async fn image_with_plugins_version(firmware: FirmwareVersion, sources: &[&str]) -> Vec<u8> {
+    use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
-    let firmware = FirmwareVersion::new(0, 8, patch, 0);
-    let types = ["system", "user"];
+    let types = [PluginType::System, PluginType::User];
     let mut sets: Vec<String> = sources
         .iter()
         .zip(types)
         .map(|(source, plugin_type)| {
             format!(
-                r#"{{ "type": "single", "chips": [{{ "file": {}, "type": "{plugin_type}_plugin" }}] }}"#,
-                json!(source)
+                r#"{{ "type": "single", "chips": [{{ "file": {}, "type": "{}" }}] }}"#,
+                json!(source),
+                plugin_type.canonical()
             )
         })
         .collect();
@@ -398,11 +430,9 @@ pub async fn image_with_plugins_version(patch: u16, sources: &[&str]) -> Vec<u8>
         sets.join(", ")
     );
     let mut builder = Builder::from_json(firmware, Family::Rp2350, &json).unwrap();
-    for (id, plugin_type) in types.iter().take(sources.len()).enumerate() {
-        let stub = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../images/test/stub-{plugin_type}-plugin.bin"));
+    for (id, plugin_type) in types.into_iter().take(sources.len()).enumerate() {
         builder
-            .add_file(FileData::new(id, std::fs::read(stub).unwrap()))
+            .add_file(FileData::new(id, stub_plugin(plugin_type, firmware)))
             .unwrap();
     }
     builder
@@ -442,7 +472,7 @@ async fn assemble(
     props: onerom_config::fw::FirmwareProperties,
 ) -> Vec<u8> {
     let (metadata, roms) = builder.build(props).unwrap();
-    let firmware = base_firmware_patch(8, props.version().patch());
+    let firmware = base_firmware_patch(props.version().minor(), props.version().patch());
     let checked = onerom_app::assemble_image(&props, firmware, metadata, roms)
         .await
         .unwrap();
@@ -480,7 +510,7 @@ pub async fn image_settings(
     global: serde_json::Value,
     slots: &[serde_json::Value],
 ) -> Vec<u8> {
-    use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
+    use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::mcu::{Family, Variant};
     use onerom_gen::{Builder, FileData};
 
@@ -666,18 +696,50 @@ pub fn args(board: &str, size: BoardSize, key: PathBuf) -> HardwareCommissionArg
     }
 }
 
-/// The files the images server serves for the published plugin `name`.
-/// Its only release is the stub plugin of `plugin_type`. Returns the
-/// binary's URL and the files.
-pub fn published_plugin(plugin_type: PluginType, name: &str) -> (String, Files) {
-    let stub = format!("stub-{}-plugin.bin", plugin_type.short());
-    let bin = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../images/test")
-            .join(&stub),
+/// The URL and contents of the list of firmware releases.
+pub fn firmware_releases(versions: &[&str]) -> (String, Vec<u8>) {
+    let releases: Vec<_> = versions
+        .iter()
+        .map(|version| json!({ "version": version, "boards": [] }))
+        .collect();
+    let list = json!({ "version": 1, "latest": versions[0], "releases": releases });
+    (
+        "https://images.onerom.org/releases.json".to_string(),
+        list.to_string().into_bytes(),
     )
-    .unwrap();
-    let version = verify_binary(&bin, VerifyTarget::Header, &stub)
+}
+
+/// The URL and contents of the list of published plugins.
+pub fn plugin_catalogue() -> (String, Vec<u8>) {
+    let catalogue = json!({
+        "version": 1,
+        "plugins": [
+            { "name": "usb", "type": "system_plugin", "path": "system/usb" },
+            { "name": "host-control", "type": "user_plugin", "path": "user/host-control" },
+            { "name": "ostrich", "type": "user_plugin", "path": "user/ostrich" }
+        ]
+    });
+    (
+        "https://images.onerom.org/plugins/plugins.json".to_string(),
+        catalogue.to_string().into_bytes(),
+    )
+}
+
+/// The files the images server serves for the published plugin `name`.
+/// Its only release is the stub plugin for firmware before v0.9.0. Returns the
+/// plugin's URL and the files.
+pub fn published_plugin(plugin_type: PluginType, name: &str) -> (String, Files) {
+    published_plugin_for(plugin_type, name, FirmwareVersion::new(0, 7, 0, 0))
+}
+
+/// [`published_plugin`] with a release for `firmware` onwards.
+pub fn published_plugin_for(
+    plugin_type: PluginType,
+    name: &str,
+    firmware: FirmwareVersion,
+) -> (String, Files) {
+    let bin = stub_plugin(plugin_type, firmware);
+    let version = verify_binary(&bin, VerifyTarget::Header, name)
         .unwrap()
         .version;
     let base = format!(
@@ -694,9 +756,9 @@ pub fn published_plugin(plugin_type: PluginType, name: &str) -> (String, Files) 
             "path": format!("v{version}"),
             "filename": "plugin.bin",
             "sha256": hex::encode(Sha256::digest(&bin)),
-            "api_version": 1,
+            "api_version": plugin_api_version(firmware),
             "plugin_type": plugin_type.canonical(),
-            "min_fw_version": "0.7.0"
+            "min_fw_version": firmware.to_string()
         }]
     });
     let url = format!("{base}/v{version}/plugin.bin");

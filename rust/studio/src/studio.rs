@@ -11,6 +11,7 @@ use std::time::Duration;
 use onerom_app::assemble_image;
 use onerom_cli::CliFetch;
 use onerom_cli::plugin::{PluginNote, check_config_plugins, resolve_config_plugins};
+use onerom_cli::program::rom_slot_number;
 use onerom_cli::slot::has_system_plugin;
 use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::Board;
@@ -751,10 +752,7 @@ impl Studio {
             Ok((md, roms)) => (md, roms),
             Err(e) => {
                 warn!("Failed to build image: {e:?}");
-                let mut text = e.to_string();
-                if advise_size && matches!(e, GenError::SlotDoesNotFit { .. }) {
-                    text += "\n  If the board size is larger than M, change Board Size.";
-                }
+                let text = build_error_text(&e, builder.config(), advise_size);
                 return CreateMessage::BuildImageResult(Err(text)).into();
             }
         };
@@ -933,9 +931,44 @@ impl Studio {
     }
 }
 
+/// Build error text. `advise_size` adds advice to change Board Size if a ROM slot
+/// doesn't fit.
+fn build_error_text(error: &GenError, config: &onerom_gen::Config, advise_size: bool) -> String {
+    let GenError::SlotDoesNotFit { slot } = error else {
+        return error.to_string();
+    };
+    let slot = rom_slot_number(config, *slot);
+    let mut text = format!("ROM slot {slot} doesn't fit in flash.");
+    if advise_size {
+        text += "\n  If the board size is larger than M, change Board Size.";
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rom_slot_that_doesnt_fit_is_numbered_without_plugins() {
+        let config: onerom_gen::Config = serde_json::from_str(
+            r#"{ "version": 1, "description": "", "chip_sets": [
+                { "type": "single", "chips": [{ "file": "s.bin", "type": "system_plugin" }] },
+                { "type": "single", "chips": [{ "file": "u.bin", "type": "user_plugin" }] },
+                { "type": "single", "chips": [{ "file": "a.bin", "type": "2364", "cs1": "active_low" }] },
+                { "type": "single", "chips": [{ "file": "b.bin", "type": "2364", "cs1": "active_low" }] }
+            ] }"#,
+        )
+        .unwrap();
+        // Chip set 3 is ROM slot 1
+        let error = GenError::SlotDoesNotFit { slot: 3 };
+        for (advise_size, lines) in [(false, 1), (true, 2)] {
+            let text = build_error_text(&error, &config, advise_size);
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            assert_eq!(digits, "1", "{text}");
+            assert_eq!(text.lines().count(), lines, "{text}");
+        }
+    }
 
     /// A download result for another release, or for the selected release
     /// on other hardware, leaves the selected firmware in place.

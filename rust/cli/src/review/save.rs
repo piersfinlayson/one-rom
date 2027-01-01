@@ -144,12 +144,12 @@ async fn firmware_that_isnt_one_rom_firmware() {
     written_failure(&device_read_back_error(e));
 }
 
-/// image.bin's firmware is v0.9.0, newer than this build supports.
+/// image.bin's firmware is v0.10.0, which is too new.
 #[tokio::test]
 async fn newer_firmware() {
     run(
         "onerom save --firmware image.bin --path c64",
-        &base_firmware(9),
+        &base_firmware(10),
     )
     .await;
 }

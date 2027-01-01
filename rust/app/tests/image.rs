@@ -10,13 +10,19 @@ use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
 use onerom_config::hw::{Board, BoardSize};
 use onerom_config::mcu::Variant;
 use onerom_fw_parser::{ImageFileError, ParseError};
-use onerom_gen::{FIRMWARE_SIZE, MAX_METADATA_LEN};
+use onerom_metadata::FlashRegions;
 
 const MB: usize = 1024 * 1024;
 
-fn props(size: BoardSize) -> FirmwareProperties {
+/// Firmware before and after the flash layout changed
+const VERSIONS: [FirmwareVersion; 2] = [
+    FirmwareVersion::new(0, 8, 2, 0),
+    FirmwareVersion::new(0, 9, 0, 0),
+];
+
+fn props(version: FirmwareVersion, size: BoardSize) -> FirmwareProperties {
     FirmwareProperties::new(
-        FirmwareVersion::new(0, 8, 0, 0),
+        version,
         Board::Fire32B,
         Variant::RP2350,
         ServeAlg::Default,
@@ -28,13 +34,14 @@ fn props(size: BoardSize) -> FirmwareProperties {
 
 /// What assembling these parts for a `size` board fails on, if anything.
 async fn too_large(
+    version: FirmwareVersion,
     size: BoardSize,
     firmware: usize,
     metadata: usize,
     roms: usize,
 ) -> Option<ImageTooLarge> {
     assemble_image(
-        &props(size),
+        &props(version, size),
         vec![0; firmware],
         vec![0; metadata],
         vec![0; roms],
@@ -43,89 +50,109 @@ async fn too_large(
     .err()
 }
 
-/// ROM data follows the firmware and metadata regions and can fill the rest of
-/// the flash.
 #[tokio::test]
 async fn an_m_board_takes_rom_data_to_the_end_of_its_one_chip() {
-    let space = 2 * MB - FIRMWARE_SIZE - MAX_METADATA_LEN;
-    assert_eq!(
-        too_large(BoardSize::M, 1024, MAX_METADATA_LEN, space).await,
-        None
-    );
-    let error = too_large(BoardSize::M, 1024, MAX_METADATA_LEN, space + 1)
-        .await
-        .unwrap();
-    assert_eq!(error.part, ImagePart::Image);
-    assert_eq!((error.size, error.max), (2 * MB + 1, 2 * MB));
+    for version in VERSIONS {
+        let regions = FlashRegions::new(version);
+        let metadata = regions.metadata.len();
+        let space = 2 * MB - regions.slots_start as usize;
+        assert_eq!(
+            too_large(version, BoardSize::M, 1024, metadata, space).await,
+            None,
+            "{version}"
+        );
+        let error = too_large(version, BoardSize::M, 1024, metadata, space + 1)
+            .await
+            .unwrap();
+        assert_eq!(error.part, ImagePart::Image, "{version}");
+        assert_eq!((error.size, error.max), (2 * MB + 1, 2 * MB), "{version}");
+    }
 }
 
 #[tokio::test]
 async fn an_l_board_takes_rom_data_to_the_end_of_its_second_chip() {
-    let space = 4 * MB - FIRMWARE_SIZE - MAX_METADATA_LEN;
-    assert_eq!(
-        too_large(BoardSize::L, 1024, MAX_METADATA_LEN, space).await,
-        None
-    );
-    assert!(
-        too_large(BoardSize::L, 1024, MAX_METADATA_LEN, space + 1)
-            .await
-            .is_some()
-    );
-    assert!(
-        too_large(BoardSize::M, 1024, MAX_METADATA_LEN, space)
-            .await
-            .is_some()
-    );
+    for version in VERSIONS {
+        let regions = FlashRegions::new(version);
+        let metadata = regions.metadata.len();
+        let space = 4 * MB - regions.slots_start as usize;
+        for (size, roms, fits) in [
+            (BoardSize::L, space, true),
+            (BoardSize::L, space + 1, false),
+            (BoardSize::M, space, false),
+        ] {
+            let error = too_large(version, size, 1024, metadata, roms).await;
+            assert_eq!(error.is_none(), fits, "{version} {size} {roms}: {error:?}");
+        }
+    }
 }
 
 /// Firmware and metadata each fit their own region, whatever the board size.
 #[tokio::test]
 async fn firmware_and_metadata_fit_their_regions() {
-    let error = too_large(BoardSize::L, FIRMWARE_SIZE + 1, 0, 0)
-        .await
-        .unwrap();
-    assert_eq!(error.part, ImagePart::Firmware);
-    let error = too_large(BoardSize::L, 1024, MAX_METADATA_LEN + 1, 1)
-        .await
-        .unwrap();
-    assert_eq!(error.part, ImagePart::Metadata);
+    for (version, firmware, metadata) in [
+        (VERSIONS[0], 48 * 1024, 16 * 1024),
+        (VERSIONS[1], 96 * 1024, 24 * 1024),
+    ] {
+        let largest = too_large(version, BoardSize::L, firmware, metadata, 1).await;
+        assert_eq!(largest, None, "{version}");
+        for (size, part, max) in [
+            ((firmware + 1, 0, 0), ImagePart::Firmware, firmware),
+            ((1024, metadata + 1, 1), ImagePart::Metadata, metadata),
+        ] {
+            let error = too_large(version, BoardSize::L, size.0, size.1, size.2)
+                .await
+                .unwrap();
+            assert_eq!(error.part, part, "{version}");
+            assert_eq!((error.size, error.max), (max + 1, max), "{version}");
+        }
+    }
 }
 
-/// Each part is at its fixed offset, with erased flash between them.
 #[tokio::test]
 async fn each_part_is_at_its_offset() {
-    let checked = assemble_image(
-        &props(BoardSize::M),
-        vec![1; 100],
-        vec![2; 100],
-        vec![3; 100],
-    )
-    .await
-    .unwrap();
-    let image = checked.image;
-    let metadata = FIRMWARE_SIZE;
-    let roms = FIRMWARE_SIZE + MAX_METADATA_LEN;
-    assert_eq!(image.len(), roms + 100);
-    assert!(image[..100].iter().all(|&b| b == 1));
-    assert!(image[100..metadata].iter().all(|&b| b == 0xFF));
-    assert!(image[metadata..metadata + 100].iter().all(|&b| b == 2));
-    assert!(image[metadata + 100..roms].iter().all(|&b| b == 0xFF));
-    assert!(image[roms..].iter().all(|&b| b == 3));
+    for version in VERSIONS {
+        let checked = assemble_image(
+            &props(version, BoardSize::M),
+            vec![1; 100],
+            vec![2; 100],
+            vec![3; 100],
+        )
+        .await
+        .unwrap();
+        let image = checked.image;
+        let regions = FlashRegions::new(version);
+        let metadata = regions.metadata.start as usize;
+        let roms = regions.slots_start as usize;
+        assert_eq!(image.len(), roms + 100, "{version}");
+        let holds =
+            |range: core::ops::Range<usize>, value| image[range].iter().all(|&b| b == value);
+        assert!(holds(0..100, 1), "{version}");
+        assert!(holds(100..metadata, 0xFF), "{version}");
+        assert!(holds(metadata..metadata + 100, 2), "{version}");
+        assert!(holds(metadata + 100..roms, 0xFF), "{version}");
+        assert!(holds(roms..roms + 100, 3), "{version}");
+    }
 }
 
-/// An image without ROM data ends with its metadata. One without metadata or ROM
-/// data is the firmware alone.
+/// An image with metadata but no ROM data includes the reserved region, so
+/// programming erases it.
 #[tokio::test]
 async fn an_image_ends_with_its_last_part() {
-    let props = props(BoardSize::M);
-    let checked = assemble_image(&props, vec![1; 100], vec![2; 100], vec![])
-        .await
-        .unwrap();
-    assert_eq!(checked.image.len(), FIRMWARE_SIZE + 100);
-    let checked = assemble_image(&props, vec![1; 100], vec![], vec![])
-        .await
-        .unwrap();
-    assert_eq!(checked.image, vec![1; 100]);
+    for (version, len) in [(VERSIONS[0], 48 * 1024 + 100), (VERSIONS[1], 128 * 1024)] {
+        let props = props(version, BoardSize::M);
+        let checked = assemble_image(&props, vec![1; 100], vec![2; 100], vec![])
+            .await
+            .unwrap();
+        assert_eq!(checked.image.len(), len, "{version}");
+        if let Some(reserved) = FlashRegions::new(version).reserved {
+            let reserved = &checked.image[reserved.start as usize..reserved.end as usize];
+            assert!(reserved.iter().all(|&b| b == 0xFF), "{version}");
+        }
+        let checked = assemble_image(&props, vec![1; 100], vec![], vec![])
+            .await
+            .unwrap();
+        assert_eq!(checked.image, vec![1; 100], "{version}");
+    }
 }
 
 /// A problem's text contains the values that identify it.

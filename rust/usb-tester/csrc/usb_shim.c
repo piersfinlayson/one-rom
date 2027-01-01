@@ -698,6 +698,15 @@ int32_t usb_host_test_write(uint32_t addr, const uint8_t *buf, uint32_t len) {
     return (int32_t)s_picoboot_ops->write(addr, buf, len, s_picoboot_ctx);
 }
 
+// Returns the plugin's response to a flash erase.  Nothing is erased.
+int32_t usb_host_test_erase_prepare(uint32_t addr, uint32_t size) {
+    if (s_picoboot_ops == NULL || s_picoboot_ops->flash_erase_prepare == NULL) {
+        return -1;
+    }
+    pb_addr_size_args_t args = { .addr = addr, .size = size };
+    return (int32_t)s_picoboot_ops->flash_erase_prepare(&args, s_picoboot_ctx);
+}
+
 // ---------------------------------------------------------------------------
 // Plugin entry
 // ---------------------------------------------------------------------------

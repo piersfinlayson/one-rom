@@ -17,15 +17,18 @@ use onerom_gen::{
     Builder, ChipConfig, ChipSetConfig, ChipSetType, ChipTypeSpec, Config, CsLogic, FileData,
     LoadAddress,
 };
+use onerom_metadata::FlashRegions;
 
 use crate::catalog::{self, MCU, PluginChoice};
 use crate::error::{Error, Result};
 use crate::slot::Slot;
 
+const ERASED_FLASH: u8 = 0xFF;
+
 /// What a completed build produced.
 #[derive(Debug, Clone)]
 pub struct Built {
-    /// The metadata region, to be flashed after the base firmware.
+    /// The metadata and reserved regions, to be flashed after the base firmware.
     pub metadata: Vec<u8>,
     /// The ROM images, to be flashed after the metadata.
     pub images: Vec<u8>,
@@ -174,7 +177,12 @@ pub fn run(request: Request) -> Result<Built> {
     let properties =
         FirmwareProperties::new(request.version, request.board, MCU, ServeAlg::Default, true)?;
     let description = builder.description();
-    let (metadata, images) = builder.build(properties)?;
+    let (mut metadata, images) = builder.build(properties)?;
+    let regions = FlashRegions::new(request.version);
+    metadata.resize(
+        (regions.slots_start - regions.metadata.start) as usize,
+        ERASED_FLASH,
+    );
 
     Ok(Built {
         metadata,
@@ -211,11 +219,12 @@ pub fn suggested_name(board: Board, version: FirmwareVersion) -> String {
 ///
 /// Kept beside the build so the bar and the built image cannot describe
 /// different things.
-pub fn usage(slots: &[Slot], plugins: usize) -> Usage {
+pub fn usage(version: FirmwareVersion, slots: &[Slot], plugins: usize) -> Usage {
+    let reserved = catalog::reserved_bytes(version);
     let mut segments = vec![Segment {
         kind: SegmentKind::Firmware,
-        bytes: catalog::reserved_bytes(),
-        label: format!("Firmware {}", catalog::kb(catalog::reserved_bytes())),
+        bytes: reserved,
+        label: format!("Firmware {}", catalog::kb(reserved)),
     }];
 
     for index in 0..plugins {

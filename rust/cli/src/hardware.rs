@@ -1888,6 +1888,7 @@ mod tests {
     }
 
     /// [`commission_with`] with `--yes` and `--verbose`.
+    #[allow(clippy::result_large_err)]
     async fn commission(
         otp: &mut MemoryOtp,
         args: &HardwareCommissionArgs,
@@ -1897,6 +1898,7 @@ mod tests {
 
     /// Commissions `otp` as `args` and `options` ask with the test key. Returns
     /// the output.
+    #[allow(clippy::result_large_err)]
     async fn commission_with(
         otp: &mut MemoryOtp,
         args: &HardwareCommissionArgs,

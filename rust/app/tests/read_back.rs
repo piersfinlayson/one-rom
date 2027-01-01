@@ -11,23 +11,28 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use onerom_app::{
-    ReadBack, ReadBackError, assemble_image, read_back, read_back_file, read_slot_roms_file,
+    ReadBack, ReadBackError, assemble_image, check_image, read_back, read_back_file,
+    read_slot_roms_file,
 };
 use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
 use onerom_config::hw::{Board, BoardSize, Model};
 use onerom_config::mcu::{Family, RP235X_BASE_FLASH, RP235X_BASE_SRAM, Variant};
 use onerom_fw_parser::readers::MemoryReader;
 use onerom_fw_parser::{ParsedDevice, Parser, SDRR_INFO_FW_OFFSET, SlotReadError};
-use onerom_gen::{Builder, ConfigOverrides, FIRMWARE_SIZE, FileData};
+use onerom_gen::{Builder, ConfigOverrides, FileData};
 use onerom_metadata::{
-    FIRMWARE_RELEASE, FLASH_CS0_BASE_ADDR, FirmwareType, METADATA_BASE, METADATA_OFFSET,
-    METADATA_SIZE, MaybeKnown, ONEROM_FAMILY_MAGIC, ONEROM_INFO_BUILD_DATE_OFFSET,
-    ONEROM_INFO_FIRMWARE_TYPE_OFFSET, ONEROM_INFO_METADATA_OFFSET,
-    ONEROM_INFO_MINOR_VERSION_OFFSET, ONEROM_INFO_PATCH_VERSION_OFFSET, ONEROM_INFO_VERSION,
-    ONEROM_INFO_VERSION_OFFSET, serialize,
+    FIRMWARE_RELEASE, FLASH_CS0_BASE_ADDR, FirmwareType, FlashRegions, MaybeKnown,
+    ONEROM_FAMILY_MAGIC, ONEROM_INFO_BUILD_DATE_OFFSET, ONEROM_INFO_FIRMWARE_TYPE_OFFSET,
+    ONEROM_INFO_METADATA_OFFSET, ONEROM_INFO_MINOR_VERSION_OFFSET,
+    ONEROM_INFO_PATCH_VERSION_OFFSET, ONEROM_INFO_VERSION, ONEROM_INFO_VERSION_OFFSET,
+    OneromMetadataHeader, plugin_api_version, serialize,
 };
 
-const VERSION: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
+/// Firmware before and after the flash layout changed
+const VERSIONS: [FirmwareVersion; 2] = [
+    FirmwareVersion::new(0, 8, 0, 0),
+    FirmwareVersion::new(0, 9, 0, 0),
+];
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -55,7 +60,8 @@ fn base_firmware(version: FirmwareVersion) -> Vec<u8> {
         ONEROM_INFO_BUILD_DATE_OFFSET,
         &(FLASH_CS0_BASE_ADDR + 0x800).to_le_bytes(),
     );
-    put(ONEROM_INFO_METADATA_OFFSET, &METADATA_BASE.to_le_bytes());
+    let metadata = FLASH_CS0_BASE_ADDR + FlashRegions::new(version).metadata.start;
+    put(ONEROM_INFO_METADATA_OFFSET, &metadata.to_le_bytes());
     put(
         ONEROM_INFO_VERSION_OFFSET,
         &ONEROM_INFO_VERSION.to_le_bytes(),
@@ -132,20 +138,20 @@ fn data_without_one_rom_firmware_fails() {
     assert_eq!(e, ReadBackError::FlashNotOneRom);
 }
 
-/// A fire-24-f image of one 2364.
-fn image_2364() -> Vec<u8> {
+/// A fire-24-f image with one 2364.
+fn image_2364(version: FirmwareVersion) -> Vec<u8> {
     let json = r#"{ "version": 1, "description": "Test", "chip_sets": [
         { "type": "single", "chips": [{ "file": "kernal.bin", "type": "2364", "cs1": "active_low" }] }
     ] }"#;
-    let mut builder = Builder::from_json(VERSION, Family::Rp2350, json).unwrap();
+    let mut builder = Builder::from_json(version, Family::Rp2350, json).unwrap();
     builder
         .add_file(FileData::new(0, vec![0x5a; 8192]))
         .unwrap();
-    let props = props(VERSION, Board::Fire24F, BoardSize::M);
+    let props = props(version, Board::Fire24F, BoardSize::M);
     let (metadata, roms) = builder.build(props).unwrap();
     block_on(assemble_image(
         &props,
-        base_firmware(VERSION),
+        base_firmware(version),
         metadata,
         roms,
     ))
@@ -153,25 +159,63 @@ fn image_2364() -> Vec<u8> {
     .image
 }
 
+/// The stub system plugin, built for firmware `version`.
+fn stub_plugin(version: FirmwareVersion) -> Vec<u8> {
+    let mut stub = std::fs::read(repo_root().join("images/test/stub-system-plugin.bin")).unwrap();
+    stub[4..8].copy_from_slice(&plugin_api_version(version).unwrap().to_le_bytes());
+    stub[24..30].fill(0);
+    stub
+}
+
+/// Applies `change` to the metadata of `image`.
+fn with_metadata(
+    mut image: Vec<u8>,
+    version: FirmwareVersion,
+    change: impl FnOnce(&mut OneromMetadataHeader),
+) -> Vec<u8> {
+    let mut reader = MemoryReader::new(image.clone(), RP235X_BASE_FLASH);
+    let mut parsed = block_on(
+        Parser::with_base_flash_address(&mut reader, RP235X_BASE_FLASH, RP235X_BASE_SRAM)
+            .parse_device(),
+    );
+    let ParsedDevice::Schema(onerom) = &mut parsed else {
+        panic!("not schema firmware");
+    };
+    let metadata = onerom.metadata_mut().unwrap();
+    change(metadata);
+    let region = FlashRegions::new(version).metadata;
+    let mut buf = vec![0; region.len()];
+    serialize(metadata, FLASH_CS0_BASE_ADDR + region.start, &mut buf).unwrap();
+    image[region.start as usize..region.end as usize].copy_from_slice(&buf);
+    image
+}
+
 /// A published plugin's slot, reused, rebuilds byte for byte with the data
 /// the plugin stored in it, and reads back as the same release.
 #[test]
 fn a_reused_plugin_slot_rebuilds_identically() {
+    for version in VERSIONS {
+        reused_plugin_slot_rebuilds(version);
+    }
+}
+
+fn reused_plugin_slot_rebuilds(version: FirmwareVersion) {
     let json = r#"{ "version": 1, "description": "Test", "chip_sets": [
         { "type": "single", "chips": [{ "file": "https://images.onerom.org/plugins/system/usb/v0.3.1/plugin.bin", "type": "system_plugin" }] },
         { "type": "single", "chips": [{ "file": "kernal.bin", "type": "2364", "cs1": "active_low" }] }
     ] }"#;
-    let mut builder = Builder::from_json(VERSION, Family::Rp2350, json).unwrap();
-    let stub = std::fs::read(repo_root().join("images/test/stub-system-plugin.bin")).unwrap();
-    builder.add_file(FileData::new(0, stub)).unwrap();
+    let mut builder = Builder::from_json(version, Family::Rp2350, json).unwrap();
+    builder
+        .add_file(FileData::new(0, stub_plugin(version)))
+        .unwrap();
     builder
         .add_file(FileData::new(1, vec![0x5a; 8192]))
         .unwrap();
-    let props = props(VERSION, Board::Fire24F, BoardSize::M);
+    let props = props(version, Board::Fire24F, BoardSize::M);
     let (metadata, roms) = builder.build(props).unwrap();
     let mut image = block_on(assemble_image(
         &props,
-        base_firmware(VERSION),
+        base_firmware(version),
         metadata,
         roms,
     ))
@@ -194,7 +238,7 @@ fn a_reused_plugin_slot_rebuilds_identically() {
     let (metadata, roms) = rebuild(&read_back, Board::Fire24F, BoardSize::M);
     let rebuilt = block_on(assemble_image(
         &props,
-        base_firmware(VERSION),
+        base_firmware(version),
         metadata,
         roms,
     ))
@@ -212,32 +256,82 @@ fn with_info(mut image: Vec<u8>, offset: usize, value: &[u8]) -> Vec<u8> {
     image
 }
 
-/// A file's and a One ROM's base firmware is the image's first
-/// `FIRMWARE_SIZE` bytes.
-#[test]
-fn the_base_firmware_is_read_back() {
-    let mut image = image_2364();
-    // Code no release contains.
-    image[0x1000..0x1100].fill(0xa5);
-    let base_firmware = &image[..FIRMWARE_SIZE];
-
-    let file = block_on(read_back_file(&image)).unwrap();
-    assert!(file.base_firmware == base_firmware);
-
-    let mut reader = MemoryReader::new(image.clone(), RP235X_BASE_FLASH);
+/// Reads `image` back as a file and as a One ROM's flash.
+fn read_both(image: &[u8]) -> [ReadBack; 2] {
+    let file = block_on(read_back_file(image)).unwrap();
+    let mut reader = MemoryReader::new(image.to_vec(), RP235X_BASE_FLASH);
     let parsed = block_on(
         Parser::with_base_flash_address(&mut reader, RP235X_BASE_FLASH, RP235X_BASE_SRAM)
             .parse_device(),
     );
-    let device = block_on(read_back(&parsed, &mut reader, None)).unwrap();
-    assert!(device.base_firmware == base_firmware);
+    [
+        file,
+        block_on(read_back(&parsed, &mut reader, None)).unwrap(),
+    ]
+}
+
+#[test]
+fn the_base_firmware_is_read_back() {
+    for version in VERSIONS {
+        let mut image = image_2364(version);
+        let region = FlashRegions::new(version).firmware;
+        // Fill the end of the region
+        image[region.end as usize - 0x100..region.end as usize].fill(0xa5);
+        for read_back in read_both(&image) {
+            assert!(
+                read_back.base_firmware == image[..region.end as usize],
+                "{version}"
+            );
+        }
+    }
+}
+
+/// Fills the addresses of `version`'s reserved region with `value`.
+fn with_reserved(mut image: Vec<u8>, version: FirmwareVersion, value: u8) -> Vec<u8> {
+    let region = FlashRegions::new(version).reserved.unwrap();
+    image.resize(image.len().max(region.end as usize), 0xFF);
+    image[region.start as usize..region.end as usize].fill(value);
+    image
+}
+
+#[test]
+fn the_reserved_region_is_kept_from_firmware_that_has_it() {
+    let [old, new] = VERSIONS;
+    let assembled = |version| {
+        let image = image_2364(version);
+        block_on(check_image(image, Some(Board::Fire24F)))
+    };
+
+    for read_back in read_both(&with_reserved(image_2364(new), new, 0xa5)) {
+        assert_eq!(read_back.reserved.as_deref(), Some(&[0xa5; 8192][..]));
+        let mut built = assembled(new);
+        read_back.keep_reserved(&mut built);
+        assert!(built.image == with_reserved(image_2364(new), new, 0xa5));
+        let mut built = assembled(old);
+        read_back.keep_reserved(&mut built);
+        assert!(built.image == image_2364(old));
+    }
+
+    // Older firmware uses these addresses for a slot
+    for read_back in read_both(&with_reserved(image_2364(old), new, 0xa5)) {
+        assert_eq!(read_back.reserved, None);
+        let mut built = assembled(new);
+        read_back.keep_reserved(&mut built);
+        assert!(built.image == image_2364(new));
+    }
 }
 
 /// Firmware newer than the parser reads, a release newer than this build's,
 /// and a newer structure generation each fail with the firmware's version.
 #[test]
 fn newer_firmware_fails_with_its_version() {
-    let image = image_2364();
+    for version in VERSIONS {
+        newer_firmware_than(version);
+    }
+}
+
+fn newer_firmware_than(version: FirmwareVersion) {
+    let image = image_2364(version);
     let next = FirmwareVersion::new(
         FIRMWARE_RELEASE.major(),
         FIRMWARE_RELEASE.minor(),
@@ -259,14 +353,14 @@ fn newer_firmware_fails_with_its_version() {
         &(ONEROM_INFO_VERSION + 1).to_le_bytes(),
     );
     let past_parser = with_info(
-        base_firmware(VERSION),
+        base_firmware(version),
         ONEROM_INFO_MINOR_VERSION_OFFSET,
-        &9u16.to_le_bytes(),
+        &10u16.to_le_bytes(),
     );
     for (image, version) in [
         (next_release, next),
-        (next_generation, VERSION),
-        (past_parser, FirmwareVersion::new(0, 9, 0, 0)),
+        (next_generation, version),
+        (past_parser, FirmwareVersion::new(0, 10, 0, 0)),
     ] {
         let e = block_on(read_back_file(&image)).unwrap_err();
         assert_eq!(e, ReadBackError::FirmwareTooNew { version });
@@ -279,55 +373,33 @@ fn newer_firmware_fails_with_its_version() {
 /// version.
 #[test]
 fn an_unknown_value_fails_with_the_firmware_version() {
-    let mut image = image_2364();
-    let mut reader = MemoryReader::new(image.clone(), RP235X_BASE_FLASH);
-    let mut parsed = block_on(
-        Parser::with_base_flash_address(&mut reader, RP235X_BASE_FLASH, RP235X_BASE_SRAM)
-            .parse_device(),
-    );
-    let ParsedDevice::Schema(onerom) = &mut parsed else {
-        panic!("not schema firmware");
-    };
-    let metadata = onerom.metadata_mut().unwrap();
-    metadata.rom_slots[0].slot_type = MaybeKnown::Unknown(99);
-    let mut buf = vec![0; METADATA_SIZE];
-    serialize(metadata, METADATA_BASE, &mut buf).unwrap();
-    let at = METADATA_OFFSET as usize;
-    image[at..at + METADATA_SIZE].copy_from_slice(&buf);
-
-    let e = block_on(read_back_file(&image)).unwrap_err();
-    assert_eq!(e, ReadBackError::FirmwareTooNew { version: VERSION });
-    let e = block_on(read_slot_roms_file(&image, 0)).unwrap_err();
-    assert_eq!(e, ReadBackError::FirmwareTooNew { version: VERSION });
+    for version in VERSIONS {
+        let image = with_metadata(image_2364(version), version, |metadata| {
+            metadata.rom_slots[0].slot_type = MaybeKnown::Unknown(99);
+        });
+        let e = block_on(read_back_file(&image)).unwrap_err();
+        assert_eq!(e, ReadBackError::FirmwareTooNew { version });
+        let e = block_on(read_slot_roms_file(&image, 0)).unwrap_err();
+        assert_eq!(e, ReadBackError::FirmwareTooNew { version });
+    }
 }
 
 /// A slot size larger than any One ROM's flash fails before its data is read.
 #[test]
 fn a_slot_larger_than_flash_fails() {
-    let mut image = image_2364();
-    let mut reader = MemoryReader::new(image.clone(), RP235X_BASE_FLASH);
-    let mut parsed = block_on(
-        Parser::with_base_flash_address(&mut reader, RP235X_BASE_FLASH, RP235X_BASE_SRAM)
-            .parse_device(),
-    );
-    let ParsedDevice::Schema(onerom) = &mut parsed else {
-        panic!("not schema firmware");
-    };
-    let metadata = onerom.metadata_mut().unwrap();
-    metadata.rom_slots[0].size = u32::MAX;
-    let mut buf = vec![0; METADATA_SIZE];
-    serialize(metadata, METADATA_BASE, &mut buf).unwrap();
-    let at = METADATA_OFFSET as usize;
-    image[at..at + METADATA_SIZE].copy_from_slice(&buf);
-
-    let e = block_on(read_back_file(&image)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            ReadBackError::Read(SlotReadError::TooLarge { size: u32::MAX, .. })
-        ),
-        "{e:?}"
-    );
+    for version in VERSIONS {
+        let image = with_metadata(image_2364(version), version, |metadata| {
+            metadata.rom_slots[0].size = u32::MAX;
+        });
+        let e = block_on(read_back_file(&image)).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                ReadBackError::Read(SlotReadError::TooLarge { size: u32::MAX, .. })
+            ),
+            "{version}: {e:?}"
+        );
+    }
 }
 
 /// Builds `path` on every board at the current release, so a config can use

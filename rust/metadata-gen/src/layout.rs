@@ -11,9 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::keys_gen;
 use crate::released::{Released, ReleasedEnum};
 use crate::schema::{
-    ConstantValue, FieldShape, NamedSizes, Schema, release_parts, shape_size, shape_type,
+    ConstantValue, FieldShape, NamedSizes, Schema, derived_ora_name, release_parts, shape_size,
+    shape_type,
 };
 
 /// The release in which `[schema] firmware_release` arrived, so a copy without
@@ -44,7 +46,7 @@ pub struct TypeLayout {
     pub fields: Vec<FieldLayout>,
 }
 
-/// Every structure a schema describes, and every constant it declares.
+/// A schema's structures, constants and plugin API values.
 ///
 /// A tagged FAM contributes one entry for its fixed portion under its own
 /// name, and one per variant under `fam::VARIANT`, because a variant's
@@ -53,6 +55,8 @@ pub struct TypeLayout {
 pub struct Layout {
     pub types: BTreeMap<String, TypeLayout>,
     pub constants: BTreeMap<String, String>,
+    /// By plugin API name.
+    pub plugin_values: BTreeMap<String, String>,
 }
 
 impl Layout {
@@ -72,6 +76,20 @@ impl Layout {
             offset += size;
         }
         self.types.insert(name, TypeLayout { fields });
+    }
+
+    /// Add a plugin API bit field member's mask, and its shift if it's wider
+    /// than one bit.
+    fn add_plugin_bits(&mut self, member: &str, bit: u32, width: u32) {
+        let mask = ((1u64 << width) - 1) << bit;
+        self.plugin_values
+            .insert(derived_ora_name(member), mask.to_string());
+        if width > 1 {
+            self.plugin_values.insert(
+                derived_ora_name(&format!("{member}_SHIFT")),
+                bit.to_string(),
+            );
+        }
     }
 
     /// The name a tagged FAM variant's parameter struct is laid out under.
@@ -162,6 +180,26 @@ impl Layout {
                 .insert(c.name.clone(), constant_text(&c.value));
         }
 
+        for c in schema.ora_constants() {
+            layout
+                .plugin_values
+                .insert(c.ora_name(), constant_text(&c.value));
+        }
+        for v in schema.ora_enums().flat_map(|e| &e.variants) {
+            layout
+                .plugin_values
+                .insert(v.ora_name(), v.value.to_string());
+        }
+        for m in schema.ora_bitfields().flat_map(|b| &b.members) {
+            layout.add_plugin_bits(&m.name, m.bit, m.width());
+        }
+        for entry in schema.plugin_keys() {
+            layout.plugin_values.insert(
+                keys_gen::ora_name(&entry.key.name),
+                entry.key.id.to_string(),
+            );
+        }
+
         layout
     }
 
@@ -202,6 +240,25 @@ impl Layout {
                 .insert(c.name.clone(), constant_text(&c.value));
         }
 
+        for c in released.ora_constants() {
+            layout
+                .plugin_values
+                .insert(c.ora_name(), constant_text(&c.value));
+        }
+        for v in released.ora_enums().flat_map(|e| &e.variants) {
+            layout
+                .plugin_values
+                .insert(derived_ora_name(&v.name), v.value.to_string());
+        }
+        for m in released.ora_bitfields().flat_map(|b| &b.members) {
+            layout.add_plugin_bits(&m.name, m.bit, m.width());
+        }
+        for key in released.plugin_keys() {
+            layout
+                .plugin_values
+                .insert(keys_gen::ora_name(&key.name), key.id.to_string());
+        }
+
         layout
     }
 }
@@ -219,6 +276,8 @@ impl Layout {
 ///   wrong release as the one it arrived in
 /// - a bit field or member claims the wrong release as the one it arrived in
 /// - a constant's value changed, or the constant is gone
+/// - a plugin API value changed, or is gone, without a new plugin API version
+/// - a plugin API version claims the wrong release, or is gone
 /// - an enum value changed its number or its name, or is gone
 /// - a bit field member moved, changed width, or is gone
 /// - a shipped field moved, changed size, changed type, or is gone
@@ -245,6 +304,8 @@ pub fn compare(current: &Schema, released: &Released) -> Result<(), Box<dyn std:
     // renamed, not as a new member with an old release.
     check_bitfields(current, released)?;
     check_bitfield_releases(current, released)?;
+    // The checks before this one have more specific errors
+    check_plugin_api(current, released, &now, &then)?;
     let changed = check_fields(&now, &then)?;
     check_standalone(current, released, &now, &then)?;
     check_generations(current, released, &changed)
@@ -541,6 +602,61 @@ fn check_constants(
                  rebuilds because this file changed"
             )
             .into());
+        }
+    }
+    Ok(())
+}
+
+/// Check that plugin API values only change or go with a new plugin API version.
+///
+/// Firmware only runs plugins with its own plugin API version, so a new version
+/// stops it running plugins built with the old values.
+fn check_plugin_api(
+    current: &Schema,
+    released: &Released,
+    now: &Layout,
+    then: &Layout,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for v in &current.plugin_api_versions {
+        check_arrived(
+            &format!("plugin API version {}", v.version),
+            &v.first_release,
+            released.plugin_api_release(v.version),
+            &current.schema.firmware_release,
+        )?;
+    }
+
+    let (is, was) = (current.plugin_api_version(), released.plugin_api_version());
+    if is < was {
+        return Err(format!(
+            "plugin API version {was} was in the last release and is gone - released firmware \
+             runs plugins built for it"
+        )
+        .into());
+    }
+    if is > was {
+        return Ok(());
+    }
+
+    let advice = format!(
+        "without a new plugin API version - plugins built for version {is} contain the old \
+         value. Restore it, or add version {} to [[plugin_api_versions]]",
+        is + 1
+    );
+    for (name, old) in &then.plugin_values {
+        match now.plugin_values.get(name) {
+            Some(new) if new == old => {}
+            Some(new) => {
+                return Err(format!(
+                    "{name} was {old} in the last release and is {new} now, {advice}"
+                )
+                .into());
+            }
+            None => {
+                return Err(
+                    format!("{name} was {old} in the last release and is gone, {advice}").into(),
+                );
+            }
         }
     }
     Ok(())

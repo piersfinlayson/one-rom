@@ -14,7 +14,8 @@ use onerom_config::fw::FirmwareProperties;
 use onerom_config::hw::Board;
 use onerom_config::mcu::Variant;
 use onerom_fw_parser::{ImageFileError, ParseError, ParsedDevice, parse_image_file};
-use onerom_gen::{FIRMWARE_SIZE, FlashChips, MAX_METADATA_LEN};
+use onerom_gen::FlashChips;
+use onerom_metadata::FlashRegions;
 
 /// An erased flash byte, which fills the gaps between an image's parts.
 const ERASED_FLASH: u8 = 0xFF;
@@ -36,32 +37,39 @@ pub struct CheckedImage {
 /// a build produced, then checks it for the board in `fw_props`.
 ///
 /// `metadata` and `roms` are as [`Builder::build`](onerom_gen::Builder::build)
-/// returns them. An empty part is left out of the image.
+/// returns them. An empty part is left out of the image. The reserved region is
+/// erased.
 pub async fn assemble_image(
     fw_props: &FirmwareProperties,
     firmware: Vec<u8>,
     metadata: Vec<u8>,
     roms: Vec<u8>,
 ) -> Result<CheckedImage, ImageTooLarge> {
-    ImageTooLarge::check(ImagePart::Firmware, firmware.len(), FIRMWARE_SIZE)?;
-    ImageTooLarge::check(ImagePart::Metadata, metadata.len(), MAX_METADATA_LEN)?;
-    let image = join(firmware, metadata, roms);
+    let regions = FlashRegions::new(fw_props.version());
+    ImageTooLarge::check(ImagePart::Firmware, firmware.len(), regions.firmware.len())?;
+    ImageTooLarge::check(ImagePart::Metadata, metadata.len(), regions.metadata.len())?;
+    let image = join(&regions, firmware, metadata, roms);
     let chips = FlashChips::new(fw_props.mcu_variant(), fw_props.board_size());
     let flash = chips.first().len() + chips.second().map_or(0, |chip| chip.len());
     ImageTooLarge::check(ImagePart::Image, image.len(), flash)?;
     Ok(check_image(image, Some(fw_props.board())).await)
 }
 
-/// The image file holding `firmware`, `metadata` and `roms`, each at its fixed
-/// offset. The firmware and metadata must fit their regions.
-fn join(mut image: Vec<u8>, metadata: Vec<u8>, roms: Vec<u8>) -> Vec<u8> {
+/// Combines the firmware, metadata and ROMs into an image file.
+///
+/// An image with metadata always includes the reserved region, so programming
+/// erases it.
+fn join(regions: &FlashRegions, mut image: Vec<u8>, metadata: Vec<u8>, roms: Vec<u8>) -> Vec<u8> {
     if metadata.is_empty() && roms.is_empty() {
         return image;
     }
-    image.resize(FIRMWARE_SIZE, ERASED_FLASH);
+    image.resize(regions.metadata.start as usize, ERASED_FLASH);
     image.extend_from_slice(&metadata);
+    if let Some(reserved) = &regions.reserved {
+        image.resize(reserved.end as usize, ERASED_FLASH);
+    }
     if !roms.is_empty() {
-        image.resize(FIRMWARE_SIZE + MAX_METADATA_LEN, ERASED_FLASH);
+        image.resize(regions.slots_start as usize, ERASED_FLASH);
         image.extend_from_slice(&roms);
     }
     image

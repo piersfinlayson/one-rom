@@ -5,7 +5,7 @@ A user plugin that helps detect shorted and badly soldered pins on a One ROM.
 **DO NOT ground pins while One ROM is installed in a host. Doing so can damage
 the host and One ROM.**
 
-Requires One ROM firmware v0.8.0 or later.
+Requires One ROM firmware v0.9.0 or later.
 
 ## Building
 

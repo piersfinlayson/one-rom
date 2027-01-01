@@ -24,7 +24,7 @@ const USER: ffi::ora_plugin_type_t = ffi::ora_plugin_type_t_ORA_PLUGIN_TYPE_USER
 const CHANNEL: u32 = 0;
 
 /// `ONEROM_RTT_UP_BUFFER_SIZE` in `firmware/src/rtt.c`.
-const CHANNEL_0_SIZE: u32 = 3072;
+const CHANNEL_0_SIZE: u32 = 2560;
 
 const BOOT_LOG: &[u8] = b"boot log line\r\n";
 

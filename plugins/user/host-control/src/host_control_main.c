@@ -38,7 +38,7 @@ void rbcp_main(
 ORA_SECTION(".plugin_header")
 const ora_plugin_header_t ora_plugin_header = {
     .magic    = ORA_PLUGIN_MAGIC,
-    .api_version  = ORA_PLUGIN_VERSION_1,
+    .api_version  = ORA_PLUGIN_API_VERSION,
     .major_version = MAJOR_VERSION,
     .minor_version = MINOR_VERSION,
     .patch_version = PATCH_VERSION,
@@ -49,8 +49,8 @@ const ora_plugin_header_t ora_plugin_header = {
     .overrides1 = 0,
     .properties1 = 0,
     .min_fw_major_version = 0,
-    .min_fw_minor_version = 8,
-    .min_fw_patch_version = 2,
+    .min_fw_minor_version = 9,
+    .min_fw_patch_version = 0,
     .reserved = {0},
 };
 
@@ -1903,10 +1903,7 @@ static bool __attribute__((noinline)) nv_deferred_run(void) {
 // is sending.  Debug output is emitted only where the firmware was built for
 // it, which is where someone is watching the plugin rather than the stream.
 
-// The name a reader sees for the channel once a host has written to it.  const,
-// so it lives in .rodata and costs flash rather than any of the plugin's 512
-// bytes of static RAM.  ora_log_open_write keeps this pointer rather than
-// copying the string, so it must outlive the claim, which a literal does.
+// The log channel's name.  ora_log_open_write stores this pointer.
 static const char pipe_name[] = "RBCP pipe 0";
 
 // Number of pipes.  Pipe N is channel N, and a channel exists where

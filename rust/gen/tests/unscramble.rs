@@ -12,18 +12,21 @@
 
 use onerom_config::chip::{ChipType, ControlLineType};
 use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
-use onerom_config::hw::{Board, BoardSize, Model};
+use onerom_config::hw::{Board, Model};
 use onerom_config::mcu::{Family, Variant};
 use onerom_gen::{
-    Builder, ChipSetType, FileData, FlashChips, SUPPORTED_CHIP_TYPES_V2, requires_half_select_cs1,
+    Builder, ChipSetType, FileData, SUPPORTED_CHIP_TYPES_V2, requires_half_select_cs1,
     unscramble_slot,
 };
 use onerom_metadata::{
-    DeviceMemoryView, Generations, GpioOverride, METADATA_BASE, OneromAlgAddrConfig,
-    OneromMetadataHeader, OneromRomSlot,
+    DeviceMemoryView, FLASH_CS0_BASE_ADDR, FlashRegions, Generations, GpioOverride,
+    OneromAlgAddrConfig, OneromMetadataHeader, OneromRomSlot,
 };
 
 const VERSION: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
+
+/// These tests use firmware before v0.9.0
+const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + 0xC000;
 
 const SHAPES: &[(ChipSetType, &str, usize)] = &[
     (ChipSetType::Single, "single", 1),
@@ -120,7 +123,7 @@ fn build(
     let view = DeviceMemoryView::new(&metadata, METADATA_BASE);
     let header = OneromMetadataHeader::parse(&view, METADATA_BASE, Generations::UNKNOWN).unwrap();
     let slot = &header.rom_slots[0];
-    let rom_data_start = FlashChips::new(Variant::RP2350, BoardSize::M).rom_data_start();
+    let rom_data_start = FLASH_CS0_BASE_ADDR + FlashRegions::new(VERSION).slots_start;
     let offset = (slot.data.addr().unwrap() - rom_data_start) as usize;
     let stored = roms[offset..offset + slot.size as usize].to_vec();
     Some((header, stored))

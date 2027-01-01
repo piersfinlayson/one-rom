@@ -127,6 +127,12 @@ typedef enum {
     // clk_peri's frequency in Hz. The firmware starts clk_peri before starting the plugins.
     // @since firmware 0.8.1
     ORA_METADATA_KEY_CLK_PERI_HZ       = 0x0000001B,
+    // The data pins' slew rate, as an ORA_DATA_SLEW_* value.
+    // @since firmware 0.9.0
+    ORA_METADATA_KEY_DATA_SLEW         = 0x0000001C,
+    // The data pins' drive strength, as an ORA_DATA_DRIVE_* value.
+    // @since firmware 0.9.0
+    ORA_METADATA_KEY_DATA_DRIVE        = 0x0000001D,
     ORA_METADATA_KEY_INVALID           = 0xFFFFFFFF,  // Invalid metadata key
 } ora_metadata_key_t;
 _Static_assert(sizeof(ora_metadata_key_t) == 4, "ora_metadata_key_t must be 4 bytes");

@@ -20,7 +20,7 @@
  *     plugin_setup,
  *     plugin_loop,
  *     0, 1, 0, 0,     // Plugin version
- *     0, 7, 2         // Minimum One ROM firmware version required
+ *     0, 9, 0         // Minimum One ROM firmware version required
  * );
  *
  * static ora_set_status_led_fn_t set_status_led;
@@ -45,10 +45,9 @@
  * }
  * @endcode
  * 
- * One ROM's plugin API is supported and available on all One ROM Fire
- * hardware revisions from firmware version v0.6.7 onwards, so long as PIO
- * serving mode is selected (this is the default for all Fire boards from
- * v0.6.7 onwards).
+ * One ROM's plugin API is available on all One ROM Fire hardware revisions, so
+ * long as PIO serving mode is selected, which is the default.  A plugin built
+ * with this version of the plugin API requires firmware v0.9.0 or later.
  * 
  * One ROM is a bare metal, source constrained environment so while much of
  * power of the RP2350 is available, developers must be mindful of resource
@@ -118,11 +117,11 @@
  *   are provided in the plugin's entry point arguments as well as supplied
  *   by the plugin.ld linker script.
  * 
- * - The stack is limited to 1KB per core/plugin.  Some of this stack is used
- *   by the firmware before calling the plugin entry point, so less than 1KB
- *   will be available.  For user plugins, this 1KB _includes_ static RAM
- *   allocation.  Plugin API calls and interrupt handlers running on the
- *   plugin's core use this stack too.  Every plugin manages its own stack use.
+ * - plugin.ld limits the stack to ORA_SYSTEM_PLUGIN_STACK_SIZE or
+ *   ORA_USER_PLUGIN_STACK_SIZE bytes.  .ramfunc, .data and .bss use the rest of
+ *   the plugin's RAM.  Some of the stack is used by the firmware before calling
+ *   the plugin entry point.  Plugin API calls and interrupt handlers running on
+ *   the plugin's core use this stack too.
  * 
  * - Different One ROM pin variants have different amount of free RAM, with
  *   One ROM 32 and One ROM 40 having minimal available RAM - small numbers
@@ -191,7 +190,7 @@
     ORA_SECTION(".plugin_header") \
     const ora_plugin_header_t ora_plugin_header = { \
         .magic    = ORA_PLUGIN_MAGIC, \
-        .api_version  = ORA_PLUGIN_VERSION_1, \
+        .api_version  = ORA_PLUGIN_API_VERSION, \
         .major_version = major, \
         .minor_version = minor, \
         .patch_version = patch, \
@@ -224,7 +223,7 @@
  * @param min_fw_minor Minimum minor version of the firmware this plugin is compatible with
  * @param min_fw_patch Minimum patch version of the firmware this plugin is compatible with
  *
- * @sa ORA_DEFINE_USER_PLUGIN, ORA_DEFINE_PIO_PLUGIN
+ * @sa ORA_DEFINE_USER_PLUGIN
  */
 #define ORA_DEFINE_SYSTEM_PLUGIN(fn, major, minor, patch, build, min_fw_major, min_fw_minor, min_fw_patch) \
     ORA_DEFINE_PLUGIN_HEADER(ORA_PLUGIN_TYPE_SYSTEM, fn, major, minor, patch, build, min_fw_major, min_fw_minor, min_fw_patch)
@@ -247,39 +246,16 @@
  * @param min_fw_minor Minimum minor version of the firmware this plugin is compatible with
  * @param min_fw_patch Minimum patch version of the firmware this plugin is compatible with
  *
- * @sa ORA_DEFINE_SYSTEM_PLUGIN, ORA_DEFINE_PIO_PLUGIN
+ * @sa ORA_DEFINE_SYSTEM_PLUGIN
  */
 #define ORA_DEFINE_USER_PLUGIN(fn, major, minor, patch, build, min_fw_major, min_fw_minor, min_fw_patch) \
     ORA_DEFINE_PLUGIN_HEADER(ORA_PLUGIN_TYPE_USER, fn, major, minor, patch, build, min_fw_major, min_fw_minor, min_fw_patch)
 
 /**
- * @brief Define the header for a One ROM PIO plugin
- * @deprecated The firmware doesn't run PIO plugins.
- *
- * Place this macro at the top of your plugin's main source file, passing the
- * name of your main function.  It generates the @ref ora_plugin_header_t
- * required by the One ROM firmware at the correct location in the binary.
- *
- * @param fn    Plugin main function
- * @param major Plugin major version number
- * @param minor Plugin minor version number
- * @param patch Plugin patch version number
- * @param build Plugin build version number
- * @param min_fw_major Minimum major version of the firmware this plugin is compatible with
- * @param min_fw_minor Minimum minor version of the firmware this plugin is compatible with
- * @param min_fw_patch Minimum patch version of the firmware this plugin is compatible with
- *
- * @sa ORA_DEFINE_SYSTEM_PLUGIN, ORA_DEFINE_USER_PLUGIN
- */
-#define ORA_DEFINE_PIO_PLUGIN(fn, major, minor, patch, build, min_fw_major, min_fw_minor, min_fw_patch) \
-    ORA_DEFINE_PLUGIN_HEADER(ORA_PLUGIN_TYPE_PIO, fn, major, minor, patch, build, min_fw_major, min_fw_minor, min_fw_patch)
-
-
-/**
  * @brief Pause for @p ms milliseconds, yielding to the other plugin
  *
  * This function is available to a plugin built with @ref ORA_SYSTEM_PLUGIN or
- * @ref ORA_USER_PLUGIN, and requires firmware 0.7.2 or later.
+ * @ref ORA_USER_PLUGIN.
  *
  * @param ms  Milliseconds to pause for
  */
@@ -358,7 +334,7 @@ void ora_delay_ms(uint32_t ms);
     ORA_SECTION(".plugin_header")                                                   \
     const ora_plugin_header_t ora_plugin_header = {                                 \
         .magic    = ORA_PLUGIN_MAGIC,                                               \
-        .api_version  = ORA_PLUGIN_VERSION_1,                                       \
+        .api_version  = ORA_PLUGIN_API_VERSION,                                     \
         .major_version = major,                                                     \
         .minor_version = minor,                                                     \
         .patch_version = patch,                                                     \

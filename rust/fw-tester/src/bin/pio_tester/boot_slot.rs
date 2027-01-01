@@ -183,30 +183,38 @@ fn check_address() -> Result<(), String> {
         }
     }
 
-    // A 128KB first chip holds the system plugin region and not the user
-    // plugin region so the firmware doesn't start the user plugin.
-    Emulator::clear_otp();
-    Emulator::set_otp_raw(
-        OTP_BOOT_FLAGS0_ROW,
-        &[OTP_BOOT_FLAGS0_FLASH_DEVINFO_ENABLE; 3],
-    );
-    let devinfo = (OneromFlashSize::FlashSize128kb as u16) << OTP_FLASH_DEVINFO_CS0_SIZE_SHIFT;
-    Emulator::set_otp_ecc(OTP_FLASH_DEVINFO_ROW, &[devinfo]);
-    let mut result = Ok(());
-    for (p, expected) in PLUGINS.iter().zip([Some(0), None]) {
-        place_only(p.index, (BOOT_SLOT, 0));
-        let found = Emulator::plugin_boot_slot(NUM_PLUGINS);
-        if found != expected {
-            result = Err(format!(
-                "the {} plugin's stored slot 0 on a 128KB first chip: {} chose",
-                p.label,
-                describe(found)
-            ));
-            break;
-        }
-    }
+    let result = check_first_chip_sizes();
     Emulator::clear_otp();
     result
+}
+
+/// Plugins don't start with a 128KB first chip as it's too small for them.
+fn check_first_chip_sizes() -> Result<(), String> {
+    for (label, size, expected) in [
+        ("128KB", OneromFlashSize::FlashSize128kb, None),
+        ("256KB", OneromFlashSize::FlashSize256kb, Some(0)),
+    ] {
+        Emulator::clear_otp();
+        Emulator::set_otp_raw(
+            OTP_BOOT_FLAGS0_ROW,
+            &[OTP_BOOT_FLAGS0_FLASH_DEVINFO_ENABLE; 3],
+        );
+        let devinfo = (size as u16) << OTP_FLASH_DEVINFO_CS0_SIZE_SHIFT;
+        Emulator::set_otp_ecc(OTP_FLASH_DEVINFO_ROW, &[devinfo]);
+        for p in &PLUGINS {
+            place_only(p.index, (BOOT_SLOT, 0));
+            let found = Emulator::plugin_boot_slot(NUM_PLUGINS);
+            if found != expected {
+                return Err(format!(
+                    "the {} plugin's stored slot 0 on a {label} first chip: {} chose, not {}",
+                    p.label,
+                    describe(found),
+                    describe(expected)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_priority(rom_slots: u8) -> Result<(), String> {

@@ -22,7 +22,8 @@ use std::time::Duration;
 use crate::app::AppMessage;
 use crate::device::probe::FIRE_ONLY;
 use crate::device::{
-    Address, BoardDetails, Client, Message, UNKNOWN_FLASH_STEP, load_error, plan_write_error,
+    Address, BoardDetails, Client, Message, UNKNOWN_FLASH_STEP, flash_error, load_error,
+    plan_write_error, usb_read_words,
 };
 use crate::hw::HardwareInfo;
 use crate::internal_error;
@@ -270,6 +271,7 @@ pub async fn read_async(
     words: usize,
 ) -> AppMessage {
     let address = address.abs_from_usb_device(&usb_device);
+    let words = usb_read_words(usb_device.model(), words);
 
     match usb_device {
         UsbDeviceType::Ice(d) => match d.upload(address, words * 4).await {
@@ -426,8 +428,9 @@ async fn flash_fire_async(
         }
         Err(e) => {
             let log = format!(
-                "Failed to flash firmware to Fire USB ({}): {e}",
-                picoboot.info()
+                "Failed to flash firmware to Fire USB ({}): {}",
+                picoboot.info(),
+                flash_error(&e)
             );
             warn!("{log}");
             Message::FlashFirmwareResult(client, Err(log)).into()

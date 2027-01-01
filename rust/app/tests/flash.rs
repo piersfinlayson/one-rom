@@ -28,7 +28,7 @@ fn image(len: usize) -> Vec<u8> {
 }
 
 /// An image on the first chip alone is erased and written there, on either
-/// board size.
+/// board size. The first sector is written last.
 #[test]
 fn an_image_on_the_first_chip_alone_is_erased_and_written_there() {
     let data = image(64 * KB);
@@ -42,8 +42,12 @@ fn an_image_on_the_first_chip_alone_is_erased_and_written_there() {
                     len: 64 * KB as u32
                 },
                 FlashStep::Write {
+                    addr: FIRST_CHIP + SECTOR_SIZE,
+                    data: &data[4 * KB..]
+                },
+                FlashStep::Write {
                     addr: FIRST_CHIP,
-                    data: &data
+                    data: &data[..4 * KB]
                 },
             ],
             "{size}"
@@ -52,8 +56,8 @@ fn an_image_on_the_first_chip_alone_is_erased_and_written_there() {
 }
 
 /// An image using the second chip erases the whole first chip, then erases
-/// and writes the second chip, then writes the first. An interrupted run
-/// leaves the first chip without firmware.
+/// and writes the second chip, then writes the first with its first sector
+/// last.
 #[test]
 fn an_image_using_the_second_chip_erases_the_first_chip_first() {
     let data = image(2 * MB + 100 * KB);
@@ -74,8 +78,12 @@ fn an_image_using_the_second_chip_erases_the_first_chip_first() {
                 data: &data[2 * MB..]
             },
             FlashStep::Write {
+                addr: FIRST_CHIP + SECTOR_SIZE,
+                data: &data[4 * KB..2 * MB]
+            },
+            FlashStep::Write {
                 addr: FIRST_CHIP,
-                data: &data[..2 * MB]
+                data: &data[..4 * KB]
             },
         ]
     );
@@ -122,11 +130,31 @@ fn an_image_filling_the_first_chip_stays_on_it() {
                 len: 2 * MB as u32
             },
             FlashStep::Write {
+                addr: FIRST_CHIP + SECTOR_SIZE,
+                data: &data[4 * KB..]
+            },
+            FlashStep::Write {
                 addr: FIRST_CHIP,
-                data: &data
+                data: &data[..4 * KB]
             },
         ]
     );
+}
+
+#[test]
+fn an_image_within_the_first_sector_is_written_once() {
+    for len in [1, 4 * KB] {
+        let data = image(len);
+        let plan = FlashPlan::new(&data, &chips(BoardSize::M)).unwrap();
+        assert_eq!(
+            plan.steps()[1..],
+            [FlashStep::Write {
+                addr: FIRST_CHIP,
+                data: &data
+            }],
+            "{len}"
+        );
+    }
 }
 
 #[test]

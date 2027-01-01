@@ -2,7 +2,9 @@
 
 A user plugin that lights One ROM's RGB LED using a different colour depending on
 the slot (image) served. The colour changes when the slot is switched while One
-ROM runs, from firmware 0.8.2.
+ROM runs.
+
+Requires One ROM firmware v0.9.0 or later.
 
 | Slot | Colour |
 | --- | --- |

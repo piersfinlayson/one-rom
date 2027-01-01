@@ -28,11 +28,11 @@ use picoboot::{PICOBOOT_PID_RP2350, PICOBOOT_VID};
 use picoboot_nusb::{UsbDevice, UsbError};
 use std::time::Duration;
 
-use crate::Error;
 #[cfg(feature = "airfrog")]
 use crate::airfrog::{Reached, airfrog_error, reached, transport_failure};
 use crate::device::{
-    FirmwareParseError, Link, board_size, matches_serial, parse_firmware, select_device_by_chip_id,
+    FirmwareParseError, Link, board_size, is_bootloader, matches_serial, parse_firmware,
+    select_device_by_chip_id,
 };
 use crate::otp::{Commissioning, PicobootOtp, lab_running, read_otp_board_size};
 use crate::picobootx::LedQueryArgs;
@@ -48,6 +48,7 @@ use crate::picobootx::{
     ONEROM_FEAT_STANDBY, ONEROM_LED_STATE_LEN, ONEROM_MAGIC, PICOBOOT_DIR_IN, SetStandbyArgs,
 };
 use crate::{Device, DeviceState, LIVE_ROM_BASE, LIVE_ROM_MAX_OFFSET, Options};
+use crate::{Error, FlashOperation};
 #[cfg(feature = "airfrog")]
 use airfrog_client::Airfrog;
 #[cfg(feature = "airfrog")]
@@ -58,10 +59,6 @@ use picoboot_airfrog::AirfrogTarget;
 /// Flash start address on RP2350.
 pub const FLASH_BASE: u32 = onerom_metadata::FLASH_CS0_BASE_ADDR;
 pub const RAM_BASE: u32 = 0x2000_0000;
-
-/// Size of the One ROM metadata region to read from flash.
-pub const FLASH_READ_SIZE_KB: u32 = 64;
-pub const FLASH_READ_SIZE_BYTES: u32 = FLASH_READ_SIZE_KB * 1024;
 
 pub const DEFAULT_ONEROM_PICOBOOT_TARGETS: [Target; 3] = [
     Target::Rp2350,
@@ -652,16 +649,13 @@ fn package(num_gpios: Option<u16>, bootrom_package: Option<RpVariant>) -> Option
         .or(bootrom_package)
 }
 
-/// Read the first 64KB from flash on a One ROM Fire device.
-///
-/// Connects to the device via PICOBOOT, reads from the flash start address,
-/// and returns the raw bytes. The caller is responsible for parsing the
-/// contents.
+/// Read a One ROM Fire device's firmware information, commissioning and board
+/// size into `device`, via PICOBOOT.
 ///
 /// The failure is classified rather than flattened to a string, because the
 /// scan tells the user which of three things happened.
 pub async fn read_device_info(device: &mut Device) -> Result<(), AccessError> {
-    debug!("Reading {FLASH_READ_SIZE_KB}KB from {FLASH_BASE:#010x} on {device}");
+    debug!("Reading firmware information from {FLASH_BASE:#010x} on {device}");
 
     // Parse the device's flash first, to establish its state and recognition.
     let picoboot = open_picoboot(device, false)
@@ -770,17 +764,57 @@ pub(crate) fn in_use(status: Option<&PicobootStatusCmd>) -> bool {
 /// interfaces had one in progress.
 pub(crate) const IN_USE: &str = "One ROM is in use over another connection";
 
+/// Whether `e` is a stalled USB transfer. One ROM stalls commands that fail.
+fn stalled(e: &picoboot::Error) -> bool {
+    let picoboot::Error::Transport(t) = e else {
+        return false;
+    };
+    std::error::Error::source(t)
+        .and_then(|source| source.downcast_ref::<UsbError>())
+        .is_some_and(|e| matches!(e, UsbError::ReadBulk(..) | UsbError::WriteBulk(..)))
+}
+
 /// Whether `e` is One ROM failing a USB command because another of its
 /// PICOBOOT interfaces had one in progress. One ROM stalls the transfer, and
 /// `status`, read after the failure, says why.
 pub(crate) fn usb_in_use(e: &picoboot::Error, status: Option<&PicobootStatusCmd>) -> bool {
-    let picoboot::Error::Transport(t) = e else {
-        return false;
+    stalled(e) && in_use(status)
+}
+
+/// Whether One ROM didn't permit a command. `status` is read after a USB failure.
+/// Over Airfrog the status is in `e`.
+fn not_permitted(e: &picoboot::Error, status: Option<&PicobootStatusCmd>) -> bool {
+    #[allow(clippy::wildcard_enum_match_arm)]
+    let status = match e {
+        picoboot::Error::PicobootCmdFailure(_, status) => Some(status),
+        e if stalled(e) => status,
+        _ => None,
     };
-    let stalled = std::error::Error::source(t)
-        .and_then(|source| source.downcast_ref::<UsbError>())
-        .is_some_and(|e| matches!(e, UsbError::ReadBulk(..) | UsbError::WriteBulk(..)));
-    stalled && in_use(status)
+    status.and_then(PicobootStatusCmd::try_status_code) == Some(PicobootStatus::NotPermitted)
+}
+
+/// The error for a failed flash erase or write. `other` is used unless One ROM
+/// didn't permit it.
+fn flash_error(
+    picoboot: &Picoboot,
+    operation: FlashOperation,
+    address: u32,
+    len: u32,
+    e: picoboot::Error,
+    other: impl FnOnce(picoboot::Error) -> Error,
+) -> Error {
+    if not_permitted(&e, picoboot.last_status()) {
+        // Airfrog sets the target's USB ID too
+        let target = picoboot.target();
+        Error::FlashNotPermitted {
+            operation,
+            address,
+            len,
+            running: !is_bootloader(target.vid(), target.pid()),
+        }
+    } else {
+        command_error(picoboot, e, other)
+    }
 }
 
 /// The CLI's error for `e`, a command on `picoboot` that failed. `other` makes
@@ -1332,7 +1366,10 @@ pub async fn run_flash_plan(picoboot: &mut Picoboot, plan: &FlashPlan<'_>) -> Re
             FlashStep::Erase { addr, len } => erase(picoboot, addr, len).await?,
             FlashStep::Write { addr, data } => {
                 let result = picoboot.flash_write(addr, data).await;
-                result.map_err(|e| command_error(picoboot, e, &error))?
+                let len = data.len() as u32;
+                result.map_err(|e| {
+                    flash_error(picoboot, FlashOperation::Write, addr, len, e, &error)
+                })?
             }
             _ => return Err(Error::UnknownFlashStep),
         }
@@ -1419,7 +1456,7 @@ pub async fn flash_erase(device: &Device, offset: u32, size: u32) -> Result<(), 
 async fn erase(picoboot: &mut Picoboot, addr: u32, len: u32) -> Result<(), Error> {
     let error = transport_error(picoboot);
     let result = picoboot.flash_erase(addr, len).await;
-    result.map_err(|e| command_error(picoboot, e, &error))
+    result.map_err(|e| flash_error(picoboot, FlashOperation::Erase, addr, len, e, &error))
 }
 
 /// The CLI's error for `e`, a failure reaching `device`.
@@ -2071,6 +2108,125 @@ mod tests {
             UsbError::Reset(TARGET, TransferError::Stall),
         );
         assert!(!usb_in_use(&other, Some(&lock)));
+    }
+
+    #[test]
+    fn not_permitted_comes_from_the_status() {
+        use PicobootStatus::{InvalidState, NotPermitted};
+        let stall = transport(
+            TransportErrorKind::AfterSend,
+            UsbError::ReadBulk(TARGET, TransferError::Stall),
+        );
+        assert!(not_permitted(&stall, Some(&status(NotPermitted))));
+        assert!(!not_permitted(&stall, Some(&status(InvalidState))));
+        assert!(!not_permitted(&stall, None));
+        let reset = transport(
+            TransportErrorKind::Other,
+            UsbError::Reset(TARGET, TransferError::Stall),
+        );
+        assert!(!not_permitted(&reset, Some(&status(NotPermitted))));
+        for (code, expected) in [(NotPermitted, true), (InvalidState, false)] {
+            let e = picoboot::Error::PicobootCmdFailure(TARGET, status(code));
+            assert_eq!(not_permitted(&e, None), expected, "{code:?}");
+        }
+    }
+
+    /// A fake Airfrog whose One ROM fails `command` with `status`.
+    #[cfg(feature = "airfrog")]
+    async fn failing_one_rom(
+        running: bool,
+        command: usize,
+        status: PicobootStatus,
+    ) -> (airfrog_fake::Fake, Device) {
+        let (target, vid, pid) = if running {
+            let target = airfrog_fake::Target::one_rom_running();
+            (target, USB_PLUGIN_VID, USB_PLUGIN_PID)
+        } else {
+            let target = airfrog_fake::Target::rp2350_boot_rom();
+            (target, PICOBOOT_VID, PICOBOOT_PID_RP2350)
+        };
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+            target,
+            faults: vec![(command, airfrog_fake::Fault::Status(status as u32))],
+            ..airfrog_fake::Config::default()
+        });
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        let device = Device::new(vid, pid, None, Link::Airfrog(airfrog));
+        (fake, device)
+    }
+
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn an_erase_or_write_one_rom_doesnt_permit_is_reported() {
+        use PicobootStatus::{InvalidArg, InvalidState, NotPermitted};
+        const OFFSET: u32 = 0x18000;
+        let sector = [0; SECTOR_SIZE as usize];
+        let plan = FlashPlan::sector(FLASH_BASE + OFFSET, &sector);
+
+        // The sector is erased, then written with its first page last
+        let erased = (FlashOperation::Erase, FLASH_BASE + OFFSET, SECTOR_SIZE);
+        let written = (
+            FlashOperation::Write,
+            FLASH_BASE + OFFSET + PAGE_SIZE,
+            SECTOR_SIZE - PAGE_SIZE,
+        );
+        for (running, command, code, expected) in [
+            (true, 1, NotPermitted, Some(erased)),
+            (true, 3, NotPermitted, Some(written)),
+            (false, 1, NotPermitted, Some(erased)),
+            (false, 3, NotPermitted, Some(written)),
+            (true, 1, InvalidArg, None),
+            (true, 3, InvalidState, None),
+        ] {
+            let (fake, device) = failing_one_rom(running, command, code).await;
+            let error = flash_program(&device, &plan).await.unwrap_err();
+            let reported = if let Error::FlashNotPermitted {
+                operation,
+                address,
+                len,
+                running: reported_running,
+            } = error
+            {
+                assert_eq!(reported_running, running, "{command} {code:?}");
+                Some((operation, address, len))
+            } else {
+                None
+            };
+            assert_eq!(reported, expected, "{running} {command} {code:?}");
+            drop(device);
+            fake.finish();
+        }
+
+        let (fake, device) = failing_one_rom(true, 1, NotPermitted).await;
+        let error = flash_erase(&device, OFFSET, SECTOR_SIZE).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::FlashNotPermitted {
+                    operation: FlashOperation::Erase,
+                    running: true,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        drop(device);
+        fake.finish();
+    }
+
+    /// Quotes the line as it's the only difference between the two errors.
+    #[test]
+    fn only_a_running_one_rom_is_told_to_stop() {
+        for running in [true, false] {
+            let error = Error::FlashNotPermitted {
+                operation: FlashOperation::Erase,
+                address: FLASH_BASE,
+                len: SECTOR_SIZE,
+                running,
+            };
+            let text = error.to_string();
+            assert_eq!(text.contains("Stop One ROM"), running, "{text}");
+        }
     }
 
     /// Over Airfrog, a failed One ROM command identifies the Airfrog, and One

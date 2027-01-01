@@ -26,14 +26,14 @@ for name, plugin_type in (("system", 0), ("user", 1)):
     header = struct.pack(
         "<4sIHHHHIBBBBHHH",
         b"ORA ",       # magic
-        1,             # api_version
+        2,             # api_version
         0, 1, 0, 0,    # plugin major/minor/patch/build
         0xFFFFFFFF,    # entry
         plugin_type,
         0,             # sam_usage
         0,             # overrides1
         0,             # properties1
-        0, 7, 0,       # minimum firmware version
+        0, 9, 0,       # minimum firmware version
     )
     header += b"\x00" * (256 - len(header))
     path = f"{dir}/stub-{name}-plugin.bin"

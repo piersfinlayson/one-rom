@@ -9,8 +9,8 @@
 ORA_USER_PLUGIN(
     neopixel_setup,
     neopixel_loop,
-    0, 1, 3, 0,
-    0, 7, 2
+    0, 1, 4, 0,
+    0, 9, 0
 );
 
 // RP2350 SIO register offsets differ from RP2040 — the HI variants

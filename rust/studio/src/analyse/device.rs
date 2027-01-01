@@ -15,8 +15,9 @@ use onerom_cli::otp::{check_board, escape_controls};
 use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::Board;
 use onerom_config::mcu::Variant as McuVariant;
-use onerom_fw_parser::{ParsedDevice, Parser, readers::MemoryReader};
+use onerom_fw_parser::{MAX_VERSION, ParsedDevice, Parser, readers::MemoryReader};
 use onerom_gen::FlashChips;
+use onerom_metadata::FlashRegions;
 use std::path::PathBuf;
 
 use crate::analyse::{Analyse, AnalyseState, FW_VERSION_METADATA, LoadedFile, Message, Source};
@@ -39,7 +40,7 @@ pub enum DetectState {
     Fire,
 
     /// Re-reading device flash after initial read, used when firmware is pre-
-    /// v0.5.0 and more than 64KB of flash is needed to parse fully.
+    /// v0.5.0 and more flash is needed to parse fully.
     Reread(McuVariant, FirmwareVersion),
 
     /// Detection complete
@@ -92,6 +93,14 @@ impl DetectState {
             None => Address::FlashStart,
         }
     }
+
+    /// How much flash to read first. For a Fire this includes all of the metadata.
+    pub fn read_len(&self) -> usize {
+        match self {
+            DetectState::Fire => FlashRegions::new(MAX_VERSION).metadata.end as usize,
+            DetectState::Ice | DetectState::Reread(_, _) | DetectState::Done => 64 * 1024,
+        }
+    }
 }
 
 // Receive device data and process it
@@ -101,9 +110,9 @@ pub async fn handle_device_data(data: Vec<u8>) -> AppMessage {
     // Before proceeding, check if the entire data is 0xFF - this indicates
     // a blank flash
     if data.iter().all(|&b| b == 0xFF) {
-        // There's no point in trying a longer (>64KB) read because we
-        // don't know precisely what sort of device is being used, and
-        // hence how much flash it has.  We'll assume it's entirely blank.
+        // There's no point in trying a longer read because we don't know
+        // precisely what sort of device is being used, and hence how much
+        // flash it has.  We'll assume it's entirely blank.
         debug!("Read flash data ({data_len} bytes) is all 0xFF - indicating blank flash");
         return Message::DeviceLoaded(Err("Blank device detected".to_string())).into();
     }
@@ -128,18 +137,17 @@ pub async fn handle_device_data(data: Vec<u8>) -> AppMessage {
     }
 
     // The parse succeeded, but we may still need to read and parse from the
-    // device again - first time around we only read 64KB of flash, and in
+    // device again - first time around we only read the start of flash, and in
     // pre-v0.5.0 firmware, often more than this is needed.
-    if data_len > (64 * 1024) {
-        // We read more than 64KB, so whatever happened just return the
-        // result
-        debug!("Firmware data length > 64KB ({data_len} bytes), so not re-reading");
+    if data_len > DetectState::Fire.read_len() {
+        // We've already read all of the flash, so whatever happened just return
+        // the result
+        debug!("Firmware data length is {data_len} bytes, so not re-reading");
         return Message::DeviceLoaded(Ok((device, data))).into();
     }
 
     // Decide whether a full-flash re-read is needed.  Only original-format
-    // firmware can require one: schema-format firmware is v0.7.0+, and keeps
-    // its metadata within the first 64KB by construction.
+    // firmware can require one.
     let reread = reread_required(&device);
 
     match reread {
@@ -154,7 +162,7 @@ pub async fn handle_device_data(data: Vec<u8>) -> AppMessage {
 fn reread_required(device: &ParsedDevice) -> Option<(McuVariant, FirmwareVersion)> {
     // Schema-format firmware never needs a second read.
     let Some(sdrr) = device.as_original() else {
-        trace!("Schema-format firmware - 64KB read is sufficient");
+        trace!("Schema-format firmware - first read is sufficient");
         return None;
     };
 
@@ -163,8 +171,8 @@ fn reread_required(device: &ParsedDevice) -> Option<(McuVariant, FirmwareVersion
     let info = sdrr.flash.as_ref()?;
 
     if info.version >= FW_VERSION_METADATA || info.parse_errors.is_empty() {
-        // Firmware is v0.5.0 or later, so 64KB read is sufficient, or we
-        // parsed everything OK anyway
+        // Firmware is v0.5.0 or later, so the first read is sufficient, or
+        // we parsed everything OK anyway
         trace!("Firmware is v0.5.0 or later, or parsed successfully");
         return None;
     }
@@ -319,7 +327,7 @@ pub fn detect_device(analyse: &mut Analyse, err: Option<String>) -> Task<AppMess
         client: Client::Analyse,
         hw_info,
         address: detect_state.flash_base(),
-        words: 65536 / 4,
+        words: detect_state.read_len() / 4,
     }));
 
     // Chain the two tasks together

@@ -269,11 +269,9 @@ uint8_t launch_prepare(void);
 int other_core_yield_capability_from(uint32_t this_core);
 #endif // TEST_BUILD
 void ora_launch_plugins(void);
-void irq_handler_timer0_irq_0(void);
 
-// TIMER0 alarm 1, which the LED engine owns.  Alarm 0 is left to plugins.
+// TIMER0 alarm 1, used for the LEDs
 void irq_handler_timer0_irq_1(void);
-void irq_handler_usbctrl_irq(void);
 void irq_handler_plugin(void);
 void irq_handler_io_bank0(void);
 ora_result_t ora_get_ram_slot_info(uint8_t ram_slot, uint32_t *addr_out, uint32_t *size_out, uint32_t *rom_type_out);

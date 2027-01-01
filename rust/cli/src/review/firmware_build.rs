@@ -4,14 +4,18 @@
 
 //! `firmware build`.
 
+use onerom_cli::plugin::PluginType;
+use onerom_config::fw::FirmwareVersion;
 use tempfile::TempDir;
 
 use super::{command_of, failed, written_failure};
 use crate::args::Commands;
 use crate::args::firmware::FirmwareCommands;
-use crate::firmware::cmd_build;
+use crate::firmware::{cmd_build, resolve_build_plugins};
 use crate::test_board::{
-    IMAGE_27C400, IMAGE_2364, base_firmware, base_firmware_patch, config_27c400, config_2364,
+    Files as ServedFiles, IMAGE_27C400, IMAGE_2364, base_firmware, base_firmware_patch,
+    config_27c400, config_2364, firmware_releases, plugin_catalogue, published_plugin,
+    published_plugin_for, stub_plugin,
 };
 
 /// The files a `firmware build` line refers to, in a temporary directory:
@@ -72,6 +76,17 @@ impl Files {
             })
             .collect()
     }
+}
+
+const V0_8_0: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
+const V0_8_2: FirmwareVersion = FirmwareVersion::new(0, 8, 2, 0);
+const V0_9_0: FirmwareVersion = FirmwareVersion::new(0, 9, 0, 0);
+
+/// Writes the stub system plugin for firmware `version` and returns its path.
+fn write_plugin(files: &Files, name: &str, version: FirmwareVersion) -> String {
+    let path = files.dir.path().join(name);
+    std::fs::write(&path, stub_plugin(PluginType::System, version)).unwrap();
+    path.display().to_string()
 }
 
 /// Prints the transcript of `line`, which starts `onerom firmware build`, with
@@ -138,14 +153,15 @@ async fn a_set_that_doesnt_fit_with_firmware_before_0_8_0() {
 /// doesn't fit before the image is assembled, so this is written from the code.
 #[tokio::test]
 async fn an_image_larger_than_the_flash() {
-    use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
+    use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::hw::{Board, BoardSize};
     use onerom_config::mcu::Variant;
-    use onerom_gen::{FIRMWARE_SIZE, MAX_METADATA_LEN};
+    use onerom_metadata::FlashRegions;
 
     println!("### an image 4KB larger than an M fire-40-a's flash");
+    let version = V0_8_0;
     let props = FirmwareProperties::new(
-        FirmwareVersion::new(0, 8, 0, 0),
+        version,
         Board::Fire40A,
         Variant::RP2350,
         ServeAlg::Default,
@@ -153,7 +169,8 @@ async fn an_image_larger_than_the_flash() {
     )
     .unwrap()
     .with_board_size(BoardSize::M);
-    let roms = vec![0; 2 * 1024 * 1024 - FIRMWARE_SIZE - MAX_METADATA_LEN + 4096];
+    let slots_start = FlashRegions::new(version).slots_start as usize;
+    let roms = vec![0; 2 * 1024 * 1024 - slots_start + 4096];
     let error = onerom_app::assemble_image(&props, base_firmware(8), vec![0; 1024], roms)
         .await
         .unwrap_err();
@@ -162,26 +179,136 @@ async fn an_image_larger_than_the_flash() {
 
 #[tokio::test]
 async fn base_firmware_newer_than_this_build_supports() {
-    use onerom_config::fw::FirmwareVersion;
-    use onerom_gen::FIRMWARE_SIZE;
-
-    let files = Files::new(9, 1);
+    let files = Files::new(10, 1);
     let line = "onerom firmware build --board fire-40-a --config sets.json --base-firmware base.bin --no-plugin";
-    println!("### a v0.9.0 file");
+    println!("### a v0.10.0 file");
     build(line, &files).await;
 
     println!();
-    println!("### a v0.9.0 file larger than the firmware region");
-    let mut firmware = base_firmware(9);
-    firmware.resize(FIRMWARE_SIZE + 4096, 0xff);
+    println!("### a v0.10.0 file larger than the firmware region");
+    let mut firmware = base_firmware(10);
+    firmware.resize(firmware.len() + 4096, 0xff);
     std::fs::write(files.dir.path().join("base.bin"), firmware).unwrap();
     build(line, &files).await;
 
     println!();
-    println!("### the v0.9.0 release");
+    println!("### the v0.10.0 release");
     written_failure(&onerom_cli::Error::ReleaseTooNew {
-        version: FirmwareVersion::new(0, 9, 0, 0),
+        version: FirmwareVersion::new(0, 10, 0, 0),
     });
+}
+
+#[tokio::test]
+async fn base_firmware_larger_than_its_region() {
+    for (minor, patch) in [(8, 2), (9, 0)] {
+        println!("### a v0.{minor}.{patch} file");
+        let files = Files::with_2364(minor, &["single"], &[]);
+        let mut firmware = base_firmware_patch(minor, patch);
+        firmware.resize(firmware.len() + 4096, 0xff);
+        std::fs::write(files.dir.path().join("base.bin"), firmware).unwrap();
+        let line = "onerom firmware build --board fire-24-f --config sets.json --base-firmware base.bin --output out.bin --no-plugin";
+        build(line, &files).await;
+        println!();
+    }
+}
+
+/// 31 2364s fill a fire-24-a's flash with v0.8.2. Each uses 64KB.
+#[tokio::test]
+async fn a_config_that_no_longer_fits_with_v0_9_0() {
+    for (minor, patch) in [(8, 2), (9, 0)] {
+        println!("### v0.{minor}.{patch} base firmware");
+        let files = Files::with_2364(minor, &["single"; 31], &[]);
+        let firmware = base_firmware_patch(minor, patch);
+        std::fs::write(files.dir.path().join("base.bin"), firmware).unwrap();
+        // --boot-slot avoids a warning about the image select jumpers
+        let line = "onerom firmware build --board fire-24-a --config sets.json --base-firmware base.bin --output out.bin --boot-slot 0 --no-plugin";
+        build(line, &files).await;
+        println!();
+    }
+}
+
+/// A fire-24-a has space for 28 2364s and both plugins with v0.9.0.
+#[tokio::test]
+async fn a_set_that_doesnt_fit_beside_two_plugins() {
+    let files = Files::with_2364(9, &["single"; 29], &[]);
+    let user = files.dir.path().join("my-user-plugin.bin");
+    std::fs::write(&user, stub_plugin(PluginType::User, V0_9_0)).unwrap();
+    write_plugin(&files, "my-plugin.bin", V0_9_0);
+    let line = "onerom firmware build --board fire-24-a --config sets.json --base-firmware base.bin --output out.bin --boot-slot 0 --plugin file=my-plugin.bin --plugin file=my-user-plugin.bin";
+    build(line, &files).await;
+}
+
+#[tokio::test]
+async fn a_plugin_file_with_another_api_version() {
+    for (firmware, plugin) in [(V0_9_0, V0_8_2), (V0_8_2, V0_9_0)] {
+        println!("### v{firmware} base firmware");
+        let files = Files::with_2364(firmware.minor(), &["single"], &[]);
+        let base = base_firmware_patch(firmware.minor(), firmware.patch());
+        std::fs::write(files.dir.path().join("base.bin"), base).unwrap();
+        write_plugin(&files, "my-plugin.bin", plugin);
+        let line = "onerom firmware build --board fire-24-f --config sets.json --base-firmware base.bin --output out.bin --plugin file=my-plugin.bin";
+        build(line, &files).await;
+        println!();
+    }
+}
+
+/// ostrich's only release is for firmware before v0.9.0. The list of firmware
+/// releases can't be downloaded in the second case.
+#[tokio::test]
+async fn a_plugin_without_a_compatible_release() {
+    let (_, published) = published_plugin(PluginType::User, "ostrich");
+    let mut served = published.0;
+    served.push(plugin_catalogue());
+    let line = "onerom firmware build --board fire-24-f --version 0.9.0 --slot file=kernal.bin,type=2364,cs1=active-low --plugin ostrich";
+    let releases = firmware_releases(&["0.9.0", "0.8.2", "0.8.1"]);
+    for listed in [true, false] {
+        let mut served = served.clone();
+        if listed {
+            served.push(releases.clone());
+        } else {
+            println!("### the list of firmware releases can't be downloaded");
+        }
+        println!("$ {line}");
+        let error = resolve_build_plugins(
+            &["ostrich".to_string()],
+            false,
+            None,
+            false,
+            &V0_9_0,
+            &ServedFiles(served),
+        )
+        .await
+        .unwrap_err();
+        failed(error);
+        println!();
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_with_a_newer_api_version() {
+    println!(
+        "$ onerom firmware build --board fire-24-f --version 0.9.0 --slot file=kernal.bin,type=2364,cs1=active-low --plugin ostrich"
+    );
+    let (_, ServedFiles(mut served)) = published_plugin_for(PluginType::User, "ostrich", V0_9_0);
+    for (url, file) in &mut served {
+        if url.ends_with("releases.json") {
+            let mut releases: serde_json::Value = serde_json::from_slice(file).unwrap();
+            releases["releases"][0]["api_version"] = serde_json::json!(3);
+            *file = releases.to_string().into_bytes();
+        }
+    }
+    served.push(plugin_catalogue());
+    let error = resolve_build_plugins(
+        &["ostrich".to_string()],
+        false,
+        None,
+        false,
+        &V0_9_0,
+        &ServedFiles(served),
+    )
+    .await
+    .unwrap_err();
+    failed(error);
 }
 
 /// Three sets for L with v0.7.0 firmware, which supports only M. They'd fit
@@ -208,10 +335,7 @@ async fn an_intel_hex_image_that_does_not_decode() {
     let files = Files::with_2364(8, &["single"], &[]);
     let dir = files.dir.path();
     std::fs::write(dir.join("basic.hex"), ":10000000ZZ\n").unwrap();
-    let plugin = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../images/test/stub-system-plugin.bin"
-    );
+    let plugin = write_plugin(&files, "stub-system-plugin.bin", V0_8_0);
     let config = serde_json::json!({
         "version": 1,
         "description": "Plugin and a damaged Intel HEX image",
@@ -434,10 +558,7 @@ async fn a_plugin_by_name_on_a_rom_chip() {
 #[tokio::test]
 async fn a_plugin_by_name_and_by_file() {
     let files = Files::with_2364(8, &["single"], &[]);
-    let plugin = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../images/test/stub-system-plugin.bin"
-    );
+    let plugin = write_plugin(&files, "stub-system-plugin.bin", V0_8_0);
     add_plugin(
         &files,
         serde_json::json!({ "type": "system_plugin", "plugin": "usb", "file": plugin }),
@@ -539,10 +660,7 @@ async fn a_slot_addr_mon_min_cs_act_ns_above_the_maximum() {
 #[tokio::test]
 async fn a_plugin_slot_with_addr_mon_min_cs_act_ns() {
     let files = files_for_0_8_1();
-    let plugin = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../images/test/stub-system-plugin.bin"
-    );
+    let plugin = write_plugin(&files, "stub-system-plugin.bin", V0_8_0);
     add_plugin(
         &files,
         serde_json::json!({ "type": "system_plugin", "file": plugin }),

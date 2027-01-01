@@ -48,6 +48,13 @@ fn way_out(newest_compatible: &Option<CompatibleRelease>) -> String {
     }
 }
 
+/// Error text for the last firmware version that supports plugin `name`.
+fn last_firmware_text(name: &str, last_firmware: &Option<FirmwareVersion>) -> String {
+    last_firmware.map_or_else(String::new, |last| {
+        alloc::format!(". The last firmware version that supports plugin '{name}' is {last}")
+    })
+}
+
 /// A pure, structured error from `onerom-app`'s decision logic.
 ///
 /// Every variant carries the data needed for a caller to render its own
@@ -108,8 +115,9 @@ pub enum PluginError {
     /// release is incompatible with, the firmware actually selected, and the
     /// newest release that does support it.
     #[error(
-        "plugin '{name}' version {version} is not compatible with firmware {from} or later (selected firmware is {fw}){}",
-        way_out(.newest_compatible)
+        "plugin '{name}' version {version} is not compatible with firmware {from} or later (selected firmware is {fw}){}{}",
+        way_out(.newest_compatible),
+        last_firmware_text(.name, .last_firmware)
     )]
     IncompatibleNewer {
         /// Plugin name.
@@ -123,6 +131,22 @@ pub enum PluginError {
         /// The newest release that does support `fw`, or `None` if no release
         /// of this plugin does.
         newest_compatible: Option<CompatibleRelease>,
+        /// The last firmware version before `fw` that this plugin supports.
+        /// `None` if `newest_compatible` is set or it couldn't be found.
+        last_firmware: Option<FirmwareVersion>,
+    },
+
+    /// The release's plugin API version is newer than this build supports.
+    #[error(
+        "plugin '{name}' version {version} uses plugin API version {api_version}, which is newer than this build supports"
+    )]
+    UnknownApiVersion {
+        /// Plugin name.
+        name: String,
+        /// The plugin's version.
+        version: PluginVersion,
+        /// The plugin's API version.
+        api_version: u32,
     },
 
     /// A plugin binary was too small to contain a valid header. The fields are

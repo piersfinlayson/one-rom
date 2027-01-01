@@ -8,7 +8,7 @@
 
 #define VERSION_MAJOR  0
 #define VERSION_MINOR  2
-#define VERSION_PATCH  0
+#define VERSION_PATCH  1
 
 #define STR(x)       #x
 #define XSTR(x)      STR(x)
@@ -18,7 +18,7 @@ ORA_USER_PLUGIN(
     pin_diagnostics_setup,
     pin_diagnostics_loop,
     VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, 0,
-    0, 8, 0     // Minimum One ROM firmware version required
+    0, 9, 0     // Minimum One ROM firmware version required
 );
 
 #define NO_GPIO     0xFFu
@@ -83,7 +83,6 @@ typedef struct {
 #define LABEL_WIDTH  7u         // Longest header label, BOOTSEL
 
 static ora_log_write_fn_t  log_write;
-static ora_log_query_fn_t  log_query;
 static ora_gpio_set_fn_t   gpio_set;
 static ora_gpio_query_fn_t gpio_query;
 
@@ -91,9 +90,10 @@ static const board_t *board;
 static uint8_t state[MAX_PINS];
 static uint8_t change_ms[MAX_PINS];
 static uint8_t recent = NO_INDEX;   // The pin that changed most recently
-static uint8_t redraw;
-static uint8_t drawn;
-static uint8_t picture_lines;
+static uint8_t redraw;              // A pin has changed since drawing started
+static uint8_t drawing;             // A picture is partly written
+static uint8_t lines_written;       // Lines written of that picture
+static uint8_t picture_lines;       // Lines in the last picture
 
 // A log line, written whole because a log write that doesn't fit is dropped
 typedef struct {
@@ -176,9 +176,17 @@ static void add_pin(line_t *line, const board_pin_t *pin) {
     add_text(line, ")");
 }
 
+// Returns 0 if the log buffer is full
+static uint8_t write_line(const line_t *line) {
+    return log_write(ORA_LOG_CHANNEL_0, line->text, line->len) != ORA_RESULT_LOG_FULL;
+}
+
+// Waits while the log buffer is full
 static void log_line(line_t *line) {
     add_text(line, "\r\n");
-    log_write(ORA_LOG_CHANNEL_0, line->text, line->len);
+    while (!write_line(line)) {
+        ora_delay_ms(1);
+    }
 }
 
 static void log_text(const char *text) {
@@ -206,21 +214,18 @@ static void log_short(const board_pin_t *a, const board_pin_t *b) {
     log_line(&line);
 }
 
-// Draws the picture a line at a time, or only counts its bytes
 typedef struct {
     line_t   line;
-    uint32_t write;
-    uint32_t bytes;
     uint32_t lines;
 } picture_t;
 
+// Writes the line if all lines before it have been written
 static void end_line(picture_t *pic) {
     // Clears whatever a longer line left behind
     add_text(&pic->line, "\033[K\r\n");
-    if (pic->write) {
-        log_write(ORA_LOG_CHANNEL_0, pic->line.text, pic->line.len);
+    if ((pic->lines == lines_written) && write_line(&pic->line)) {
+        lines_written++;
     }
-    pic->bytes += pic->line.len;
     pic->lines++;
     pic->line.len = 0;
 }
@@ -328,14 +333,19 @@ static void draw_header(picture_t *pic) {
     }
 }
 
-// Returns the number of bytes drawn
-static uint32_t draw_picture(uint32_t write) {
+// Draws the picture over the last one.  If the log buffer fills the next call
+// continues from where this one stopped.
+static void draw_picture(void) {
     picture_t pic;
     pic.line.len = 0;
-    pic.write = write;
-    pic.bytes = 0;
     pic.lines = 0;
 
+    if (picture_lines != 0) {
+        // Moves the cursor to the top of the last picture
+        add_text(&pic.line, "\033[");
+        add_num(&pic.line, picture_lines);
+        add_text(&pic.line, "A");
+    }
     end_line(&pic);
     draw_socket(&pic);
     if (board->header != NULL) {
@@ -363,30 +373,11 @@ static uint32_t draw_picture(uint32_t write) {
     }
     end_line(&pic);
 
-    picture_lines = (uint8_t)pic.lines;
-    return pic.bytes;
-}
-
-// Draws the picture over the last one, once the log has room for all of it
-static void update_picture(void) {
-    uint32_t free_bytes = 0;
-    const uint32_t bytes = draw_picture(0) + 8u;    // 8 for moving the cursor
-    if ((log_query(ORA_LOG_CHANNEL_0, NULL, &free_bytes, NULL) != ORA_RESULT_OK)
-        || (free_bytes < bytes)) {
-        return;
+    if (lines_written == pic.lines) {
+        picture_lines = lines_written;
+        lines_written = 0;
+        drawing = 0;
     }
-
-    if (drawn) {
-        line_t line;
-        line.len = 0;
-        add_text(&line, "\033[");
-        add_num(&line, picture_lines);
-        add_text(&line, "A");
-        log_write(ORA_LOG_CHANNEL_0, line.text, line.len);
-    }
-    draw_picture(1);
-    drawn = 1;
-    redraw = 0;
 }
 
 static uint8_t has_gpio(const board_pin_t *pin) {
@@ -424,6 +415,7 @@ static void pull_pins(uint32_t pull) {
 static void check_pins(void) {
     const board_pin_t *pins = board->pins;
     uint8_t is_up[MAX_PINS];
+    uint8_t is_shorted[MAX_PINS];
 
     // The SWD pads have their own pull-ups. This disconnects SWD until One ROM
     // reboots.
@@ -462,15 +454,20 @@ static void check_pins(void) {
         pin_set(&pins[i], ORA_GPIO_STATE_LOW);
         ora_delay_ms(SETTLE_MS);
         for (uint32_t j = i + 1; j < board->num_pins; j++) {
-            if (has_gpio(&pins[j]) && !is_up[j] && !(state[j] & PIN_DOWN)
-                && pin_is(&pins[j], 0)) {
+            is_shorted[j] = has_gpio(&pins[j]) && !is_up[j]
+                && !(state[j] & PIN_DOWN) && pin_is(&pins[j], 0);
+        }
+        pin_set(&pins[i], ORA_GPIO_STATE_INPUT);
+        ora_delay_ms(SETTLE_MS);
+
+        // log_short() can wait, so the pin isn't driven here
+        for (uint32_t j = i + 1; j < board->num_pins; j++) {
+            if (is_shorted[j]) {
                 state[i] |= PIN_FAULT;
                 state[j] |= PIN_FAULT;
                 log_short(&pins[i], &pins[j]);
             }
         }
-        pin_set(&pins[i], ORA_GPIO_STATE_INPUT);
-        ora_delay_ms(SETTLE_MS);
     }
 
     log_text("Pin check complete");
@@ -504,7 +501,6 @@ void pin_diagnostics_setup(
     ora_get_metadata_str_fn_t get_metadata_str = ora_lookup_fn(ORA_ID_GET_METADATA_STR);
     ora_set_standby_fn_t set_standby = ora_lookup_fn(ORA_ID_SET_STANDBY);
     log_write = ora_lookup_fn(ORA_ID_LOG_WRITE);
-    log_query = ora_lookup_fn(ORA_ID_LOG_QUERY);
     gpio_set = ora_lookup_fn(ORA_ID_GPIO_SET);
     gpio_query = ora_lookup_fn(ORA_ID_GPIO_QUERY);
 
@@ -576,7 +572,11 @@ void pin_diagnostics_loop(void) {
         }
     }
 
-    if (redraw) {
-        update_picture();
+    if (redraw && !drawing) {
+        redraw = 0;
+        drawing = 1;
+    }
+    if (drawing) {
+        draw_picture();
     }
 }

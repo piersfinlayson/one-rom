@@ -18,14 +18,15 @@ mod tests {
     use onerom_gen::{Builder, ConfigOverrides, ConfigWarning, Error as GenError, FileData};
     use onerom_metadata::{
         CURRENT_METADATA_VERSION, DeviceMemoryView, FLASH_CS0_BASE_ADDR, FLASH_CS1_BASE_ADDR,
-        METADATA_BASE, METADATA_SIZE, ONEROM_METADATA_MAGIC, OVERRIDE1_BOOT_SLOT,
-        OVERRIDE1_IGNORE_IMAGE_SELECT, PLUGIN_HEADER_BOOT_SLOT_ADDR_OFFSET,
-        PLUGIN_HEADER_OVERRIDES1_OFFSET, SYSTEM_PLUGIN_OFFSET, SYSTEM_PLUGIN_SIZE,
-        USER_PLUGIN_OFFSET, USER_PLUGIN_SIZE, metadata_generation_for,
+        ONEROM_METADATA_MAGIC, OVERRIDE1_BOOT_SLOT, OVERRIDE1_IGNORE_IMAGE_SELECT,
+        PLUGIN_HEADER_BOOT_SLOT_ADDR_OFFSET, PLUGIN_HEADER_OVERRIDES1_OFFSET, SYSTEM_PLUGIN_SIZE,
+        USER_PLUGIN_SIZE, metadata_generation_for,
     };
 
-    // ROM images are placed immediately after the 16KB metadata region.
-    const ROM_DATA_BASE: u32 = METADATA_BASE + METADATA_SIZE as u32;
+    // These tests use firmware before v0.9.0. tests/flash_layout.rs tests later
+    // firmware.
+    const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + 0xC000;
+    const ROM_DATA_BASE: u32 = METADATA_BASE + 0x4000;
 
     // rom_slot_type_t discriminants (schema: rom_slot_type_t)
     const SLOT_TYPE_SINGLE_ROM: u8 = 3;
@@ -3176,15 +3177,14 @@ mod tests {
         let ignore = OVERRIDE1_IGNORE_IMAGE_SELECT;
         type Build = dyn Fn(PluginHeader) -> Result<(), GenError>;
         let plugins: [(&str, u32, usize, &Build); 2] = [
-            ("system", SYSTEM_PLUGIN_OFFSET, SYSTEM_PLUGIN_SIZE, &|h| {
+            ("system", 0x1001_0000, SYSTEM_PLUGIN_SIZE, &|h| {
                 build_plugins(h, (0, 0))
             }),
-            ("user", USER_PLUGIN_OFFSET, USER_PLUGIN_SIZE, &|h| {
+            ("user", 0x1002_0000, USER_PLUGIN_SIZE, &|h| {
                 build_plugins((0, 0), h)
             }),
         ];
-        for (plugin, offset, size, build) in plugins {
-            let region = FLASH_CS0_BASE_ADDR + offset;
+        for (plugin, region, size, build) in plugins {
             let end = region + size as u32;
             for (overrides1, addr, builds) in [
                 (OVERRIDE1_BOOT_SLOT, region, true),

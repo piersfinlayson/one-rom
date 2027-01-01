@@ -11,12 +11,11 @@ use onerom_config::hw::{Board, HeaderColumn, HeaderRole, HeaderSlot};
 use onerom_config::mcu::Family;
 use onerom_config::pin::{HeaderPin, ReservedPins};
 use onerom_metadata::{
-    FLASH_CS0_BASE_ADDR, MAX_SERIAL_NUMBER_LEN, MAX_UNIT_NAME_LEN, METADATA_BASE, METADATA_SIZE,
+    FLASH_CS0_BASE_ADDR, FlashRegions, MAX_SERIAL_NUMBER_LEN, MAX_UNIT_NAME_LEN,
     MIN_SCHEMA_VERSION, MaybeKnown, ONEROM_METADATA_MAGIC, OVERRIDE1_BOOT_SLOT, OneromAlgConfig,
     OneromMetadataHeader, OneromRomInfo, OneromRomSlot, PLUGIN_HEADER_BOOT_SLOT_ADDR_OFFSET,
     PLUGIN_HEADER_OVERRIDES1_OFFSET, PLUGIN_MAGIC, Pointer, ROM_SLOT_NO_IMAGE, RomSlotType,
-    SYSTEM_PLUGIN_OFFSET, SYSTEM_PLUGIN_SIZE, USER_PLUGIN_OFFSET, USER_PLUGIN_SIZE,
-    metadata_generation_for, serialize,
+    SYSTEM_PLUGIN_SIZE, USER_PLUGIN_SIZE, metadata_generation_for, plugin_api_version, serialize,
 };
 
 use crate::flash::{FlashChips, slot_addresses};
@@ -31,7 +30,7 @@ use crate::v2::hardware_info::build_hardware_info;
 use crate::v2::rom_image::build_rom_image;
 use crate::v2::rom_info::truncate_filename;
 use crate::v2::rom_slot::build_rom_slot;
-use crate::v2::{addr_mon, boot_slot, data_slew_drive};
+use crate::v2::{addr_mon, boot_slot, data_slew_drive, serialize_error};
 use crate::{
     Chip, ChipConfig, ChipSet, ChipSetConfig, ChipSetType, Config, ConfigOverrides, ConfigWarning,
     CsConfig, CsLogic, Error, FileData, FileSpec, FireServeMode, FirmwareConfig, License,
@@ -437,7 +436,7 @@ impl Builder {
     ///
     /// Returns (metadata, Chip images)
     ///
-    /// The chip images are the flash from the end of the metadata region.
+    /// The chip images start at [`FlashRegions::slots_start`].
     /// Where a slot is on the second chip, 0xFF pads them to the end of the
     /// first chip and the second chip's contents follow.
     pub fn build(
@@ -528,8 +527,9 @@ impl Builder {
         let set_count = metadata.total_set_count();
 
         // Check the board has enough space
-        let rom_space = crate::rom_data_space(props.mcu_variant());
-        assert!(rom_space > 0);
+        let regions = FlashRegions::new(props.version());
+        let first_chip = FlashChips::first_for(props.mcu_variant());
+        let rom_space = first_chip.len() - regions.slots_start as usize;
 
         // Figure out the ROM data size
         if rom_data_size > rom_space {
@@ -629,11 +629,10 @@ impl Builder {
             }
         }
 
-        // Place each slot on a flash chip after the firmware and the metadata
-        // region. Placement refuses a slot that doesn't fit, so every caller of
-        // `build()` gets the check.
+        // Fails if a slot doesn't fit
+        let regions = FlashRegions::new(props.version());
         let chips = FlashChips::new(props.mcu_variant(), props.board_size());
-        let rom_data_start = chips.rom_data_start();
+        let rom_data_start = chips.first().start + regions.slots_start;
         // A slot without an image doesn't occupy flash. Its size stays the ROM
         // table's, which the firmware still serves from RAM.
         let sizes: alloc::vec::Vec<u32> = rom_slots
@@ -641,7 +640,7 @@ impl Builder {
             .zip(&chip_sets)
             .map(|(slot, chip_set)| if chip_set.has_data() { slot.size } else { 0 })
             .collect();
-        let addrs = slot_addresses(&chips, &sizes)?;
+        let addrs = slot_addresses(&chips, &regions, &sizes)?;
 
         // Plugins run from the addresses they're linked at, which is where
         // contiguous placement from rom_data_start puts them. Plugins come
@@ -730,8 +729,14 @@ impl Builder {
         header.data_slew_drive =
             data_slew_drive::metadata_value(self.config.data_slew, self.config.data_drive);
 
-        let mut metadata_buf = alloc::vec![0u8; METADATA_SIZE];
-        serialize(&header, METADATA_BASE, &mut metadata_buf)?;
+        let region = regions.metadata;
+        let mut metadata_buf = alloc::vec![0u8; region.len()];
+        serialize(
+            &header,
+            FLASH_CS0_BASE_ADDR + region.start,
+            &mut metadata_buf,
+        )
+        .map_err(|e| serialize_error(e, region.len()))?;
 
         Ok((metadata_buf, rom_data_buf))
     }
@@ -2271,6 +2276,11 @@ pub(crate) fn validate_plugins(
     file_id_map: &BTreeMap<usize, usize>,
     props: &FirmwareProperties,
 ) -> Result<()> {
+    let Some(required_api_version) = plugin_api_version(props.version()) else {
+        // This firmware doesn't support plugins. from_json has already checked that
+        // the config doesn't have any.
+        return Ok(());
+    };
     let mut rom_id = 0;
     let mut system_plugin = None;
     let mut user_plugin = None;
@@ -2301,12 +2311,14 @@ pub(crate) fn validate_plugins(
                     });
                 }
                 let api_version = u32::from_le_bytes(data[4..8].try_into().unwrap());
-                if api_version != 1 {
-                    return Err(Error::InvalidPluginImage {
+                if api_version != required_api_version {
+                    return Err(Error::PluginForOtherFirmware {
                         plugin_type: rom.chip_type.resolved(),
                         image_file: rom.file_for_display().to_string(),
                         error: format!(
-                            "Invalid API version {api_version} in plugin header - must be 1."
+                            "The plugin API version is {api_version}. Firmware {} requires \
+                             version {required_api_version}.",
+                            props.version()
                         ),
                     });
                 }
@@ -2318,7 +2330,7 @@ pub(crate) fn validate_plugins(
                     FirmwareVersion::new(plugin_fw_major, plugin_fw_minor, plugin_fw_patch, 0);
 
                 if plugin_fw_version > props.version() {
-                    return Err(Error::InvalidPluginImage {
+                    return Err(Error::PluginForOtherFirmware {
                         plugin_type: rom.chip_type.resolved(),
                         image_file: rom.file_for_display().to_string(),
                         error: format!(
@@ -2340,23 +2352,14 @@ pub(crate) fn validate_plugins(
         }
     }
 
-    let plugins = [
-        (
-            ChipType::SystemPlugin,
-            system_plugin,
-            SYSTEM_PLUGIN_OFFSET,
-            SYSTEM_PLUGIN_SIZE,
-        ),
-        (
-            ChipType::UserPlugin,
-            user_plugin,
-            USER_PLUGIN_OFFSET,
-            USER_PLUGIN_SIZE,
-        ),
-    ];
-    for (plugin_type, plugin, offset, size) in plugins {
+    let mut start = FLASH_CS0_BASE_ADDR + FlashRegions::new(props.version()).slots_start;
+    for (plugin_type, plugin, size) in [
+        (ChipType::SystemPlugin, system_plugin, SYSTEM_PLUGIN_SIZE),
+        (ChipType::UserPlugin, user_plugin, USER_PLUGIN_SIZE),
+    ] {
+        let region = start..start + size as u32;
+        start = region.end;
         if let Some((rom, data)) = plugin {
-            let region = FLASH_CS0_BASE_ADDR + offset..FLASH_CS0_BASE_ADDR + offset + size as u32;
             check_boot_slot_addr(plugin_type, rom, data, region)?;
         }
     }

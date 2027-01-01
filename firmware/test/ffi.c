@@ -693,7 +693,7 @@ void ffi_set_plugin_header(
     ora_plugin_header_t *header = &plugin_headers[index];
     memset(header, 0, sizeof(*header));
     header->magic = ORA_PLUGIN_MAGIC;
-    header->api_version = ORA_PLUGIN_VERSION_1;
+    header->api_version = ORA_PLUGIN_API_VERSION;
     header->entry = (ora_plugin_entry_t)(uintptr_t)entry;
     header->plugin_type =
         (index == 0) ? ORA_PLUGIN_TYPE_SYSTEM : ORA_PLUGIN_TYPE_USER;

@@ -99,7 +99,7 @@ total all come from `onerom-config` and `onerom-gen`. Build runs through
 plugin binary embedded.
 
 Two gaps worth carrying forward. **Build output is metadata and ROM images — a
-flashable image also needs the base firmware downloaded and padded to 48KB on
+flashable image also needs the base firmware downloaded, padded and added to
 the front.** **ROM types come out in the crates' order, not the website's**,
 because the website sorts them in `js/site/utils.js` with a hand-written size
 table. That sort belongs in Rust, reachable from the apps and from WASM. It is

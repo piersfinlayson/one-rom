@@ -7,7 +7,9 @@
 use serde::Deserialize;
 use std::path::Path;
 
-use crate::schema::{ConstantValue, FieldShape, NamedSizes, prim_size};
+use crate::schema::{
+    ConstantValue, FIRST_PLUGIN_API_VERSION, FieldShape, NamedSizes, derived_ora_name, prim_size,
+};
 
 // ---------------------------------------------------------------------------
 // The narrow view
@@ -27,6 +29,9 @@ use crate::schema::{ConstantValue, FieldShape, NamedSizes, prim_size};
 pub struct Released {
     #[serde(default)]
     schema: ReleasedMetadata,
+    /// Not in schemas released before 0.9.0.
+    #[serde(default)]
+    plugin_api_versions: Vec<ReleasedPluginApiVersion>,
     #[serde(default)]
     pub constants: Vec<ReleasedConstant>,
     #[serde(default)]
@@ -57,23 +62,38 @@ struct ReleasedMetadata {
 }
 
 #[derive(Deserialize, Debug)]
+struct ReleasedPluginApiVersion {
+    version: u32,
+    first_release: String,
+}
+
+#[derive(Deserialize, Debug)]
 pub struct ReleasedConstant {
     pub name: String,
     pub value: ConstantValue,
     /// Whether the copy had this constant in the plugin API.
     #[serde(default)]
     pub ora_api: bool,
+    ora_name: Option<String>,
     /// Absent in every copy taken before `first_release` existed, and in every
     /// constant no plugin can see.
     pub first_release: Option<String>,
 }
 
-/// A plugin key, reduced to what says when it arrived.  A key's id is not a
-/// byte of device state, and the name is all the comparison needs to find the
-/// same key in both files.
+impl ReleasedConstant {
+    pub fn ora_name(&self) -> String {
+        match &self.ora_name {
+            Some(name) => name.clone(),
+            None => derived_ora_name(&self.name),
+        }
+    }
+}
+
+/// A plugin key's id and first release.
 #[derive(Deserialize, Debug)]
 pub struct ReleasedPluginKey {
     pub name: String,
+    pub id: u32,
     /// Absent in every copy taken before `first_release` existed.
     pub first_release: Option<String>,
 }
@@ -118,6 +138,8 @@ pub struct ReleasedEnumVariant {
 pub struct ReleasedBitfield {
     pub name: String,
     pub size: u32,
+    #[serde(default)]
+    pub ora_api: bool,
     pub first_release: Option<String>,
     #[serde(default)]
     pub members: Vec<ReleasedBitfieldMember>,
@@ -261,6 +283,29 @@ impl Released {
         self.schema.firmware_release.as_deref()
     }
 
+    /// The newest plugin API version.
+    pub fn plugin_api_version(&self) -> u32 {
+        self.plugin_api_versions
+            .iter()
+            .map(|v| v.version)
+            .max()
+            .unwrap_or(FIRST_PLUGIN_API_VERSION)
+    }
+
+    /// The first release of plugin API version `version`.
+    ///
+    /// `None` if the schema doesn't have that version.  `Some(None)` if it
+    /// doesn't have a `[[plugin_api_versions]]` table.
+    pub fn plugin_api_release(&self, version: u32) -> Option<Option<&str>> {
+        if self.plugin_api_versions.is_empty() {
+            return (version == FIRST_PLUGIN_API_VERSION).then_some(None);
+        }
+        self.plugin_api_versions
+            .iter()
+            .find(|v| v.version == version)
+            .map(|v| Some(v.first_release.as_str()))
+    }
+
     /// The value of a named constant, where the file declares one.
     pub fn constant(&self, name: &str) -> Option<&ConstantValue> {
         self.constants
@@ -280,6 +325,10 @@ impl Released {
     /// The enums whose values the copy put in the plugin API.
     pub fn ora_enums(&self) -> impl Iterator<Item = &ReleasedEnum> {
         self.enums.iter().filter(|e| e.ora_api)
+    }
+
+    pub fn ora_bitfields(&self) -> impl Iterator<Item = &ReleasedBitfield> {
+        self.bitfields.iter().filter(|b| b.ora_api)
     }
 
     /// Every plugin key the copy carried.

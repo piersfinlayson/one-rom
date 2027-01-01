@@ -717,6 +717,160 @@ fn raised(toml: &str, version: u32) -> String {
 }
 
 // ===========================================================================
+// Plugin API values
+// ===========================================================================
+//
+// The released fixture doesn't have a `[[plugin_api_versions]]` table so its
+// plugin API version is 1.
+
+/// `toml` with a `[[plugin_api_versions]]` table of `versions`.
+fn with_api_versions(toml: &str, versions: &[(u32, &str)]) -> String {
+    let table: String = versions
+        .iter()
+        .map(|(version, release)| {
+            format!(
+                "\n[[plugin_api_versions]]\nversion = {version}\nfirst_release = \"{release}\"\n"
+            )
+        })
+        .collect();
+    format!("{toml}{table}")
+}
+
+const VERSION_1: &[(u32, &str)] = &[(1, "0.6.7")];
+const VERSION_2: &[(u32, &str)] = &[(1, "0.6.7"), (2, "0.8.0")];
+
+/// `ORA_SPARE` is 1 in the released schema and 2 in the current one.
+fn replaced_constant() -> (String, String) {
+    let now = format!(
+        "{}\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n\
+         \n[[constants]]\nname = \"SPARE_V2\"\ntype = \"u8\"\nvalue = 2\nora_api = true\n\
+         ora_name = \"ORA_SPARE\"\nfirst_release = \"0.8.0\"\n",
+        current()
+    );
+    (now, with_plugin_constant(&released(), Some("0.7.0")))
+}
+
+fn pair_accepted(current: &str, released: &str) {
+    if let Err(e) = pair(current, released) {
+        panic!("the pair should have been accepted: {e}");
+    }
+}
+
+#[test]
+fn a_changed_plugin_value_without_a_new_api_version_is_refused() {
+    let (now, then) = replaced_constant();
+    let expected = "ORA_SPARE was 1 in the last release and is 2 now, without a new plugin API \
+                    version";
+    pair_refused(&now, &then, expected);
+    pair_refused(&with_api_versions(&now, VERSION_1), &then, expected);
+}
+
+#[test]
+fn a_changed_plugin_value_with_a_new_api_version_is_accepted() {
+    let (now, then) = replaced_constant();
+    pair_accepted(&with_api_versions(&now, VERSION_2), &then);
+}
+
+#[test]
+fn a_changed_plugin_value_with_a_released_api_version_is_refused() {
+    let (now, then) = replaced_constant();
+    let versions = &[(1, "0.6.7"), (2, "0.7.2")];
+    pair_refused(
+        &with_api_versions(&now, versions),
+        &with_api_versions(&then, versions),
+        "add version 3 to [[plugin_api_versions]]",
+    );
+}
+
+#[test]
+fn a_removed_plugin_constant_without_a_new_api_version_is_refused() {
+    let now = format!(
+        "{}\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n",
+        current()
+    );
+    let then = with_plugin_constant(&released(), Some("0.7.0"));
+    pair_refused(
+        &now,
+        &then,
+        "ORA_SPARE was 1 in the last release and is gone, without a new plugin API version",
+    );
+    pair_accepted(&with_api_versions(&now, VERSION_2), &then);
+}
+
+#[test]
+fn a_removed_plugin_enum_without_a_new_api_version_is_refused() {
+    let then = with_plugin_enum(&released(), "0.7.0");
+    pair_refused(
+        &current(),
+        &then,
+        "ORA_ALG_CS_0 was 0 in the last release and is gone",
+    );
+    pair_accepted(&with_api_versions(&current(), VERSION_2), &then);
+}
+
+#[test]
+fn a_renumbered_plugin_key_without_a_new_api_version_is_refused() {
+    let now = edited_in(
+        &with_plugin_key(&current(), Some("0.7.0")),
+        "name = \"BOARD_ID\", id = 1",
+        "name = \"BOARD_ID\", id = 2",
+    );
+    let then = with_plugin_key(&released(), Some("0.7.0"));
+    pair_refused(
+        &now,
+        &then,
+        "ORA_METADATA_KEY_BOARD_ID was 1 in the last release and is 2 now",
+    );
+    pair_accepted(&with_api_versions(&now, VERSION_2), &then);
+}
+
+#[test]
+fn a_removed_plugin_bit_field_without_a_new_api_version_is_refused() {
+    let bitfield = |ora_api: &str| {
+        format!(
+            "\n[[bitfields]]\nname = \"state_t\"\nsize = 1\n{ora_api}first_release = \"0.7.0\"\n\
+             \n[[bitfields.members]]\nname = \"STATE_MODE\"\nbit = 2\nwidth = 2\n"
+        )
+    };
+    let now = format!("{}{}", current(), bitfield(""));
+    let then = format!("{}{}", released(), bitfield("ora_api = true\n"));
+    pair_refused(
+        &now,
+        &then,
+        "ORA_STATE_MODE was 12 in the last release and is gone",
+    );
+    pair_accepted(&with_api_versions(&now, VERSION_2), &then);
+}
+
+#[test]
+fn a_new_api_version_from_an_earlier_release_is_refused() {
+    pair_refused(
+        &with_api_versions(&current(), &[(1, "0.6.7"), (2, "0.7.2")]),
+        &released(),
+        "plugin API version 2 is not in the copy of the last release, so it arrives in 0.8.0, \
+         and its release is 0.7.2",
+    );
+}
+
+#[test]
+fn a_released_api_version_with_another_release_is_refused() {
+    pair_refused(
+        &with_api_versions(&current(), &[(1, "0.6.8")]),
+        &with_api_versions(&released(), VERSION_1),
+        "plugin API version 1 arrived in 0.6.7 according to the last release, not 0.6.8",
+    );
+}
+
+#[test]
+fn a_removed_api_version_is_refused() {
+    pair_refused(
+        &with_api_versions(&current(), VERSION_1),
+        &with_api_versions(&released(), &[(1, "0.6.7"), (2, "0.7.2")]),
+        "plugin API version 2 was in the last release and is gone",
+    );
+}
+
+// ===========================================================================
 // Which release a plugin-facing item says it arrived in
 // ===========================================================================
 //

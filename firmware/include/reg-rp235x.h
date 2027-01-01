@@ -299,7 +299,8 @@
 #define TIMER0_ALARM1       (*((volatile uint32_t *)(TIMER0_BASE + 0x14)))
 #define TIMER0_TIMERAWH     (*((volatile uint32_t *)(TIMER0_BASE + 0x24)))
 #define TIMER0_TIMERAWL     (*((volatile uint32_t *)(TIMER0_BASE + 0x28)))
-#define TIMER0_INTE         (*((volatile uint32_t *)(TIMER0_BASE + 0x40)))
+#define TIMER0_INTE_SET     (*((volatile uint32_t *)(TIMER0_BASE + 0x40 + 0x2000)))
+#define TIMER0_INTE_CLR     (*((volatile uint32_t *)(TIMER0_BASE + 0x40 + 0x3000)))
 #define TIMER0_INTR         (*((volatile uint32_t *)(TIMER0_BASE + 0x3C)))
 
 // Alarm bits, the same positions in INTR, INTE and INTF

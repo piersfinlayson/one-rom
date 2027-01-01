@@ -64,7 +64,7 @@ use onerom_app::{
     BoardSize, CommissionError, Interruption, MemoryOtp, Request, RequestDate, prepare,
 };
 use onerom_cli::signing::KeyFile;
-use onerom_cli::usb::{FLASH_BASE, FLASH_READ_SIZE_BYTES, RAM_BASE};
+use onerom_cli::usb::{FLASH_BASE, RAM_BASE};
 use onerom_cli::{Error, Options};
 use onerom_config::hw::Board;
 use onerom_fw_parser::ParseError;
@@ -126,9 +126,9 @@ async fn unrecognised_reasons(image: Vec<u8>) -> Vec<ParseError> {
     parsed.parse_errors().to_vec()
 }
 
-/// Flash holding v0.9.0, newer than this build reads.
+/// Flash with v0.10.0 firmware, which is too new to parse.
 fn newer_firmware_flash() -> Vec<u8> {
-    header_image(9, FLASH_BASE + 0x300, 0)
+    header_image(10, FLASH_BASE + 0x300, 0)
 }
 
 /// Flash holding a v0.8.0 header with a null build date pointer, whose
@@ -139,7 +139,7 @@ fn damaged_header_flash() -> Vec<u8> {
 
 /// Erased flash and flash reading all zeros, each with its description.
 fn flash_without_firmware() -> [(&'static str, Vec<u8>); 2] {
-    let size = FLASH_READ_SIZE_BYTES as usize;
+    let size = 64 * 1024;
     [
         ("erased flash", vec![0xff; size]),
         ("flash reading all zeros", vec![0; size]),

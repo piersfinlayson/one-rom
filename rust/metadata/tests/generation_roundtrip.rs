@@ -33,10 +33,12 @@ mod fixture {
 }
 
 use fixture::{
-    Generations, METADATA_BASE, METADATA_SIZE, OneromAlgConfig, OneromExtra, OneromFlags,
-    OneromHardwareInfo, OneromMetadataHeader, OneromMode, OneromPullConfig, OneromRomSlot,
-    OneromTag, SerializeContext,
+    FLASH_CS0_BASE_ADDR, Generations, METADATA_OFFSET, METADATA_SIZE, OneromAlgConfig, OneromExtra,
+    OneromFlags, OneromHardwareInfo, OneromMetadataHeader, OneromMode, OneromPullConfig,
+    OneromRomSlot, OneromTag, SerializeContext,
 };
+
+const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + METADATA_OFFSET;
 
 // ===========================================================================
 // Composing and reading back

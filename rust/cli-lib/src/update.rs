@@ -246,6 +246,7 @@ pub async fn build(
     let (checked, desc) = build_image(
         options,
         command,
+        read_back,
         &config,
         board,
         (firmware, version),
@@ -378,13 +379,15 @@ fn rom_slot(onerom: &ParsedDevice, index: usize) -> Option<u8> {
     u8::try_from(view.user_index?).ok()
 }
 
-/// The image built from `config` and the description of its ROMs.
+/// The image built from `config` and the description of its ROMs. An update keeps
+/// the reserved region in `read_back`. A clone erases it.
 /// `byte_order` receives the byte-order checks of the config's 16-bit ROM
 /// images.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_image(
     options: &Options,
     command: Command,
+    read_back: &ReadBack,
     config: &Config,
     board: Board,
     (firmware, version): (Vec<u8>, FirmwareVersion),
@@ -407,7 +410,11 @@ pub async fn build_image(
     )
     .await
     .map_err(|e| build_error(command, board, e))?;
-    let checked = assemble_image(&fw_props, firmware, metadata, roms).await?;
+    let mut checked = assemble_image(&fw_props, firmware, metadata, roms).await?;
+    match command {
+        Command::Update => read_back.keep_reserved(&mut checked),
+        Command::Clone => {}
+    }
     Ok((checked, desc))
 }
 

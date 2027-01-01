@@ -1,5 +1,16 @@
 # CLI Changelog
 
+## v0.8.0 - unreleased
+
+- Supports firmware v0.9.0.
+- If One ROM loses power while it's being programmed it can be programmed again over USB. Previously it could be left running incomplete firmware.
+- Add `--plugin` to `update firmware` to add or replace a plugin.
+- An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update `onerom` if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
+- `clone` now fails when the destination's firmware is too new for the CLI, unless `--force` is provided. Previously it silently went ahead, and the destination lost its instance name and USB serial override.
+- Fix: a running One ROM wasn't stopped before its flash was erased if it was in limp mode or its firmware wasn't recognised.
+- Fix: `update` and `save` now display "Update onerom" when One ROM's firmware is too new for the CLI. Previously the error was that it didn't have One ROM firmware.
+- Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
+
 ## v0.7.5 - 2026-12-31
 
 - Add `--data-slew` and `--data-drive` to `program` and `firmware build`, and `data-slew` and `data-drive` to `--slot`. They set the data pins' slew rate and drive strength.

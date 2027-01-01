@@ -15,12 +15,15 @@ use onerom_cli::byte_order::{
 };
 use onerom_cli::device::{DeviceState, matches_serial, select_device};
 use onerom_cli::plugin::{LocalFetch, ResolvedPlugin, parse_plugin, resolve_plugin};
-use onerom_cli::read_back::{device_read_back_error, inline_files, read_back, read_back_error};
+use onerom_cli::read_back::{
+    check_clone_destination, device_read_back_error, inline_files, read_back, read_back_error,
+    require_onerom,
+};
 use onerom_cli::slot::{
     SlotSpec, check_confirmations, check_slot_chip_types, parse_slots, slot_to_chip_set_config,
 };
 use onerom_cli::update::{SlotImage, build_slot, inline_slots, program, read_device, rebuild};
-use onerom_cli::usb::{RebootArgs, enumerate_devices, flash_program, flash_read};
+use onerom_cli::usb::{FLASH_BASE, RebootArgs, enumerate_devices, flash_program, flash_read};
 use onerom_cli::{Error, Options};
 use onerom_config::chip::ChipType;
 use onerom_config::fw::FirmwareVersion;
@@ -29,7 +32,7 @@ use onerom_config::mcu::{Rp235xChipId, Variant};
 use onerom_fw_parser::ParsedDevice;
 use onerom_gen::{ChipSetConfig, Config, MIN_BOOT_SLOT_VERSION};
 use onerom_metadata::{
-    BOOT_SLOT_OVERRIDE_NOT_SET, METADATA_BASE, ONEROM_METADATA_HEADER_BOOT_SLOT_OVERRIDE_OFFSET,
+    BOOT_SLOT_OVERRIDE_NOT_SET, FlashRegions, ONEROM_METADATA_HEADER_BOOT_SLOT_OVERRIDE_OFFSET,
     metadata_generation_for,
 };
 
@@ -47,7 +50,9 @@ pub async fn cmd_firmware(options: &mut Options, args: &UpdateFirmwareArgs) -> R
     check_device(options, args, false)?;
     let read_back = read_device(options.device.as_ref().ok_or(Error::NoDevice)?).await?;
     let firmware = firmware(options, &args.base_firmware, &args.version, read_back.board).await?;
-    let config = inline_files(&read_back);
+    let version = firmware.1;
+    let (config, provided) =
+        firmware_config(&read_back, &args.plugin, &version, &onerom_cli::CliFetch).await?;
     rebuild(
         options,
         Command::Update,
@@ -59,6 +64,31 @@ pub async fn cmd_firmware(options: &mut Options, args: &UpdateFirmwareArgs) -> R
         reporter(options.verbose),
     )
     .await
+    .map_err(|e| firmware_error(e, &read_back, version, &provided))
+}
+
+/// Converts a build error to the one `update firmware` displays. `provided` is the
+/// types of the plugins from `--plugin`.
+#[allow(clippy::wildcard_enum_match_arm)]
+fn firmware_error(
+    error: Error,
+    read_back: &ReadBack,
+    version: FirmwareVersion,
+    provided: &[PluginType],
+) -> Error {
+    match error {
+        Error::SlotDoesNotFit { slot, .. } => Error::RomSlotDoesNotFit {
+            slot,
+            installed: read_back.version,
+            version,
+        },
+        Error::Build(onerom_fw::Error::Build {
+            error: error @ onerom_gen::Error::PluginForOtherFirmware { plugin_type, .. },
+        }) if plugin_type_of(plugin_type).is_some_and(|t| !provided.contains(&t)) => {
+            Error::InstalledPluginForOtherFirmware(onerom_fw::Error::build(error))
+        }
+        error => error,
+    }
 }
 
 pub async fn cmd_slot(options: &mut Options, args: &UpdateSlotArgs) -> Result<(), Error> {
@@ -161,18 +191,17 @@ pub async fn cmd_plugin(options: &mut Options, args: &UpdatePluginArgs) -> Resul
 pub async fn cmd_boot_slot(options: &mut Options, args: &UpdateBootSlotArgs) -> Result<(), Error> {
     check_device(options, args, false)?;
     let device = options.device.as_ref().ok_or(Error::NoDevice)?;
-    let parsed = device
-        .onerom()
-        .ok_or_else(|| device_read_back_error(ReadBackError::<String>::FlashNotOneRom))?;
+    let parsed = require_onerom(device).await?;
     let boot_slot = boot_slot_value(parsed, args.slot)?;
+    let metadata = metadata_address(parsed)?;
 
     let stopped = reboot_to_stopped(options, &[DeviceState::Running, DeviceState::Limp]).await?;
     let device = options.device.as_ref().ok_or(Error::NoDevice)?;
-    let sector = match flash_read(device, METADATA_BASE, SECTOR_SIZE).await {
+    let sector = match flash_read(device, metadata, SECTOR_SIZE).await {
         Ok(sector) => with_boot_slot(&sector, boot_slot),
         Err(e) => return restart(options, stopped, Err(e)).await,
     };
-    let plan = FlashPlan::sector(METADATA_BASE, &sector);
+    let plan = FlashPlan::sector(metadata, &sector);
     println!("Programming device - DO NOT DISCONNECT");
     if options.verbose {
         for line in plan_lines(&plan) {
@@ -191,6 +220,13 @@ pub(crate) fn boot_slot_line(slot: Option<u8>) -> String {
         Some(slot) => format!("Boot slot set to {slot}"),
         None => "Boot slot cleared".to_string(),
     }
+}
+
+fn metadata_address(parsed: &ParsedDevice) -> Result<u32, Error> {
+    let version = parsed
+        .version()
+        .ok_or_else(|| device_read_back_error::<String>(ReadBackError::FlashNotOneRom))?;
+    Ok(FLASH_BASE + FlashRegions::new(version).metadata.start)
 }
 
 /// The metadata value for ROM slot `slot` of `parsed`, numbered from 0 without
@@ -262,6 +298,7 @@ pub async fn cmd_clone(options: &mut Options, args: &CloneArgs) -> Result<(), Er
     if source_chip_id.is_some() && source_chip_id == target.chip_id {
         return Err(Error::CloneOntoItself);
     }
+    check_clone_destination(&target, args.rebuild.force).await?;
     let config = clone_config(&read_back, target.onerom());
     options.device = Some(target);
     let board_arg = args.board.map(|board| board.name().to_string());
@@ -368,19 +405,55 @@ pub(crate) fn place_plugin(config: &mut Config, plugin: &ResolvedPlugin) -> Resu
     Ok(())
 }
 
-/// Resolves `spec` for firmware `fw` and puts the plugin in `config`. `spec`
-/// has the syntax of `program`'s `--plugin`.
+/// Resolves a `--plugin` value for firmware `fw`.
+async fn resolve_spec<F: LocalFetch<Error = onerom_fw::Error>>(
+    spec: &str,
+    fw: &FirmwareVersion,
+    fetch: &F,
+) -> Result<ResolvedPlugin, Error> {
+    let spec = parse_plugin(spec)?;
+    resolve_plugin(&spec, fw, fetch)
+        .await
+        .map_err(|e| plugin_error(std::slice::from_ref(&spec), e))
+}
+
+/// Resolves `spec` for firmware `fw` and adds the plugin to `config`.
 pub(crate) async fn add_plugin<F: LocalFetch<Error = onerom_fw::Error>>(
     config: &mut Config,
     spec: &str,
     fw: &FirmwareVersion,
     fetch: &F,
 ) -> Result<(), Error> {
-    let spec = parse_plugin(spec)?;
-    let plugin = resolve_plugin(&spec, fw, fetch)
-        .await
-        .map_err(|e| plugin_error(std::slice::from_ref(&spec), e))?;
+    let plugin = resolve_spec(spec, fw, fetch).await?;
     place_plugin(config, &plugin)
+}
+
+/// The config `update firmware` builds, with the plugins in `specs` added or
+/// replaced. Also returns the types of those plugins.
+pub(crate) async fn firmware_config<F: LocalFetch<Error = onerom_fw::Error>>(
+    read_back: &ReadBack,
+    specs: &[String],
+    fw: &FirmwareVersion,
+    fetch: &F,
+) -> Result<(Config, Vec<PluginType>), Error> {
+    let mut plugins = Vec::with_capacity(specs.len());
+    for spec in specs {
+        plugins.push(resolve_spec(spec, fw, fetch).await?);
+    }
+    // System plugin first, as a user plugin requires one
+    plugins.sort_by_key(|plugin| plugin.plugin_type.slot_index());
+    if let Some(pair) = plugins
+        .windows(2)
+        .find(|pair| pair[0].plugin_type == pair[1].plugin_type)
+    {
+        return Err(Error::DuplicatePlugin(pair[0].plugin_type));
+    }
+    let mut config = inline_files(read_back);
+    for plugin in &plugins {
+        place_plugin(&mut config, plugin)?;
+    }
+    let types = plugins.iter().map(|plugin| plugin.plugin_type).collect();
+    Ok((config, types))
 }
 
 /// [`inline_slots`]'s config with the plugin `spec` identifies added.
@@ -409,7 +482,10 @@ pub(crate) fn clone_config(read_back: &ReadBack, target: Option<&ParsedDevice>) 
 }
 
 fn set_plugin_type(set: &ChipSetConfig) -> Option<PluginType> {
-    let chip_type = set.chips.first()?.chip_type.resolved();
+    plugin_type_of(set.chips.first()?.chip_type.resolved())
+}
+
+fn plugin_type_of(chip_type: ChipType) -> Option<PluginType> {
     if chip_type == ChipType::SystemPlugin {
         Some(PluginType::System)
     } else if chip_type == ChipType::UserPlugin {
@@ -447,6 +523,43 @@ pub(crate) async fn build_failure(
     version: FirmwareVersion,
     board: Board,
 ) -> Error {
+    build_with(command, config, version, board, &onerom_cli::CliFetch)
+        .await
+        .err()
+        .unwrap()
+}
+
+/// The error from `update firmware`.
+#[cfg(test)]
+pub(crate) async fn firmware_failure(
+    read_back: &ReadBack,
+    specs: &[String],
+    version: FirmwareVersion,
+) -> Error {
+    let (config, provided) = firmware_config(read_back, specs, &version, &onerom_cli::CliFetch)
+        .await
+        .unwrap();
+    let error = build_failure(Command::Update, &config, version, read_back.board).await;
+    firmware_error(error, read_back, version, &provided)
+}
+
+/// Builds `config` as `rebuild` does.
+#[cfg(test)]
+pub(crate) async fn build_with<F: LocalFetch<Error = onerom_fw::Error>>(
+    command: Command,
+    config: &Config,
+    version: FirmwareVersion,
+    board: Board,
+    fetch: &F,
+) -> Result<
+    (
+        onerom_config::fw::FirmwareProperties,
+        Vec<u8>,
+        Vec<u8>,
+        String,
+    ),
+    Error,
+> {
     let options = Options {
         verbose: false,
         log_level: onerom_cli::LogLevel::Warn,
@@ -458,7 +571,7 @@ pub(crate) async fn build_failure(
         airfrog: None,
     };
     let json = onerom_cli::update::config_json(config).unwrap();
-    let result = crate::firmware::build_rom_image(
+    crate::firmware::build_rom_image(
         &options,
         &json,
         version,
@@ -466,12 +579,12 @@ pub(crate) async fn build_failure(
         Variant::RP2350,
         onerom_app::BoardSize::M,
         false,
-        &onerom_cli::CliFetch,
+        fetch,
         |_| Ok(()),
         onerom_cli::byte_order::reporter(false),
     )
-    .await;
-    onerom_cli::update::build_error(command, board, result.err().unwrap())
+    .await
+    .map_err(|e| onerom_cli::update::build_error(command, board, e))
 }
 
 #[cfg(test)]
@@ -484,17 +597,18 @@ mod tests {
     use onerom_cli::plugin::{PluginNote, PluginVersion, ResolvedSource, check_config_plugins};
     use onerom_config::fw::{FirmwareProperties, ServeAlg};
     use onerom_config::mcu::Family;
-    use onerom_gen::{Builder, FIRMWARE_SIZE, FileData, INLINE_BASE64, SizeHandling, Transform};
-    use serde_json::json;
+    use onerom_gen::{Builder, FileData, INLINE_BASE64, SizeHandling, Transform};
 
     use super::*;
     use crate::args::save::SaveArgs;
     use crate::firmware::build_rom_image;
     use crate::save::save;
     use crate::test_board::{
-        Files, HOST_CONTROL_URL, IMAGE_2364, NoFetch, USB_URL, base_firmware, config_2364,
-        holds_in_order, image_2364, image_2364_sets, image_2364_version, image_with_plugins,
-        image_with_plugins_version, image_with_usb, published_plugin, slot_range,
+        Files, HOST_CONTROL_URL, IMAGE_2364, NoFetch, USB_URL, base_firmware, base_firmware_patch,
+        config_2364, holds, holds_in_order, image_2364, image_2364_sets, image_2364_version,
+        image_file, image_with_plugins, image_with_plugins_version, image_with_usb, inline_plugin,
+        inline_plugin_of, plugin_catalogue, published_plugin, published_plugin_for, slot_range,
+        stub_plugin,
     };
     use onerom_app::{assemble_image, published_plugins};
     use onerom_cli::update::{
@@ -503,6 +617,12 @@ mod tests {
     };
 
     const VERSION: FirmwareVersion = FirmwareVersion::new(0, 8, 0, 0);
+
+    /// Firmware before and after the flash layout and plugin API version changed
+    const VERSIONS: [FirmwareVersion; 2] = [
+        FirmwareVersion::new(0, 8, 2, 0),
+        FirmwareVersion::new(0, 9, 0, 0),
+    ];
 
     fn options() -> Options {
         Options {
@@ -566,6 +686,55 @@ mod tests {
         read_back.config.chip_sets[0].firmware_overrides =
             serde_json::from_str(r#"{ "fire": { "standby": true } }"#).unwrap();
         read_back
+    }
+
+    #[tokio::test]
+    async fn a_rom_slot_that_doesnt_fit_the_new_firmware_is_numbered_without_plugins() {
+        let [v0_8_2, v0_9_0] = VERSIONS;
+        let v0_7_3 = FirmwareVersion::new(0, 7, 3, 0);
+        let fire_24_a = async |sets: usize| {
+            image_2364_version(v0_8_2, Board::Fire24A, &vec!["single"; sets], &[]).await
+        };
+        // v0.7.3 only supports M, which holds three 27C400s.
+        let l_fire_40_a = image_file(BoardSize::L, 4).await;
+        for (image, plugin, version, expected, less) in [
+            (fire_24_a(31).await, false, v0_9_0, 30, Some("64KB")),
+            (fire_24_a(30).await, true, v0_9_0, 29, Some("64KB")),
+            (l_fire_40_a.clone(), false, v0_7_3, 3, None),
+            (l_fire_40_a, true, v0_7_3, 3, None),
+        ] {
+            let mut read_back = read_back_file(&image).await.unwrap();
+            if plugin {
+                read_back.config.insert_chip_set(0, inline_plugin(version));
+            }
+            let installed = read_back.version;
+            let e = firmware_failure(&read_back, &[], version).await;
+            assert!(
+                matches!(
+                    e,
+                    Error::RomSlotDoesNotFit { slot, installed: from, version: to }
+                        if (slot, from, to) == (expected, installed, version)
+                ),
+                "{e:?}"
+            );
+            let text = e.to_string();
+            assert!(holds(&text, &[&expected.to_string()]), "{text}");
+            match less {
+                Some(less) => {
+                    let values = [&version.to_string(), less, &installed.to_string()];
+                    assert!(holds_in_order(&text, &values), "{text}");
+                }
+                None => assert!(!holds(&text, &[&installed.to_string()]), "{text}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_other_than_a_slot_that_doesnt_fit_is_unchanged() {
+        let read_back = standby_read_back().await;
+        let version = FirmwareVersion::new(0, 7, 3, 0);
+        let e = firmware_failure(&read_back, &[], version).await;
+        assert!(matches!(e, Error::FirmwareTooOldFor { .. }), "{e:?}");
     }
 
     #[tokio::test]
@@ -668,12 +837,12 @@ mod tests {
         );
 
         let new = dir.path().join("new.bin");
-        std::fs::write(&new, base_firmware(9)).unwrap();
+        std::fs::write(&new, base_firmware(10)).unwrap();
         let new = new.to_string_lossy().into_owned();
         let e = read_source(&options(), &new, async || Vec::new())
             .await
             .unwrap_err();
-        let newer = FirmwareVersion::new(0, 9, 0, 0);
+        let newer = FirmwareVersion::new(0, 10, 0, 0);
         assert!(
             matches!(&e, Error::FirmwareTooNew { what, version } if *what == new && *version == newer),
             "{e:?}"
@@ -1093,37 +1262,42 @@ mod tests {
     /// and the image still reads back.
     #[tokio::test]
     async fn the_boot_slot_is_set_in_the_metadata_sector() {
-        let sets = ["single"; 3];
-        let image = image_2364_version(2, Board::Fire24F, &sets, &[]).await;
-        let parsed = parse_firmware(&image).await;
-        let at = (METADATA_BASE - onerom_cli::usb::FLASH_BASE) as usize;
-        for (slot, expected) in [(Some(2), Some(2)), (Some(0), Some(0)), (None, None)] {
-            let value = boot_slot_value(&parsed, slot).unwrap();
-            let mut changed = image.clone();
-            let sector = at..at + SECTOR_SIZE as usize;
-            let replaced = with_boot_slot(&image[sector.clone()], value);
-            changed[sector].copy_from_slice(&replaced);
-            let read_back = read_back_file(&changed).await.unwrap();
-            assert_eq!(read_back.config.boot_slot, expected);
+        for version in VERSIONS {
+            let sets = ["single"; 3];
+            let image = image_2364_version(version, Board::Fire24F, &sets, &[]).await;
+            let parsed = parse_firmware(&image).await;
+            let at = (metadata_address(&parsed).unwrap() - FLASH_BASE) as usize;
+            for (slot, expected) in [(Some(2), Some(2)), (Some(0), Some(0)), (None, None)] {
+                let value = boot_slot_value(&parsed, slot).unwrap();
+                let mut changed = image.clone();
+                let sector = at..at + SECTOR_SIZE as usize;
+                let replaced = with_boot_slot(&image[sector.clone()], value);
+                changed[sector].copy_from_slice(&replaced);
+                let read_back = read_back_file(&changed).await.unwrap();
+                assert_eq!(read_back.config.boot_slot, expected, "{version}");
+            }
+            let e = boot_slot_value(&parsed, Some(3)).unwrap_err();
+            assert!(matches!(e, Error::NoSlot { slot: 3, slots: 3 }), "{e:?}");
         }
-        let e = boot_slot_value(&parsed, Some(3)).unwrap_err();
-        assert!(matches!(e, Error::NoSlot { slot: 3, slots: 3 }), "{e:?}");
     }
 
     /// Plugins come ahead of the ROM slots in the metadata.
     #[tokio::test]
     async fn a_boot_slot_is_numbered_without_plugins() {
-        let image = image_with_plugins_version(2, &[USB_URL, HOST_CONTROL_URL]).await;
-        let parsed = parse_firmware(&image).await;
-        assert_eq!(boot_slot_value(&parsed, Some(0)).unwrap(), 2);
-        let e = boot_slot_value(&parsed, Some(1)).unwrap_err();
-        assert!(matches!(e, Error::NoSlot { slot: 1, slots: 1 }), "{e:?}");
+        for version in VERSIONS {
+            let image = image_with_plugins_version(version, &[USB_URL, HOST_CONTROL_URL]).await;
+            let parsed = parse_firmware(&image).await;
+            assert_eq!(boot_slot_value(&parsed, Some(0)).unwrap(), 2, "{version}");
+            let e = boot_slot_value(&parsed, Some(1)).unwrap_err();
+            assert!(matches!(e, Error::NoSlot { slot: 1, slots: 1 }), "{e:?}");
+        }
     }
 
     #[tokio::test]
     async fn a_boot_slot_needs_firmware_that_supports_it() {
+        let version = FirmwareVersion::new(0, 8, 1, 0);
         for slot in [Some(0), None] {
-            let image = image_2364_version(1, Board::Fire24F, &["single"], &[]).await;
+            let image = image_2364_version(version, Board::Fire24F, &["single"], &[]).await;
             let e = boot_slot_value(&parse_firmware(&image).await, slot).unwrap_err();
             assert!(
                 matches!(&e, Error::FirmwareTooOldFor { minimum, .. } if *minimum == MIN_BOOT_SLOT_VERSION),
@@ -1163,17 +1337,7 @@ mod tests {
     #[tokio::test]
     async fn an_untyped_user_plugin_is_added_after_the_system_plugin() {
         let (url, Files(mut served)) = published_plugin(PluginType::User, "host-control");
-        let catalogue = json!({
-            "version": 1,
-            "plugins": [
-                { "name": "usb", "type": "system_plugin", "path": "system/usb" },
-                { "name": "host-control", "type": "user_plugin", "path": "user/host-control" }
-            ]
-        });
-        served.push((
-            "https://images.onerom.org/plugins/plugins.json".to_string(),
-            catalogue.to_string().into_bytes(),
-        ));
+        served.push(plugin_catalogue());
         let mut config = config_of(&["system", "rom"]);
         add_plugin(&mut config, "host-control", &VERSION, &Files(served))
             .await
@@ -1282,25 +1446,26 @@ mod tests {
         assert!(plugin_changes(&none, &new).is_empty());
     }
 
-    /// v0.8.0's base firmware header with code that isn't in any release.
-    fn unreleased_base_firmware() -> Vec<u8> {
-        let mut firmware = base_firmware(8);
-        firmware[0x1000..0x1100].fill(0xa5);
+    /// Base firmware that fills its region and isn't a release.
+    fn unreleased_base_firmware(version: FirmwareVersion) -> Vec<u8> {
+        let mut firmware = base_firmware_patch(version.minor(), version.patch());
+        let end = firmware.len();
+        firmware[end - 0x100..].fill(0xa5);
         firmware
     }
 
     /// A fire-24-f image of two single 2364 sets built with
     /// [`unreleased_base_firmware`].
-    async fn unreleased_image() -> Vec<u8> {
+    async fn unreleased_image(version: FirmwareVersion) -> Vec<u8> {
         let json = config_2364(&["single", "single"], Path::new("rom"), &[]);
-        let mut builder = Builder::from_json(VERSION, Family::Rp2350, &json).unwrap();
+        let mut builder = Builder::from_json(version, Family::Rp2350, &json).unwrap();
         for n in 0..2 {
             builder
                 .add_file(FileData::new(n, vec![n as u8; IMAGE_2364]))
                 .unwrap();
         }
         let props = FirmwareProperties::new(
-            VERSION,
+            version,
             Board::Fire24F,
             Variant::RP2350,
             ServeAlg::Default,
@@ -1308,7 +1473,7 @@ mod tests {
         )
         .unwrap();
         let (metadata, roms) = builder.build(props).unwrap();
-        assemble_image(&props, unreleased_base_firmware(), metadata, roms)
+        assemble_image(&props, unreleased_base_firmware(version), metadata, roms)
             .await
             .unwrap()
             .image
@@ -1318,7 +1483,13 @@ mod tests {
     /// a release.
     #[tokio::test]
     async fn a_slot_is_updated_with_the_one_roms_base_firmware() {
-        let image = unreleased_image().await;
+        for version in VERSIONS {
+            slot_is_updated_with_the_base_firmware(version).await;
+        }
+    }
+
+    async fn slot_is_updated_with_the_base_firmware(version: FirmwareVersion) {
+        let image = unreleased_image(version).await;
         let read_back = read_back_file(&image).await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let kernal = dir.path().join("kernal.bin");
@@ -1336,6 +1507,7 @@ mod tests {
         let (checked, _) = build_image(
             &options(),
             Command::Update,
+            &read_back,
             &config,
             read_back.board,
             reused_firmware(&read_back),
@@ -1346,7 +1518,7 @@ mod tests {
         .await
         .unwrap();
         assert!(checked.problems.is_empty(), "{:?}", checked.problems);
-        assert!(checked.image[..FIRMWARE_SIZE] == image[..FIRMWARE_SIZE]);
+        assert!(same_firmware(&checked.image, &image, version));
         let after = read_back_file(&checked.image).await.unwrap();
         assert_eq!(rom(&after, 0, 0), [0; IMAGE_2364]);
         assert_eq!(rom(&after, 1, 0), [0x5a; IMAGE_2364]);
@@ -1356,7 +1528,13 @@ mod tests {
     /// board.
     #[tokio::test]
     async fn a_clone_from_a_file_uses_its_base_firmware() {
-        let image = unreleased_image().await;
+        for version in VERSIONS {
+            clone_uses_the_files_base_firmware(version).await;
+        }
+    }
+
+    async fn clone_uses_the_files_base_firmware(version: FirmwareVersion) {
+        let image = unreleased_image(version).await;
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.bin");
         std::fs::write(&source, &image).unwrap();
@@ -1369,6 +1547,7 @@ mod tests {
         let (checked, _) = build_image(
             &options(),
             Command::Clone,
+            &read_back,
             &clone_config(&read_back, None),
             Board::Fire24E,
             reused_firmware(&read_back),
@@ -1379,10 +1558,53 @@ mod tests {
         .await
         .unwrap();
         assert!(checked.problems.is_empty(), "{:?}", checked.problems);
-        assert!(checked.image[..FIRMWARE_SIZE] == image[..FIRMWARE_SIZE]);
+        assert!(same_firmware(&checked.image, &image, version));
         let after = read_back_file(&checked.image).await.unwrap();
         assert_eq!(after.board, Board::Fire24E);
         assert_eq!(rom(&after, 1, 0), [1; IMAGE_2364]);
+    }
+
+    fn same_firmware(a: &[u8], b: &[u8], version: FirmwareVersion) -> bool {
+        let region = 0..FlashRegions::new(version).firmware.len();
+        a[region.clone()] == b[region]
+    }
+
+    #[tokio::test]
+    async fn only_an_update_keeps_the_reserved_region() {
+        let [old, new] = VERSIONS;
+        let region = FlashRegions::new(new).reserved.unwrap();
+        let region = region.start as usize..region.end as usize;
+        // Older firmware uses these addresses for the system plugin
+        for (command, from, kept) in [
+            (Command::Update, new, true),
+            (Command::Update, old, false),
+            (Command::Clone, new, false),
+        ] {
+            let mut image = image_with_plugins_version(from, &["blink.bin"]).await;
+            image[region.clone()].fill(0xa5);
+            let read_back = read_back_file(&image).await.unwrap();
+            // v0.9.0 doesn't support the older firmware's plugin.
+            let mut config = inline_slots(&read_back);
+            config.chip_sets.remove(0);
+            let (checked, _) = build_image(
+                &options(),
+                command,
+                &read_back,
+                &config,
+                read_back.board,
+                (base_firmware(9), new),
+                BoardSize::M,
+                false,
+                reporter(false),
+            )
+            .await
+            .unwrap();
+            let value = if kept { 0xa5 } else { 0xff };
+            assert!(
+                checked.image[region.clone()].iter().all(|&b| b == value),
+                "{command:?} from {from}"
+            );
+        }
     }
 
     async fn same_slot(before: &[u8], after: &[u8], slot: usize) -> bool {
@@ -1425,16 +1647,15 @@ mod tests {
     async fn a_plugin_update_keeps_the_other_plugins_slot() {
         let image = image_with_plugins(&[USB_URL, HOST_CONTROL_URL]).await;
         let read_back = read_back_file(&image).await.unwrap();
-        for (replaced, kept, plugin_type) in [(0, 1, "system"), (1, 0, "user")] {
-            let stub = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("../../images/test/stub-{plugin_type}-plugin.bin"))
-                .to_string_lossy()
-                .into_owned();
-            let bin = std::fs::read(&stub).unwrap();
-            let served = Files(vec![(stub.clone(), bin.clone())]);
+        let dir = tempfile::tempdir().unwrap();
+        for (replaced, kept, plugin_type) in [(0, 1, PluginType::System), (1, 0, PluginType::User)]
+        {
+            let bin = stub_plugin(plugin_type, VERSION);
+            let stub = dir.path().join(format!("{plugin_type}.bin"));
+            std::fs::write(&stub, &bin).unwrap();
 
-            let spec = format!("file={stub}");
-            let config = plugin_config(&read_back, &spec, &VERSION, &served)
+            let spec = format!("file={}", stub.display());
+            let config = plugin_config(&read_back, &spec, &VERSION, &onerom_cli::CliFetch)
                 .await
                 .unwrap();
             let after = rebuilt_image(config).await;
@@ -1454,30 +1675,293 @@ mod tests {
 
         let image = image_with_plugins(&[USB_URL, "blink.bin"]).await;
         let read_back = read_back_file(&image).await.unwrap();
-        let (url, Files(mut served)) = published_plugin(PluginType::System, "usb");
-        let catalogue = json!({
-            "version": 1,
-            "plugins": [{ "name": "usb", "type": "system_plugin", "path": "system/usb" }]
-        });
-        served.push((
-            "https://images.onerom.org/plugins/plugins.json".to_string(),
-            catalogue.to_string().into_bytes(),
-        ));
+        for new in VERSIONS {
+            let (url, Files(mut served)) = published_plugin_for(PluginType::System, "usb", new);
+            served.push(plugin_catalogue());
 
+            let json = config_json(&inline_files(&read_back)).unwrap();
+            let mut builder = Builder::from_json(new, Family::Rp2350, &json).unwrap();
+            onerom_cli::plugin::resolve_config_plugins(&mut builder, &new, &Files(served))
+                .await
+                .unwrap();
+
+            let file = |set: usize| builder.config().chip_sets[set].chips[0].file.clone();
+            assert_eq!(file(0), url, "{new}");
+            let blink = BASE64
+                .decode(file(1).strip_prefix("base64:").unwrap())
+                .unwrap();
+            assert!(blink == image[slot_range(&image, 1).await], "{new}");
+        }
+    }
+
+    /// Updates a One ROM with the plugins `sources` to v0.9.0. usb has a release
+    /// for v0.9.0 and host-control doesn't.
+    async fn update_to_0_9_0(sources: &[&str]) -> Result<(), Error> {
+        let [old, new] = VERSIONS;
+        let image = image_with_plugins_version(old, sources).await;
+        let read_back = read_back_file(&image).await.unwrap();
+        let (_, Files(mut served)) = published_plugin_for(PluginType::System, "usb", new);
+        served.extend(published_plugin(PluginType::User, "host-control").1.0);
+        served.push(plugin_catalogue());
         // `cmd_firmware` builds from `inline_files`'s config.
-        let json = config_json(&inline_files(&read_back)).unwrap();
-        let new = FirmwareVersion::new(0, 8, 1, 0);
+        let config = inline_files(&read_back);
+        build_with(
+            Command::Update,
+            &config,
+            new,
+            read_back.board,
+            &Files(served),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn a_firmware_update_needs_every_plugin_to_support_the_firmware() {
+        let e = update_to_0_9_0(&[USB_URL, HOST_CONTROL_URL])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &e,
+                Error::PluginIncompatibleNewer { name, from, newest_compatible: None, .. }
+                    if name == "host-control" && *from == VERSIONS[1]
+            ),
+            "{e:?}"
+        );
+
+        // An unpublished plugin
+        let e = update_to_0_9_0(&["blink.bin"]).await.unwrap_err();
+        assert!(
+            matches!(
+                &e,
+                Error::Build(onerom_fw::Error::Build {
+                    error: onerom_gen::Error::PluginForOtherFirmware { image_file, .. }
+                }) if image_file == "blink.bin"
+            ),
+            "{e:?}"
+        );
+    }
+
+    /// Quotes the line as it's all that the error adds.
+    #[tokio::test]
+    async fn a_one_rom_plugin_for_other_firmware_suggests_plugin() {
+        const LINE: &str = "\n  Use --plugin to provide a version built for this firmware.";
+        let [old, new] = VERSIONS;
+        let dir = tempfile::tempdir().unwrap();
+        let failure = async |bin: &[u8], specs: &[String]| {
+            let mut read_back = read_back().await;
+            read_back
+                .config
+                .insert_chip_set(0, inline_plugin_of(PluginType::System, bin));
+            firmware_failure(&read_back, specs, new).await
+        };
+        let old_api = stub_plugin(PluginType::System, old);
+        let mut later = stub_plugin(PluginType::System, new);
+        // Minimum firmware version 0.9.1
+        later[24..30].copy_from_slice(&[0, 0, 9, 0, 1, 0]);
+        let user = plugin_file(dir.path(), "user.bin", PluginType::User, new).0;
+
+        for (bin, specs) in [
+            (&old_api, &[][..]),
+            (&later, &[][..]),
+            (&old_api, std::slice::from_ref(&user)),
+        ] {
+            let e = failure(bin, specs).await;
+            assert!(
+                matches!(e, Error::InstalledPluginForOtherFirmware(_)),
+                "{e:?}"
+            );
+            assert!(e.to_string().ends_with(LINE), "{e}");
+        }
+
+        // The plugin from `--plugin` fails
+        let mine = plugin_file(dir.path(), "mine.bin", PluginType::System, old).0;
+        let e = failure(&old_api, &[mine]).await;
+        assert!(!e.to_string().contains(LINE), "{e}");
+
+        // An invalid image
+        let mut magic = stub_plugin(PluginType::System, new);
+        magic[0] = 0;
+        for bin in [&magic[..], &magic[..128]] {
+            let e = failure(bin, &[]).await;
+            assert!(
+                matches!(
+                    e,
+                    Error::Build(onerom_fw::Error::Build {
+                        error: onerom_gen::Error::InvalidPluginImage { .. }
+                    })
+                ),
+                "{e:?}"
+            );
+        }
+
+        // A published plugin
+        let e = update_to_0_9_0(&[USB_URL, HOST_CONTROL_URL])
+            .await
+            .unwrap_err();
+        let e = firmware_error(e, &read_back().await, new, &[]);
+        assert!(matches!(e, Error::PluginIncompatibleNewer { .. }), "{e:?}");
+
+        // Other commands don't add the line
+        let mut config = inline_files(&read_back().await);
+        config.insert_chip_set(0, inline_plugin_of(PluginType::System, &old_api));
+        let e = build_failure(Command::Update, &config, new, Board::Fire24F).await;
+        assert!(!e.to_string().contains(LINE), "{e}");
+    }
+
+    /// Writes a stub plugin for firmware `version` to a file. Returns its
+    /// `--plugin` value and contents.
+    fn plugin_file(
+        dir: &Path,
+        name: &str,
+        plugin_type: PluginType,
+        version: FirmwareVersion,
+    ) -> (String, Vec<u8>) {
+        let bin = stub_plugin(plugin_type, version);
+        let path = dir.join(name);
+        std::fs::write(&path, &bin).unwrap();
+        (format!("file={}", path.display()), bin)
+    }
+
+    /// Builds `config` for a fire-24-f with firmware v0.9.0.
+    async fn built_for_0_9_0<F: LocalFetch<Error = onerom_fw::Error>>(
+        config: &Config,
+        fetch: &F,
+    ) -> Vec<u8> {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+
+        let [_, new] = VERSIONS;
+        let json = config_json(config).unwrap();
         let mut builder = Builder::from_json(new, Family::Rp2350, &json).unwrap();
-        onerom_cli::plugin::resolve_config_plugins(&mut builder, &new, &Files(served))
+        onerom_cli::plugin::resolve_config_plugins(&mut builder, &new, fetch)
             .await
             .unwrap();
+        for spec in builder.file_specs() {
+            let data = match spec.source.strip_prefix(INLINE_BASE64) {
+                Some(data) => BASE64.decode(data).unwrap(),
+                None => fetch.fetch(&spec.source).await.unwrap(),
+            };
+            builder.add_file(FileData::new(spec.id, data)).unwrap();
+        }
+        let props = FirmwareProperties::new(
+            new,
+            Board::Fire24F,
+            Variant::RP2350,
+            ServeAlg::Default,
+            false,
+        )
+        .unwrap();
+        let (metadata, roms) = builder.build(props).unwrap();
+        assemble_image(&props, base_firmware(9), metadata, roms)
+            .await
+            .unwrap()
+            .image
+    }
 
-        let file = |set: usize| builder.config().chip_sets[set].chips[0].file.clone();
-        assert_eq!(file(0), url);
-        let blink = BASE64
-            .decode(file(1).strip_prefix("base64:").unwrap())
+    #[tokio::test]
+    async fn a_plugin_option_replaces_the_one_of_its_type() {
+        let [old, new] = VERSIONS;
+        let image = image_with_plugins_version(old, &[USB_URL, "blink.bin"]).await;
+        let read_back = read_back_file(&image).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (spec, mine) = plugin_file(dir.path(), "mine.bin", PluginType::User, new);
+        let (url, Files(mut served)) = published_plugin_for(PluginType::System, "usb", new);
+        let usb = served.iter().find(|(at, _)| *at == url).unwrap().1.clone();
+        served.push(plugin_catalogue());
+        served.push((spec["file=".len()..].to_string(), mine.clone()));
+        let served = Files(served);
+
+        let (config, _) = firmware_config(&read_back, &[spec], &new, &served)
+            .await
             .unwrap();
-        assert!(blink == image[slot_range(&image, 1).await]);
+        assert_eq!(plugin_count(&config), 2);
+        let after = built_for_0_9_0(&config, &served).await;
+
+        for (slot, bin) in [(0, usb), (1, mine)] {
+            assert!(
+                after[slot_range(&after, slot).await].starts_with(&bin),
+                "{slot}"
+            );
+        }
+        let after = read_back_file(&after).await.unwrap();
+        assert_eq!(rom(&after, 0, 0), rom(&read_back, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_firmware_update_adds_both_plugins_and_keeps_the_rom_slots() {
+        let [old, new] = VERSIONS;
+        let sets = ["single", "single", "banked"];
+        let image = image_2364_version(old, Board::Fire24F, &sets, &[]).await;
+        let mut read_back = read_back_file(&image).await.unwrap();
+        // The second ROM slot
+        read_back.config.boot_slot = Some(1);
+        let dir = tempfile::tempdir().unwrap();
+        let (system, system_bin) = plugin_file(dir.path(), "system.bin", PluginType::System, new);
+        let (user, user_bin) = plugin_file(dir.path(), "user.bin", PluginType::User, new);
+
+        for specs in [[system.clone(), user.clone()], [user, system]] {
+            let (config, _) = firmware_config(&read_back, &specs, &new, &onerom_cli::CliFetch)
+                .await
+                .unwrap();
+            let after = built_for_0_9_0(&config, &onerom_cli::CliFetch).await;
+
+            for (slot, bin) in [(0, &system_bin), (1, &user_bin)] {
+                assert!(
+                    after[slot_range(&after, slot).await].starts_with(bin),
+                    "{slot}"
+                );
+            }
+            let after = read_back_file(&after).await.unwrap();
+            for (slot, chip) in [(0, 0), (1, 0), (2, 0), (2, 1)] {
+                assert_eq!(rom(&after, slot, chip), rom(&read_back, slot, chip));
+            }
+            // Includes the two plugins
+            assert_eq!(after.config.boot_slot, Some(3));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_firmware_update_takes_one_plugin_of_each_type() {
+        let [_, new] = VERSIONS;
+        let read_back = read_back().await;
+        let dir = tempfile::tempdir().unwrap();
+        for plugin_type in [PluginType::System, PluginType::User] {
+            let specs =
+                ["a.bin", "b.bin"].map(|name| plugin_file(dir.path(), name, plugin_type, new).0);
+            let e = firmware_config(&read_back, &specs, &new, &onerom_cli::CliFetch)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(e, Error::DuplicatePlugin(t) if t == plugin_type),
+                "{e:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rom_slot_that_doesnt_fit_is_numbered_without_added_plugins() {
+        let [old, new] = VERSIONS;
+        // A fire-24-a has space for 28 2364s and two plugins with v0.9.0
+        let image = image_2364_version(old, Board::Fire24A, &["single"; 29], &[]).await;
+        let read_back = read_back_file(&image).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (system, _) = plugin_file(dir.path(), "system.bin", PluginType::System, new);
+        let (user, _) = plugin_file(dir.path(), "user.bin", PluginType::User, new);
+
+        let specs = [system, user];
+        let (config, _) = firmware_config(&read_back, &specs, &new, &onerom_cli::CliFetch)
+            .await
+            .unwrap();
+        let e = build_failure(Command::Update, &config, new, read_back.board).await;
+        assert!(matches!(e, Error::SlotDoesNotFit { slot: 28, .. }), "{e:?}");
+        let provided = [PluginType::System, PluginType::User];
+        let e = firmware_error(e, &read_back, new, &provided);
+        assert!(
+            matches!(e, Error::RomSlotDoesNotFit { slot: 28, .. }),
+            "{e:?}"
+        );
     }
 
     /// A reused published plugin's slot is official, so it doesn't produce a

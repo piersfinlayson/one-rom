@@ -1,44 +1,94 @@
 // tests/flash_layout.rs
 //
-// Tests that the regions of the flash chip on chip select 0 don't overlap, and
-// that MIN_FLASH_CS0_SIZE is the smallest chip holding them all. Tests that
-// FLASH_LAYOUTS has one layout for each board size, with a first chip at least
-// MIN_FLASH_CS0_SIZE and the total flash of its board size, and that a layout's
-// board size comes from its total flash.
+// Tests FlashRegions, MIN_FLASH_CS0_SIZE and FLASH_LAYOUTS.
 //
 // Copyright (C) 2026 Piers Finlayson <piers@piers.rocks>
 // MIT License
 
+use std::ops::Range;
+
+use onerom_config::fw::FirmwareVersion;
 use onerom_config::hw::BoardSize;
 use onerom_metadata::otp::{FLASH_LAYOUTS, FlashLayout, flash_size_bytes};
 use onerom_metadata::{
-    FIRMWARE_OFFSET, FIRMWARE_SIZE, METADATA_OFFSET, METADATA_SIZE, MIN_FLASH_CS0_SIZE,
-    OneromFlashSize, SYSTEM_PLUGIN_OFFSET, SYSTEM_PLUGIN_SIZE, TOTAL_FLASH_SIZE_L,
-    TOTAL_FLASH_SIZE_M, USER_PLUGIN_OFFSET, USER_PLUGIN_SIZE,
+    FIRMWARE_OFFSET, FIRMWARE_SIZE, FIRMWARE_SIZE_0_9_0, FlashRegions, METADATA_OFFSET,
+    METADATA_OFFSET_0_9_0, METADATA_SIZE, METADATA_SIZE_0_9_0, MIN_FLASH_CS0_SIZE, OneromFlashSize,
+    RESERVED_OFFSET_0_9_0, RESERVED_SIZE_0_9_0, SYSTEM_PLUGIN_OFFSET, SYSTEM_PLUGIN_OFFSET_ORA_V2,
+    SYSTEM_PLUGIN_SIZE, TOTAL_FLASH_SIZE_L, TOTAL_FLASH_SIZE_M, USER_PLUGIN_OFFSET,
+    USER_PLUGIN_OFFSET_ORA_V2, USER_PLUGIN_SIZE,
 };
 
-/// Every region, as its name, its offset from the start of flash and its size
-/// in bytes.
-const REGIONS: [(&str, usize, usize); 4] = [
-    ("firmware", FIRMWARE_OFFSET as usize, FIRMWARE_SIZE),
-    ("metadata", METADATA_OFFSET as usize, METADATA_SIZE),
-    (
-        "system plugin",
-        SYSTEM_PLUGIN_OFFSET as usize,
-        SYSTEM_PLUGIN_SIZE,
-    ),
-    ("user plugin", USER_PLUGIN_OFFSET as usize, USER_PLUGIN_SIZE),
+const BEFORE_0_9_0: [FirmwareVersion; 3] = [
+    FirmwareVersion::new(0, 6, 6, 0),
+    FirmwareVersion::new(0, 6, 7, 0),
+    FirmwareVersion::new(0, 8, 999, 0),
 ];
 
+const FROM_0_9_0: [FirmwareVersion; 2] = [
+    FirmwareVersion::new(0, 9, 0, 0),
+    FirmwareVersion::new(1, 0, 0, 0),
+];
+
+fn region(offset: u32, size: usize) -> Range<u32> {
+    offset..offset + size as u32
+}
+
+/// Each region's name and flash offsets, including the plugins.
+fn regions(firmware: FirmwareVersion) -> Vec<(&'static str, Range<u32>)> {
+    let flash = FlashRegions::new(firmware);
+    let user_plugin = match flash.reserved {
+        None => USER_PLUGIN_OFFSET,
+        Some(_) => USER_PLUGIN_OFFSET_ORA_V2,
+    };
+    let mut regions = vec![("firmware", flash.firmware), ("metadata", flash.metadata)];
+    regions.extend(flash.reserved.map(|reserved| ("reserved", reserved)));
+    regions.push((
+        "system plugin",
+        region(flash.slots_start, SYSTEM_PLUGIN_SIZE),
+    ));
+    regions.push(("user plugin", region(user_plugin, USER_PLUGIN_SIZE)));
+    regions
+}
+
 #[test]
-fn no_two_regions_overlap() {
-    for (i, (a, a_start, a_size)) in REGIONS.iter().enumerate() {
-        for (b, b_start, b_size) in &REGIONS[i + 1..] {
-            assert!(
-                a_start + a_size <= *b_start || b_start + b_size <= *a_start,
-                "the {a} region ({a_size:#x} bytes at {a_start:#x}) overlaps the {b} region \
-                 ({b_size:#x} bytes at {b_start:#x})"
-            );
+fn the_regions_before_v0_9_0() {
+    for firmware in BEFORE_0_9_0 {
+        let regions = FlashRegions::new(firmware);
+        assert_eq!(regions.firmware, region(FIRMWARE_OFFSET, FIRMWARE_SIZE));
+        assert_eq!(regions.metadata, region(METADATA_OFFSET, METADATA_SIZE));
+        assert_eq!(regions.reserved, None, "{firmware}");
+        assert_eq!(regions.slots_start, SYSTEM_PLUGIN_OFFSET, "{firmware}");
+    }
+}
+
+#[test]
+fn the_regions_from_v0_9_0() {
+    for firmware in FROM_0_9_0 {
+        let regions = FlashRegions::new(firmware);
+        assert_eq!(
+            regions.firmware,
+            region(FIRMWARE_OFFSET, FIRMWARE_SIZE_0_9_0)
+        );
+        assert_eq!(
+            regions.metadata,
+            region(METADATA_OFFSET_0_9_0, METADATA_SIZE_0_9_0)
+        );
+        assert_eq!(
+            regions.reserved,
+            Some(region(RESERVED_OFFSET_0_9_0, RESERVED_SIZE_0_9_0))
+        );
+        assert_eq!(regions.slots_start, SYSTEM_PLUGIN_OFFSET_ORA_V2);
+    }
+}
+
+#[test]
+fn the_regions_follow_each_other_from_the_start_of_flash() {
+    for firmware in BEFORE_0_9_0.into_iter().chain(FROM_0_9_0) {
+        let mut end = 0;
+        for (name, region) in regions(firmware) {
+            assert_eq!(region.start, end, "{firmware}'s {name} region");
+            assert!(region.end > region.start, "{firmware}'s {name} region");
+            end = region.end;
         }
     }
 }
@@ -47,16 +97,15 @@ fn no_two_regions_overlap() {
 /// the first power of two at or above the end of the last region.
 #[test]
 fn min_flash_cs0_size_is_the_smallest_chip_holding_every_region() {
-    let end = REGIONS
-        .iter()
-        .map(|(_, start, size)| start + size)
-        .max()
-        .expect("there is at least one region");
-    assert_eq!(
-        MIN_FLASH_CS0_SIZE,
-        end.next_power_of_two(),
-        "the regions end at {end:#x}"
-    );
+    for firmware in BEFORE_0_9_0.into_iter().chain(FROM_0_9_0) {
+        let (_, last) = regions(firmware).pop().expect("there is a last region");
+        assert_eq!(
+            MIN_FLASH_CS0_SIZE,
+            (last.end as usize).next_power_of_two(),
+            "{firmware}'s regions end at {:#x}",
+            last.end
+        );
+    }
 }
 
 #[test]

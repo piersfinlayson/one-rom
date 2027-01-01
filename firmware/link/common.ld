@@ -6,7 +6,7 @@
 /* */
 /* MEMORY */
 /* { */
-/*     FLASH (rx) : ORIGIN = FLASH_CS0_BASE_ADDR, LENGTH = FIRMWARE_SIZE */
+/*     FLASH (rx) : ORIGIN = FLASH_CS0_BASE_ADDR, LENGTH = FIRMWARE_SIZE_0_9_0 */
 /*     RAM (xrw)  : ORIGIN = 0x20000000, LENGTH = 520K */
 /* } */
 /*  */
@@ -82,17 +82,10 @@ SECTIONS
     /* BSS section - RAM to be zeroed on startup */
     INCLUDE "ram_bss.ld"
 
-    ASSERT(. <= 0x20081000, "Error: RAM data/bss overlaps system plugin data region")
+    ASSERT(. <= SYSTEM_PLUGIN_RAM_BASE_ADDR_ORA_V2, "Error: RAM data/bss overlaps the system plugin's RAM")
 
-    /* No stack section is reserved here.  The stacks are not placed by the */
-    /* linker: both cores' stacks are measured down from _estack at the top */
-    /* of RAM, by paint_stack_core0()/paint_stack_core1() in plugin.c, using */
-    /* the _Min_Stack_Size symbol from common_vars.ld.  The ASSERT above is */
-    /* what guarantees room for them, by keeping bss below the plugin data */
-    /* region.  A ._user_heap_stack section used to sit here, reserving */
-    /* _Min_Stack_Size of location counter immediately after bss - nowhere */
-    /* near where the stacks actually live, defining no symbols, and a */
-    /* strictly weaker check than the ASSERT.  There is no heap: libc, libm */
+    /* Core 1's stack is at the top of the system plugin's RAM.  Core 0's is */
+    /* at the top of the user plugin's RAM.  There isn't a heap as libc, libm */
     /* and libgcc are discarded below. */
 
     /* Remove information from standard libraries */
@@ -109,20 +102,16 @@ _end = ORIGIN(RAM) + _ram_size;
 
 _onerom_runtime_info_location = _end - 8192;
 
-/* Set initial stack pointer to end of RAM, except for reserved space */
+/* Core 0's initial stack pointer */
 _estack = _end;
 
-/* Limit bss.  Almost all of it is the RTT log region: the 3584 byte up */
-/* buffer, the 16 byte down buffer and the 168 byte control block, declared */
-/* in src/rtt.c.  Reduce ONEROM_RTT_UP_BUFFER_SIZE there to reduce it. */
-/* */
-/* 3840 is the space between the start of bss and the system plugin data */
-/* region at 0x20081000, matching the overlap ASSERT after ram_bss.ld above. */
-/* The previous limit of 4284 was above that boundary, so it could never */
-/* fire before the overlap check did. */
-ASSERT(_bss_size <= 3840, "Error: BSS section too large")
+ASSERT(_estack == USER_PLUGIN_RAM_BASE_ADDR_ORA_V2 + USER_PLUGIN_RAM_SIZE_ORA_V2,
+    "Error: The user plugin's RAM must end at the top of RAM")
 
-/* That leaves < 4K for stack, for both processors */
+/* bss must fit below the system plugin's RAM.  To free some, reduce */
+/* ONEROM_RTT_UP_BUFFER_SIZE in src/rtt.c. */
+ASSERT(_bss_size <= SYSTEM_PLUGIN_RAM_BASE_ADDR_ORA_V2 - _sbss,
+    "Error: BSS section too large")
 
 /* Check data is zero */
 ASSERT(SIZEOF(.data) == 0, 
@@ -135,5 +124,5 @@ ASSERT(SIZEOF(.onerom_runtime_info) <= _Onerom_Runtime_Info_Size,
 /* The FLASH region doesn't cover the runtime info's load copy, which AT() */
 /* places after the flash sections.  This checks the whole image, that copy */
 /* included, fits the firmware region. */
-ASSERT(_flash_firmware_end <= ORIGIN(FLASH) + FIRMWARE_SIZE,
+ASSERT(_flash_firmware_end <= ORIGIN(FLASH) + FIRMWARE_SIZE_0_9_0,
     "Error: Firmware exceeds its flash region")

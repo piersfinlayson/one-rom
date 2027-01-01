@@ -17,6 +17,7 @@ iced = { workspace = true, features = ["canvas", "tokio", "advanced"] }
 studiov2-shared = { workspace = true }
 onerom-config = { path = "../../../rust/config" }
 onerom-gen = { path = "../../../rust/gen" }
+onerom-metadata = { path = "../../../rust/metadata" }
 rfd = "0.15"
 serde_json = "1"
 thiserror = { workspace = true }

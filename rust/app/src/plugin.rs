@@ -55,6 +55,7 @@ use onerom_gen::{
 };
 use onerom_metadata::{
     PLUGIN_HEADER_PLUGIN_TYPE_OFFSET, PLUGIN_MAGIC, SYSTEM_PLUGIN_SIZE, USER_PLUGIN_SIZE,
+    plugin_api_first_firmware,
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +67,8 @@ const PLUGIN_TYPE_SYSTEM: &str = "system_plugin";
 
 /// Canonical plugin-type string for user plugins, as used in JSON configs.
 const PLUGIN_TYPE_USER: &str = "user_plugin";
+
+const FIRMWARE_RELEASES_URL: &str = "https://images.onerom.org/releases.json";
 
 /// Recognised `key=value` options in a named plugin specification.
 const PLUGIN_SPEC_KEYS: &[&str] = &["version"];
@@ -432,6 +435,18 @@ pub(crate) struct ReleaseWire {
     pub incompatible_from: Option<FirmwareVersion>,
 }
 
+/// Wire form of the firmware release list (`releases.json`).
+#[derive(Debug, Clone, Deserialize)]
+struct FirmwareReleasesWire {
+    releases: Vec<FirmwareReleaseWire>,
+}
+
+/// Wire form of a firmware release.
+#[derive(Debug, Clone, Deserialize)]
+struct FirmwareReleaseWire {
+    version: String,
+}
+
 fn deserialize_fw_version<'de, D>(d: D) -> Result<FirmwareVersion, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -496,6 +511,7 @@ impl Release {
     /// Whether this release is compatible with the given firmware version.
     ///
     /// The compatibility window is half-open: `[min_fw_version, incompatible_from)`.
+    /// The firmware must also support the release's `api_version`.
     /// This is the per-release predicate behind [`compatible_releases`] and
     /// [`newest_compatible`], exposed for callers that need to test a single
     /// release (for example, to flag incompatible ones in a listing).
@@ -983,20 +999,30 @@ pub struct PluginVerification {
 
 /// Why a release is incompatible with a given firmware version.
 enum FwIncompat {
-    /// Firmware predates the release's minimum supported firmware.
-    TooOld,
+    /// Firmware is older than the release supports. Contains the first version it
+    /// supports.
+    TooOld(FirmwareVersion),
     /// Firmware is at or beyond the release's upper bound; carries that bound.
     TooNew(FirmwareVersion),
+    /// The release's plugin API version is newer than this build supports.
+    UnknownApiVersion,
 }
 
 /// Return why `release` is incompatible with `fw`, or `None` if compatible.
 ///
-/// The compatibility window is half-open: `[min_fw_version, incompatible_from)`.
+/// The firmware must be in `[min_fw_version, incompatible_from)` and support the
+/// release's plugin API version.
 fn release_incompat(release: &Release, fw: &FirmwareVersion) -> Option<FwIncompat> {
-    if fw < &release.min_fw_version {
-        Some(FwIncompat::TooOld)
-    } else if let Some(from) = release.incompatible_from
-        && fw >= &from
+    let Some(first_api) = plugin_api_first_firmware(release.api_version) else {
+        return Some(FwIncompat::UnknownApiVersion);
+    };
+    let first = first_api.max(release.min_fw_version);
+    let next_api = plugin_api_first_firmware(release.api_version.saturating_add(1));
+    let from = release.incompatible_from.into_iter().chain(next_api).min();
+    if *fw < first {
+        Some(FwIncompat::TooOld(first))
+    } else if let Some(from) = from
+        && *fw >= from
     {
         Some(FwIncompat::TooNew(from))
     } else {
@@ -1059,10 +1085,10 @@ fn incompat_error(
     });
 
     match reason {
-        FwIncompat::TooOld => PluginError::Incompatible {
+        FwIncompat::TooOld(min_fw) => PluginError::Incompatible {
             name: plugin.name.clone(),
             version: release.version,
-            min_fw: release.min_fw_version,
+            min_fw,
             fw: *fw,
             newest_compatible,
         },
@@ -1072,8 +1098,48 @@ fn incompat_error(
             from,
             fw: *fw,
             newest_compatible,
+            last_firmware: None,
+        },
+        FwIncompat::UnknownApiVersion => PluginError::UnknownApiVersion {
+            name: plugin.name.clone(),
+            version: release.version,
+            api_version: release.api_version,
         },
     }
+}
+
+/// Adds the last firmware version `plugin` supports to an [`incompat_error`], if
+/// no release supports the selected firmware.
+async fn with_last_firmware<F: LocalFetch>(
+    mut error: PluginError,
+    plugin: &Plugin,
+    fetch: &F,
+) -> PluginError {
+    if let PluginError::IncompatibleNewer {
+        fw,
+        newest_compatible: None,
+        last_firmware,
+        ..
+    } = &mut error
+    {
+        *last_firmware = last_supported_firmware(plugin, fw, fetch).await;
+    }
+    error
+}
+
+/// The last firmware version before `fw` that `plugin` supports. `None` if there
+/// isn't one or the firmware releases couldn't be fetched.
+async fn last_supported_firmware<F: LocalFetch>(
+    plugin: &Plugin,
+    fw: &FirmwareVersion,
+    fetch: &F,
+) -> Option<FirmwareVersion> {
+    let wire: FirmwareReleasesWire = fetch_json(FIRMWARE_RELEASES_URL, fetch).await.ok()?;
+    wire.releases
+        .iter()
+        .filter_map(|release| FirmwareVersion::try_from_str(&release.version).ok())
+        .filter(|version| version < fw && newest_compatible(plugin, version).is_some())
+        .max()
 }
 
 // ------------------------------------------------------------
@@ -1355,7 +1421,10 @@ async fn resolve_named<F: LocalFetch>(
     // Select the release: an explicit pin is a hard requirement (an
     // incompatible pin is an error, never a silent substitution); an unpinned
     // spec takes the newest compatible release.
-    let release = select_release(&plugin, name, pinned, fw)?;
+    let release = match select_release(&plugin, name, pinned, fw) {
+        Ok(release) => release,
+        Err(e) => return Err(with_last_firmware(e, &plugin, fetch).await.into()),
+    };
     let url = plugin.binary_url(release);
 
     // Fetch and verify the binary.
@@ -1640,7 +1709,8 @@ pub async fn check_config_plugins<F: LocalFetch>(
 
         // The check this whole function exists for.
         if let Some(reason) = release_incompat(release, fw) {
-            return Err(incompat_error(&plugin, release, reason, fw));
+            let error = incompat_error(&plugin, release, reason, fw);
+            return Err(with_last_firmware(error, &plugin, fetch).await);
         }
 
         // A plugin whose image has not been loaded cannot be verified, but its
@@ -1920,25 +1990,68 @@ mod tests {
 
     #[test]
     fn compatibility_window_is_half_open() {
-        // Window [0.6.0, 0.8.0): 0.6.0 in, 0.8.0 out.
-        let r = release(pv(1, 0, 0), fw(0, 6, 0), Some(fw(0, 8, 0)), "aa");
+        // Window [0.7.0, 0.8.0): 0.7.0 in, 0.8.0 out.
+        let r = release(pv(1, 0, 0), fw(0, 7, 0), Some(fw(0, 8, 0)), "aa");
 
         // Too old.
-        assert!(release_incompat(&r, &fw(0, 5, 9)).is_some());
+        assert!(release_incompat(&r, &fw(0, 6, 9)).is_some());
         // Lower bound inclusive.
-        assert!(release_incompat(&r, &fw(0, 6, 0)).is_none());
-        // Inside.
         assert!(release_incompat(&r, &fw(0, 7, 0)).is_none());
+        assert!(release_incompat(&r, &fw(0, 7, 1)).is_none());
         // Upper bound exclusive.
         assert!(release_incompat(&r, &fw(0, 8, 0)).is_some());
         // Beyond.
-        assert!(release_incompat(&r, &fw(0, 9, 0)).is_some());
+        assert!(release_incompat(&r, &fw(0, 8, 1)).is_some());
+    }
+
+    /// Why `fw` is incompatible, and the version where that changes.
+    fn bound(release: &Release, fw: FirmwareVersion) -> Option<(&'static str, FirmwareVersion)> {
+        release_incompat(release, &fw).map(|reason| match reason {
+            FwIncompat::TooOld(first) => ("too old", first),
+            FwIncompat::TooNew(from) => ("too new", from),
+            FwIncompat::UnknownApiVersion => panic!("{release:?}"),
+        })
     }
 
     #[test]
-    fn compatibility_no_upper_bound() {
-        let r = release(pv(1, 0, 0), fw(0, 6, 0), None, "aa");
-        assert!(release_incompat(&r, &fw(9, 9, 9)).is_none());
+    fn a_release_requires_firmware_with_its_api_version() {
+        let mut r = release(pv(1, 0, 0), fw(0, 6, 0), None, "aa");
+        assert_eq!(bound(&r, fw(0, 6, 6)), Some(("too old", fw(0, 6, 7))));
+        assert_eq!(bound(&r, fw(0, 6, 7)), None);
+        assert_eq!(bound(&r, fw(0, 8, 999)), None);
+        assert_eq!(bound(&r, fw(0, 9, 0)), Some(("too new", fw(0, 9, 0))));
+
+        r.api_version = 2;
+        assert_eq!(bound(&r, fw(0, 8, 999)), Some(("too old", fw(0, 9, 0))));
+        assert_eq!(bound(&r, fw(0, 9, 0)), None);
+    }
+
+    #[test]
+    fn a_release_supports_the_firmware_in_both_windows() {
+        let r = release(pv(1, 0, 0), fw(0, 7, 0), Some(fw(0, 8, 0)), "aa");
+        assert_eq!(bound(&r, fw(0, 6, 9)), Some(("too old", fw(0, 7, 0))));
+        assert_eq!(bound(&r, fw(0, 9, 0)), Some(("too new", fw(0, 8, 0))));
+
+        let mut r = release(pv(1, 0, 0), fw(0, 9, 1), None, "aa");
+        r.api_version = 2;
+        assert_eq!(bound(&r, fw(0, 9, 0)), Some(("too old", fw(0, 9, 1))));
+    }
+
+    #[test]
+    fn a_release_with_an_unknown_api_version_is_incompatible() {
+        let mut r = release(pv(1, 0, 0), fw(0, 9, 0), None, "aa");
+        for api_version in [0, 3, u32::MAX] {
+            r.api_version = api_version;
+            for fw in [fw(0, 8, 0), fw(0, 9, 0), fw(9, 9, 9)] {
+                assert!(
+                    matches!(
+                        release_incompat(&r, &fw),
+                        Some(FwIncompat::UnknownApiVersion)
+                    ),
+                    "{api_version} {fw}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1948,19 +2061,19 @@ mod tests {
             "usb",
             PluginType::System,
             vec![
-                release(pv(0, 3, 0), fw(0, 7, 0), None, "c3"), // too new for fw 0.6
-                release(pv(0, 2, 0), fw(0, 6, 0), None, "c2"),
-                release(pv(0, 1, 0), fw(0, 5, 0), Some(fw(0, 6, 0)), "c1"), // excluded at 0.6
+                release(pv(0, 3, 0), fw(0, 8, 0), None, "c3"), // too new for fw 0.7
+                release(pv(0, 2, 0), fw(0, 7, 0), None, "c2"),
+                release(pv(0, 1, 0), fw(0, 6, 7), Some(fw(0, 7, 0)), "c1"), // excluded at 0.7
             ],
         );
-        let compat = compatible_releases(&p, &fw(0, 6, 0));
-        // Only 0.2.0 is compatible with fw 0.6.0.
+        let compat = compatible_releases(&p, &fw(0, 7, 0));
+        // Only 0.2.0 supports fw 0.7.0.
         assert_eq!(compat.len(), 1);
         assert_eq!(compat[0].version, pv(0, 2, 0));
 
         // newest_compatible agrees.
         assert_eq!(
-            newest_compatible(&p, &fw(0, 6, 0)).unwrap().version,
+            newest_compatible(&p, &fw(0, 7, 0)).unwrap().version,
             pv(0, 2, 0)
         );
     }

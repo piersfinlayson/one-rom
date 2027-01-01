@@ -56,7 +56,7 @@ This One ROM CLI manual covers:
 - **Problems** — symptoms and their fixes, including [recovering a bricked One
   ROM](#recovering-a-bricked-one-rom).
 
-> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.7.5<!--[/]-->. Board,
+> This manual documents the `onerom` CLI as of release v<!--[version:cli]-->0.8.0<!--[/]-->. Board,
 > chip and plugin lists shown in examples are illustrative — the set your build
 > supports may differ. Run `onerom --version` to check your version, and
 > `onerom board list` / `onerom chips` for the definitive lists your build knows
@@ -671,8 +671,7 @@ onerom control erase --offset 0x20000 --length 0x1000
 ```
 
 Read [`control erase`](#control-erase) before using it while the device is
-running — erasing the core firmware or system plugin will take down the USB
-stack.
+running.
 
 ### Prepare a 16-bit ROM image
 
@@ -2001,13 +2000,11 @@ Permanently erase flash contents — firmware, metadata and ROM images. A fully
 erased unit boots into One ROM's bootloader and is reprogrammed with
 `--unrecognised` + `--board`.
 
-Best performed while stopped; by default the command reboots into the required
-state first. Erasing the core firmware or the system plugin while **running**
-takes down the USB stack (requiring
-[manual BOOTSEL](#recovering-a-bricked-one-rom)), and large erases
-may cause a temporary USB drop and re-enumerate — in which case the erase likely
-succeeded and can be checked with `inspect peek memory`. Anything
-else running from flash (e.g. a user plugin) may crash during an erase.
+Best performed while stopped. By default the command reboots into the required
+state first. Large erases may cause a temporary USB drop and re-enumerate — in
+which case the erase likely succeeded and can be checked with
+`inspect peek memory`. Anything else running from flash (e.g. a user plugin) may
+crash during an erase.
 
 Offsets are relative to the flash base `0x10000000`. Ranges must be 4096-aligned.
 Multiple ranges may be erased in one operation.
@@ -2079,6 +2076,7 @@ Programming complete
 |---|---|
 | `--version <VERSION>` | Firmware version to change to. Defaults to the latest release. Conflicts with `--base-firmware`. |
 | `--base-firmware <FILE>` | Local base firmware to build with instead of downloading a release. |
+| `--plugin <SPEC>` | Plugin to add or replace. Repeatable. See [Plugin specification](#plugin-specification). |
 | `--force, -f` | Continue despite non-fatal problems. Each problem is displayed as a warning. |
 
 ### update slot

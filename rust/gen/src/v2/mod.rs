@@ -44,24 +44,19 @@ pub(crate) mod unscramble;
 pub mod builder;
 pub use builder::*;
 
-use onerom_metadata::{METADATA_SIZE, SerializeError};
+use onerom_metadata::SerializeError;
 
 use crate::Error;
 
-impl From<SerializeError> for Error {
-    fn from(err: SerializeError) -> Self {
-        match err {
-            SerializeError::Overflow => Error::MetadataOverflow {
-                size: METADATA_SIZE,
-            },
-            SerializeError::CountOverflow { field } => Error::InvalidConfig {
-                error: alloc::format!(
-                    "Too many entries for metadata field '{field}' (maximum 255)"
-                ),
-            },
-            SerializeError::FieldTooNew { field, minimum } => {
-                Error::MetadataFieldTooNew { field, minimum }
-            }
+/// Converts an error from writing metadata to a region of `size` bytes.
+pub(crate) fn serialize_error(error: SerializeError, size: usize) -> Error {
+    match error {
+        SerializeError::Overflow => Error::MetadataOverflow { size },
+        SerializeError::CountOverflow { field } => Error::InvalidConfig {
+            error: alloc::format!("Too many entries for metadata field '{field}' (maximum 255)"),
+        },
+        SerializeError::FieldTooNew { field, minimum } => {
+            Error::MetadataFieldTooNew { field, minimum }
         }
     }
 }

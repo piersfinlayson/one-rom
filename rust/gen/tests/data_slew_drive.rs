@@ -12,12 +12,15 @@ use onerom_gen::{
     recover_config,
 };
 use onerom_metadata::{
-    DataDrive as MetadataDrive, DataSlew as MetadataSlew, DeviceMemoryView, Generations,
-    METADATA_BASE, MaybeKnown, OneromMetadataHeader, metadata_generation_for,
+    DataDrive as MetadataDrive, DataSlew as MetadataSlew, DeviceMemoryView, FLASH_CS0_BASE_ADDR,
+    Generations, MaybeKnown, OneromMetadataHeader, metadata_generation_for,
 };
 
 const V0_8_2: FirmwareVersion = FirmwareVersion::new(0, 8, 2, 0);
 const V0_8_3: FirmwareVersion = FirmwareVersion::new(0, 8, 3, 0);
+
+/// These tests use firmware before v0.9.0
+const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + 0xC000;
 
 const SLEWS: [(DataSlew, MetadataSlew); 2] = [
     (DataSlew::Slow, MetadataSlew::DataSlewSlow),

@@ -55,6 +55,7 @@ use onerom_fw_tester::min_cs_act;
 use onerom_fw_tester::pin_cache::PinCache;
 use onerom_fw_tester::{geometry, timing};
 use onerom_gen::{ChipSetConfig, Config};
+use onerom_metadata::USER_PLUGIN_RAM_BASE_ADDR_ORA_V2;
 use onerom_plugin_tester::run::{Filters, Tally, suite_header};
 use onerom_plugin_tester::{ffi, harness::Plugin};
 
@@ -79,9 +80,8 @@ mod suites;
 
 use driver::{Bus, CsCycles};
 
-/// Where the plugin's capture ring is placed in emulated SRAM: above the
-/// served region, aligned to the ring's own size.
-const RING_BASE: u32 = 0x2008_1000;
+/// Address of the plugin's capture ring. Must be a multiple of its size.
+const RING_BASE: u32 = USER_PLUGIN_RAM_BASE_ADDR_ORA_V2;
 
 /// Everything a scenario needs to know about the device it is talking to,
 /// beyond the bus itself.

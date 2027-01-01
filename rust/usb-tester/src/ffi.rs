@@ -72,6 +72,9 @@ unsafe extern "C" {
     /// Route a write through the plugin's ops table, prepare first.
     pub fn usb_host_test_write(addr: u32, buf: *const u8, len: u32) -> i32;
 
+    /// Returns the plugin's response to a flash erase. Nothing is erased.
+    pub fn usb_host_test_erase_prepare(addr: u32, size: u32) -> i32;
+
     /// Clear the plugin's own state and the log channels it held, as a device
     /// does by entering a plugin with its .bss zeroed.
     pub fn usb_host_test_reset_plugin();

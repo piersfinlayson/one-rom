@@ -566,7 +566,7 @@ fn board_label(board: &Board) -> String {
 
 /// Returns whether `vid` and `pid` are a bootloader's USB ID, either the stock
 /// RP2350 bootloader's or a commissioned One ROM's.
-fn is_bootloader(vid: u16, pid: u16) -> bool {
+pub(crate) fn is_bootloader(vid: u16, pid: u16) -> bool {
     matches!(
         (vid, pid),
         (PICOBOOT_VID, PICOBOOT_PID_RP2350) | (USB_BOOTLOADER_VID, USB_BOOTLOADER_PID)

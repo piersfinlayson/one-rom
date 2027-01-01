@@ -42,7 +42,7 @@ the core-derived caller identity behind it, only exist on real hardware.  Flashe
 as one plugin only, it runs the checks a single instance can run and says so
 rather than claiming a pass it did not earn.
 
-Requires One ROM firmware v0.7.2 or later.  The `ora_log_*` calls are present
+Requires One ROM firmware v0.9.0 or later.  The `ora_log_*` calls are present
 whatever `PLUGIN_LOGGING` is set to — only `ora_log` and `ora_debug_log` are
 gated on it — so a plain firmware build is enough.  This plugin never calls
 either, and its stack budget holds either way.
@@ -164,7 +164,7 @@ log-test at all, which in the supported deployment it never is.
 | 15 | This instance never ran against a second one, but one was there: two plugin slots are installed and no claim was ever refused, or the other instance reported SOLO while this one passed.  The claim exclusion failed, or the other plugin is not log-test |
 | 16 | **Both instances were granted the write claim.**  The exclusion failed open — this is the spinlock or the claim table, not the ring |
 | 17 | **Neither instance was granted the write claim.**  Both were refused, which a claim table left non-zero will do.  Alone, this shows up as check 4 on one instance and check 8 on the other, and neither points at the claim |
-| *steady on, no flashing* | The logging API could not be looked up — the firmware is older than v0.7.2 |
+| *steady on, no flashing* | log-test didn't start or couldn't look up the plugin API |
 
 These counts are not the only thing that blinks the status LED.  The firmware's
 own limp and fault patterns share the low numbers — limp mode 1 and an NMI blink
@@ -333,22 +333,20 @@ Restore the guard afterwards.
 
 ## Notes on the code
 
-- **No static RAM.**  Everything lives on the stack — the linked binary has an
-  empty `.data` and `.bss`.  A user plugin gets 1KB in total, split as 512 bytes
-  of static RAM and a **512 byte stack**, and putting nothing in static RAM is
-  what leaves the whole stack half free.
+- **No static RAM.**  Everything is on the stack — the linked binary has an
+  empty `.data` and `.bss`.  A user plugin gets 1.5KB in total, split as 512
+  bytes of static RAM and a **1KB stack**.
 - **The stack budget includes the firmware's own frames.**  An ORA call runs on
   the calling plugin's stack, and so does the ring code beneath it.  The deepest
   chain here is 328 bytes: 176 for the entry point, 32 and 40 for the fill and
   query helpers, then `ora_log_query` at 40 and `onerom_rtt_query` at 40.  An
   exception on top of that adds 32 bytes, or 104 with FP context — both cores
-  enable the FPU — leaving roughly 80 bytes spare.  Counting only the plugin's
+  enable the FPU — leaving roughly 590 bytes spare.  Counting only the plugin's
   own `-fstack-usage` numbers would have said 248 and been comfortably wrong.
 - **`ora_log_write`, never `ora_log`.**  `ora_log`'s formatter runs on the
   calling plugin's stack, and `onerom_rtt_vprintf` alone is 144 bytes with
-  `fmt_number` another 120 below it — more than the whole budget above.
-  Writing byte ranges needs no scratch buffer at all, and the fixed strings here
-  carry their own lengths from `sizeof`.
+  `fmt_number` another 120 below it.  Writing byte ranges doesn't need a
+  scratch buffer, and the fixed strings' lengths come from `sizeof`.
 - **Every claim attempt goes through one wrapper**, so a refusal is recorded as
   evidence of a second instance wherever it happens rather than only where the
   caller thought to look.

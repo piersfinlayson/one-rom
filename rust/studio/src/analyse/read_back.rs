@@ -136,8 +136,10 @@ pub fn read_back_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyse::DetectState;
+    use crate::analyse::device::handle_device_data;
     use crate::create::Create;
-    use crate::device::Device;
+    use crate::device::{Device, usb_read_words};
     use futures::StreamExt;
     use iced_runtime::Action;
     use onerom_cli::image::parse_firmware;
@@ -146,9 +148,9 @@ mod tests {
     use onerom_config::mcu::{Family, Variant};
     use onerom_fw::net::Releases;
     use onerom_fw_parser::SDRR_INFO_FW_OFFSET;
-    use onerom_gen::{Builder, FileData};
+    use onerom_gen::{Builder, FileData, FlashChips};
     use onerom_metadata::{
-        FLASH_CS0_BASE_ADDR, FirmwareType, METADATA_BASE, ONEROM_FAMILY_MAGIC,
+        FLASH_CS0_BASE_ADDR, FirmwareType, FlashRegions, ONEROM_FAMILY_MAGIC,
         ONEROM_INFO_BUILD_DATE_OFFSET, ONEROM_INFO_FIRMWARE_TYPE_OFFSET,
         ONEROM_INFO_METADATA_OFFSET, ONEROM_INFO_MINOR_VERSION_OFFSET, ONEROM_INFO_VERSION,
         ONEROM_INFO_VERSION_OFFSET,
@@ -183,20 +185,30 @@ mod tests {
         futures::executor::block_on(outputs.collect())
     }
 
-    // Base firmware that is a bare onerom_info_t pointing at the metadata
-    fn base_firmware() -> Vec<u8> {
+    // Firmware before and after the flash layout changed
+    const VERSIONS: [FirmwareVersion; 2] = [
+        FirmwareVersion::new(0, 8, 0, 0),
+        FirmwareVersion::new(0, 9, 0, 0),
+    ];
+
+    // Base firmware that is only an onerom_info_t
+    fn base_firmware(version: FirmwareVersion) -> Vec<u8> {
         let mut image = vec![0u8; 0x1000];
         let base = SDRR_INFO_FW_OFFSET as usize;
         let mut put = |offset: usize, bytes: &[u8]| {
             image[base + offset..base + offset + bytes.len()].copy_from_slice(bytes);
         };
         put(0, ONEROM_FAMILY_MAGIC.as_bytes());
-        put(ONEROM_INFO_MINOR_VERSION_OFFSET, &8u16.to_le_bytes());
+        put(
+            ONEROM_INFO_MINOR_VERSION_OFFSET,
+            &version.minor().to_le_bytes(),
+        );
         put(
             ONEROM_INFO_BUILD_DATE_OFFSET,
             &(FLASH_CS0_BASE_ADDR + 0x800).to_le_bytes(),
         );
-        put(ONEROM_INFO_METADATA_OFFSET, &METADATA_BASE.to_le_bytes());
+        let metadata = FLASH_CS0_BASE_ADDR + FlashRegions::new(version).metadata.start;
+        put(ONEROM_INFO_METADATA_OFFSET, &metadata.to_le_bytes());
         put(
             ONEROM_INFO_VERSION_OFFSET,
             &ONEROM_INFO_VERSION.to_le_bytes(),
@@ -208,8 +220,7 @@ mod tests {
         image
     }
 
-    fn image() -> Vec<u8> {
-        let version = FirmwareVersion::new(0, 8, 0, 0);
+    fn image(version: FirmwareVersion) -> Vec<u8> {
         let json = r#"{ "version": 1, "description": "Test", "chip_sets": [
             { "type": "single", "chips": [{ "file": "kernal.bin", "type": "2364", "cs1": "active_low" }] }
         ] }"#;
@@ -228,7 +239,7 @@ mod tests {
         let (metadata, roms) = builder.build(props).unwrap();
         futures::executor::block_on(onerom_app::assemble_image(
             &props,
-            base_firmware(),
+            base_firmware(version),
             metadata,
             roms,
         ))
@@ -240,8 +251,14 @@ mod tests {
     /// selected.
     #[test]
     fn a_file_is_read_back_into_create() {
+        for version in VERSIONS {
+            file_is_read_back(version);
+        }
+    }
+
+    fn file_is_read_back(version: FirmwareVersion) {
         let mut analyse = Analyse::new();
-        let image = image();
+        let image = image(version);
         let device = futures::executor::block_on(parse_firmware(&image));
         let path = PathBuf::from("c64.bin");
         update(&mut analyse, Message::FileLoaded(path, Ok((device, image))));
@@ -285,12 +302,69 @@ mod tests {
         )));
     }
 
+    // Checks that the first `len` bytes of flash include all of the metadata
+    fn assert_has_metadata(version: FirmwareVersion, len: usize) {
+        let mut flash = image(version);
+        flash.resize(2 * 1024 * 1024, 0xFF);
+        flash.truncate(len);
+        let msg = futures::executor::block_on(handle_device_data(flash));
+        let AppMessage::Analyse(Message::DeviceLoaded(Ok((device, _)))) = msg else {
+            panic!("{version}: {msg:?}");
+        };
+        assert!(device.parse_errors().is_empty(), "{version}");
+        assert_eq!(device.get_board(), Some(Board::Fire24F), "{version}");
+    }
+
+    #[test]
+    fn a_devices_first_read_has_its_metadata() {
+        for version in VERSIONS {
+            assert_has_metadata(version, DetectState::Fire.read_len());
+        }
+    }
+
+    /// Detect Device tries Ice first, which reads less flash than a Fire requires.
+    #[test]
+    fn detect_over_usb_reads_all_of_a_fires_metadata() {
+        let requested = update(&mut Analyse::new(), Message::DetectDevice)
+            .iter()
+            .find_map(|msg| {
+                if let AppMessage::Device(DeviceMessage::ReadDevice { words, .. }) = msg {
+                    Some(*words)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            usb_read_words(onerom_config::Model::Ice, requested),
+            requested
+        );
+        for version in VERSIONS {
+            assert_has_metadata(
+                version,
+                usb_read_words(onerom_config::Model::Fire, requested) * 4,
+            );
+        }
+        // Reading all of the flash isn't changed
+        let flash = FlashChips::first_for(Variant::RP2350).len() / 4;
+        assert_eq!(usb_read_words(onerom_config::Model::Fire, flash), flash);
+    }
+
+    /// A second read is identified by its length. The F401RB has the least flash.
+    #[test]
+    fn the_smallest_flash_is_longer_than_a_first_read() {
+        let flash = FlashChips::first_for(Variant::F401RB);
+        for state in [DetectState::Ice, DetectState::Fire] {
+            assert!(flash.len() > state.read_len(), "{state}");
+        }
+    }
+
     /// A device is read back by the device module, and the read back it
     /// returns is passed to Create.
     #[test]
     fn a_device_is_read_back_into_create() {
         let mut analyse = Analyse::new();
-        let image = image();
+        let image = image(VERSIONS[1]);
         analyse.selected_source_tab = Source::Device;
         analyse.fw_info = Some(futures::executor::block_on(parse_firmware(&image)));
 
@@ -330,9 +404,7 @@ mod tests {
     #[test]
     fn newer_firmware_isnt_read_back() {
         let mut analyse = Analyse::new();
-        let mut image = base_firmware();
-        let at = SDRR_INFO_FW_OFFSET as usize + ONEROM_INFO_MINOR_VERSION_OFFSET;
-        image[at..at + 2].copy_from_slice(&9u16.to_le_bytes());
+        let image = base_firmware(FirmwareVersion::new(0, 10, 0, 0));
         let device = futures::executor::block_on(parse_firmware(&image));
         let path = PathBuf::from("new.bin");
         update(&mut analyse, Message::FileLoaded(path, Ok((device, image))));
@@ -348,7 +420,7 @@ mod tests {
                 }
             })
             .unwrap();
-        for value in ["new.bin", "v0.9.0", "Studio"] {
+        for value in ["new.bin", "v0.10.0", "Studio"] {
             assert!(error.contains(value), "{error}");
         }
     }
@@ -358,7 +430,8 @@ mod tests {
     #[test]
     fn a_setting_that_isnt_recognised_is_a_warning() {
         let mut analyse = Analyse::new();
-        let mut read_back = futures::executor::block_on(read_back_file(&image())).unwrap();
+        let mut read_back =
+            futures::executor::block_on(read_back_file(&image(VERSIONS[1]))).unwrap();
         read_back
             .problems
             .push(onerom_app::RecoveryProblem::ChipSelect { set: 0 });
@@ -409,7 +482,7 @@ mod tests {
     /// and a warning added.
     #[test]
     fn use_in_create_selects_the_read_back_board_and_version() {
-        let image = image();
+        let image = image(VERSIONS[0]);
         let device = Device::new();
         for (v0_8_0_board, selected, warned) in
             [("fire-24-f", "0.8.0", false), ("fire-40-a", "0.8.1", true)]
@@ -461,7 +534,7 @@ mod tests {
     /// file's as the smallest its image fits.
     #[test]
     fn use_in_create_passes_the_read_back_board_size() {
-        let image = image();
+        let image = image(VERSIONS[1]);
         for source in [Source::Device, Source::File] {
             let mut analyse = Analyse::new();
             analyse.selected_source_tab = source;

@@ -33,9 +33,7 @@ BIN := $(BUILD_DIR)/$(PLUGIN_PREFIX).bin
 # Stack each staged routine's copy is given, in 32-bit words.
 #
 # One definition reaches both the C that allocates the buffer and the linker
-# script that checks the routine fits, so a routine that outgrows its buffer
-# fails the link instead of running off the end of a 1KB stack on the device.
-# Grow the number when the link says to.
+# script that checks the routine fits.  Increase a number if the link fails.
 STAGE_PROBE_WORDS    := 47
 STAGE_QSPI_WORDS     := 88
 STAGE_OP_WORDS       := 21

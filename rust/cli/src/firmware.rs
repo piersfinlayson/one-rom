@@ -18,11 +18,11 @@ use onerom_gen::compat::{
     ChipCompat, check_chip_set_on_board, default_cs_config, format_size, supported_chips,
 };
 use onerom_gen::{
-    Config, FIRMWARE_SIZE, FlashChips, MAX_SUPPORTED_FIRMWARE_VERSION_V2, second_chip_supported,
+    Config, FlashChips, MAX_SUPPORTED_FIRMWARE_VERSION_V2, second_chip_supported,
     supports_board_size,
 };
 use onerom_lab_parser::LabParser;
-use onerom_metadata::{ONEROM_INFO_METADATA_OFFSET, ONEROM_INFO_OFFSET};
+use onerom_metadata::{FlashRegions, ONEROM_INFO_METADATA_OFFSET, ONEROM_INFO_OFFSET};
 
 use crate::args;
 use crate::args::hardware::supported_size;
@@ -163,12 +163,18 @@ fn apply_global_overrides(json: String, global_config: &GlobalConfig) -> Result<
 
 // ------------------------------- Firmware parsing and sizing -------------------------------
 
-fn check_firmware_size(options: &Options, data: &[u8]) -> Result<(), Error> {
+/// Fails if the base firmware is too large for its flash region.
+fn check_firmware_size(
+    options: &Options,
+    data: &[u8],
+    version: FirmwareVersion,
+) -> Result<(), Error> {
     if options.verbose {
         println!("Firmware size {} bytes", data.len());
     }
-    if data.len() > FIRMWARE_SIZE {
-        return Err(Error::BaseFirmwareTooLarge(data.len(), FIRMWARE_SIZE));
+    let max = FlashRegions::new(version).firmware.len();
+    if data.len() > max {
+        return Err(Error::BaseFirmwareTooLarge(data.len(), max));
     }
     Ok(())
 }
@@ -241,17 +247,16 @@ async fn acquire_local_firmware(
     }
     let data = std::fs::read(firmware).map_err(|e| Error::io(firmware, e))?;
     let info = parse_firmware(&data).await;
-    // Before the size check because newer firmware can be larger.
     if let Some(version) = info.as_schema().and_then(OneRom::newer_version) {
         return Err(Error::FirmwareTooNew {
             what: firmware.to_string(),
             version,
         });
     }
-    check_firmware_size(options, &data)?;
     let version = info
         .version()
         .ok_or_else(|| Error::Other("Could not determine firmware version".to_string()))?;
+    check_firmware_size(options, &data, version)?;
     let version_str = format!("{}", version);
     if options.verbose {
         println!("Detected firmware version: {version_str}");
@@ -282,7 +287,7 @@ async fn acquire_release_firmware(
     let data = releases
         .download_firmware_async(&version, board, mcu)
         .await?;
-    check_firmware_size(options, &data)?;
+    check_firmware_size(options, &data, version)?;
     Ok((data, version, version_str))
 }
 
@@ -325,12 +330,12 @@ fn advise_second_chip(
     size: BoardSize,
     version: FirmwareVersion,
 ) -> Error {
-    let Error::SlotDoesNotFit { error, .. } = error else {
+    let Error::SlotDoesNotFit { slot, .. } = error else {
         return error;
     };
     let second_chip = FlashChips::new(mcu, size).second().is_some();
     Error::SlotDoesNotFit {
-        error,
+        slot,
         advise_second_chip: !second_chip && second_chip_supported(board, version),
     }
 }
@@ -1060,7 +1065,7 @@ pub async fn cmd_download(
     let data = releases
         .download_firmware_async(&version, &board, &mcu)
         .await?;
-    check_firmware_size(options, &data)?;
+    check_firmware_size(options, &data, version)?;
 
     let out = resolve_firmware_output(
         &args.output,
@@ -1218,12 +1223,12 @@ pub(crate) fn plugin_error(
 mod tests {
     use super::*;
     use crate::test_board::{
-        Files, IMAGE_27C400, NoFetch, base_firmware, holds, image_addr_mon, image_file, in_turn,
-        move_slot, original_image, published_plugin, shows,
+        Files, IMAGE_27C400, NoFetch, base_firmware, holds, image_2364_version, image_addr_mon,
+        image_file, in_turn, move_slot, original_image, published_plugin, published_plugin_for,
+        shows,
     };
     use onerom_app::{ImageProblem, check_image};
     use onerom_cli::program::unselectable_slots;
-    use onerom_gen::Error as GenError;
     use onerom_metadata::FLASH_CS1_BASE_ADDR;
 
     /// A plugin with a type whose releases.json isn't found isn't published.
@@ -1316,22 +1321,26 @@ mod tests {
         );
     }
 
+    /// Reads `len` bytes of v0.`minor`.0 base firmware from `path`.
+    async fn acquire(
+        path: &str,
+        minor: u16,
+        len: usize,
+    ) -> Result<(Vec<u8>, FirmwareVersion, String), Error> {
+        let mut firmware = base_firmware(minor);
+        firmware.resize(len, 0xff);
+        std::fs::write(path, firmware).unwrap();
+        acquire_local_firmware(&options(), path).await
+    }
+
     /// The version is checked before the size.
     #[tokio::test]
     async fn a_newer_base_firmware_file_fails_with_its_version() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("base.bin").display().to_string();
-        let acquire = async |minor: u16, len: usize| {
-            let mut firmware = base_firmware(minor);
-            firmware.resize(len, 0xff);
-            std::fs::write(&path, firmware).unwrap();
-            acquire_local_firmware(&options(), &path).await
-        };
         let minor = MAX_SUPPORTED_FIRMWARE_VERSION_V2.minor();
-        let too_large = FIRMWARE_SIZE + 1;
-
-        for len in [FIRMWARE_SIZE, too_large] {
-            let e = acquire(minor + 1, len).await.unwrap_err();
+        for len in [1024, 2 * 1024 * 1024] {
+            let e = acquire(&path, minor + 1, len).await.unwrap_err();
             assert!(
                 matches!(
                     &e,
@@ -1341,14 +1350,21 @@ mod tests {
                 "{len}: {e:?}"
             );
         }
+    }
 
-        let (_, version, _) = acquire(minor, FIRMWARE_SIZE).await.unwrap();
-        assert_eq!(version.minor(), minor);
-        let e = acquire(minor, too_large).await.unwrap_err();
-        assert!(
-            matches!(e, Error::BaseFirmwareTooLarge(len, FIRMWARE_SIZE) if len == too_large),
-            "{e:?}"
-        );
+    #[tokio::test]
+    async fn base_firmware_larger_than_its_region_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("base.bin").display().to_string();
+        for (minor, max) in [(8, 48 * 1024), (9, 96 * 1024)] {
+            let (_, version, _) = acquire(&path, minor, max).await.unwrap();
+            assert_eq!(version.minor(), minor);
+            let e = acquire(&path, minor, max + 1).await.unwrap_err();
+            assert!(
+                matches!(e, Error::BaseFirmwareTooLarge(len, limit) if (len, limit) == (max + 1, max)),
+                "{e:?}"
+            );
+        }
     }
 
     /// `chips --board` lists every chip type the board can emulate, which is
@@ -1501,7 +1517,7 @@ mod tests {
         let old = FirmwareVersion::new(0, 7, 3, 0);
         let advised = |board, size, version| {
             let error = Error::SlotDoesNotFit {
-                error: onerom_fw::Error::build(GenError::SlotDoesNotFit { slot: 3 }),
+                slot: 3,
                 advise_second_chip: false,
             };
             matches!(
@@ -1558,13 +1574,23 @@ mod tests {
     /// parse errors are printed.
     #[tokio::test]
     async fn base_firmware_is_told_apart_from_a_damaged_image() {
-        let built = image_file(BoardSize::M, 1).await;
-        let mut cut_off = built.clone();
-        cut_off.truncate(FIRMWARE_SIZE + 0x100);
+        let built = async |minor| {
+            let version = FirmwareVersion::new(0, minor, 0, 0);
+            image_2364_version(version, Board::Fire24F, &["single"], &[]).await
+        };
+        let cut_off = async |minor| {
+            let regions = FlashRegions::new(FirmwareVersion::new(0, minor, 0, 0));
+            let mut image = built(minor).await;
+            image.truncate(regions.metadata.start as usize + 0x100);
+            image
+        };
         for (name, file, base, warned) in [
-            ("base", base_firmware(8), true, false),
-            ("built", built, false, false),
-            ("cut off", cut_off, false, true),
+            ("v0.8.0 base", base_firmware(8), true, false),
+            ("v0.8.0 built", built(8).await, false, false),
+            ("v0.8.0 cut off", cut_off(8).await, false, true),
+            ("v0.9.0 base", base_firmware(9), true, false),
+            ("v0.9.0 built", built(9).await, false, false),
+            ("v0.9.0 cut off", cut_off(9).await, false, true),
             ("before v0.7.0", original_image(), false, false),
         ] {
             let image = parse_firmware(&file).await;
@@ -2257,6 +2283,28 @@ mod tests {
         .await
         .unwrap();
         assert!(specs.is_empty() && plugins.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_usb_plugin_added_supports_the_firmwares_plugin_api() {
+        let old = V0_8_0;
+        let new = FirmwareVersion::new(0, 9, 0, 0);
+        for (release, firmware, added) in [
+            (old, old, true),
+            (old, new, false),
+            (new, old, false),
+            (new, new, true),
+        ] {
+            let (_, served) = published_plugin_for(PluginType::System, "usb", release);
+            let (_, plugins) = resolve_build_plugins(&[], false, None, false, &firmware, &served)
+                .await
+                .unwrap();
+            assert_eq!(
+                plugins.len(),
+                usize::from(added),
+                "{release} for {firmware}"
+            );
+        }
     }
 
     /// The error includes the option that builds without the plugin.

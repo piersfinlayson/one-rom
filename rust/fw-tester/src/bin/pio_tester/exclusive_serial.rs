@@ -18,7 +18,12 @@
 //! - A plugin's claim doesn't move the log.
 
 use onerom_fw_emulator::{Emulator, OraResult, UsbReset, UsbResetStep, ffi};
-use onerom_metadata::{PROPERTY1_EXCLUSIVE_SERIAL_IN, onerom_firmware_flag_t};
+use onerom_metadata::{
+    PROPERTY1_EXCLUSIVE_SERIAL_IN, SYSTEM_PLUGIN_RAM_BASE_ADDR_ORA_V2,
+    SYSTEM_PLUGIN_RAM_SIZE_ORA_V2, SYSTEM_PLUGIN_STACK_SIZE_ORA_V2,
+    USER_PLUGIN_RAM_BASE_ADDR_ORA_V2, USER_PLUGIN_RAM_SIZE_ORA_V2, USER_PLUGIN_STACK_SIZE_ORA_V2,
+    onerom_firmware_flag_t,
+};
 
 use crate::flash_range::{PLUGINS, check_plugin_flash_slots};
 use crate::report::TestReport;
@@ -34,7 +39,7 @@ const SYSTEM: ffi::ora_plugin_type_t = ffi::ora_plugin_type_t_ORA_PLUGIN_TYPE_SY
 const USER: ffi::ora_plugin_type_t = ffi::ora_plugin_type_t_ORA_PLUGIN_TYPE_USER;
 
 /// `ONEROM_RTT_UP_BUFFER_SIZE` in `firmware/src/rtt.c`.
-const CHANNEL_0_SIZE: u32 = 3072;
+const CHANNEL_0_SIZE: u32 = 2560;
 
 pub fn run(report: &mut TestReport) {
     let addrs = PLUGINS.map(|p| Emulator::rom_slot_flash_addr(p.index));
@@ -404,51 +409,57 @@ fn check_launch_decisions(emu: &Emulator) -> Result<(), String> {
     Ok(())
 }
 
-/// Every plugin's args have `ORA_ENTRY_FLAG_BOOT_SLOT` and the boot slot they
-/// are built with, and every field is written.
+/// Checks every field of the system and user plugins' entry arguments.
 fn check_entry_args() -> Result<(), String> {
-    for (label, plugin_type, core) in [
-        ("system", SYSTEM, ffi::ora_core_t_ORA_CORE_1),
-        ("user", USER, ffi::ora_core_t_ORA_CORE_0),
+    for (label, plugin_type, core, ram_base, ram_size, stack_size) in [
+        (
+            "system",
+            SYSTEM,
+            ffi::ora_core_t_ORA_CORE_1,
+            SYSTEM_PLUGIN_RAM_BASE_ADDR_ORA_V2,
+            SYSTEM_PLUGIN_RAM_SIZE_ORA_V2 as u32,
+            SYSTEM_PLUGIN_STACK_SIZE_ORA_V2 as u32,
+        ),
+        (
+            "user",
+            USER,
+            ffi::ora_core_t_ORA_CORE_0,
+            USER_PLUGIN_RAM_BASE_ADDR_ORA_V2,
+            USER_PLUGIN_RAM_SIZE_ORA_V2 as u32,
+            USER_PLUGIN_STACK_SIZE_ORA_V2 as u32,
+        ),
     ] {
-        let ram = |a: &ffi::ora_entry_args_t| {
-            (
-                a.static_ram_base,
-                a.static_ram_size,
-                a.stack_top,
-                a.stack_size,
-            )
-        };
-        let base = ram(&Emulator::plugin_entry_args(plugin_type, 0, 0));
+        let want_ram = (
+            ram_base,
+            ram_size - stack_size,
+            ram_base + ram_size,
+            stack_size,
+        );
         for flags in [0, FLAG_IN, FLAG_USB, FLAG_IN | FLAG_USB, 0xFF] {
             for boot_slot in [0, 1, 0xFE, 0xFF] {
                 let args = Emulator::plugin_entry_args(plugin_type, flags, boot_slot);
                 let want = (flags & (FLAG_IN | FLAG_USB)) | FLAG_BOOT_SLOT;
+                let ram = (
+                    args.static_ram_base,
+                    args.static_ram_size,
+                    args.stack_top,
+                    args.stack_size,
+                );
                 if args.core != core
                     || args.flags != want
                     || args.boot_slot != boot_slot
                     || args.reserved != [0]
-                    || ram(&args) != base
+                    || ram != want_ram
                 {
                     return Err(format!(
                         "the {label} plugin's args with entry flags {flags:#04x} and boot slot \
                          {boot_slot}: core {}, flags {:#04x}, boot slot {}, reserved {:?}, RAM \
-                         {:?} against {base:?}",
-                        args.core,
-                        args.flags,
-                        args.boot_slot,
-                        args.reserved,
-                        ram(&args)
+                         {ram:x?}, not {want_ram:x?}",
+                        args.core, args.flags, args.boot_slot, args.reserved
                     ));
                 }
             }
         }
-    }
-
-    let system = Emulator::plugin_entry_args(SYSTEM, 0, 0);
-    let user = Emulator::plugin_entry_args(USER, 0, 0);
-    if system.static_ram_base == user.static_ram_base || system.stack_top == user.stack_top {
-        return Err("the system and user plugins share RAM".to_string());
     }
     Ok(())
 }

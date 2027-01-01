@@ -139,6 +139,12 @@ pub struct UpdateFirmwareArgs {
     #[arg(long, value_name = "FILE")]
     pub base_firmware: Option<String>,
 
+    /// Plugin to add or replace. May be repeated.
+    ///
+    /// For the format see '--plugin' in 'onerom program --help'.
+    #[arg(long, value_name = "SPEC")]
+    pub plugin: Vec<String>,
+
     #[command(flatten)]
     pub rebuild: RebuildArgs,
 }

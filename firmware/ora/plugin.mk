@@ -82,7 +82,7 @@ $(BUILD_DIR):
 	@echo "Creating build directory..."
 	@mkdir -p $@
 
-$(ELF): $(SRC) $(ORA_INCLUDE)/plugin.h $(ORA_INCLUDE)/api.h $(ORA_INCLUDE)/system.h $(ORA_INCLUDE)/plugin.ld $(ORA_INCLUDE)/onerom_linker_constants_generated.ld | $(BUILD_DIR)
+$(ELF): $(SRC) $(ORA_INCLUDE)/plugin.h $(ORA_INCLUDE)/api.h $(ORA_INCLUDE)/system.h $(ORA_INCLUDE)/plugin.ld $(ORA_INCLUDE)/onerom_constants_generated.h $(ORA_INCLUDE)/onerom_linker_constants_generated.ld | $(BUILD_DIR)
 	@echo "Building plugin..."
 	@$(CC) $(CFLAGS) $(LDFLAGS) $< -o $@
 

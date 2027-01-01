@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.9] - unreleased
+
+Requires firmware 0.9.0.
+
 ## [0.1.8] - 2026-12-10
 
 Implements RBCP 0.1.5.

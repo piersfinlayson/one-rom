@@ -43,7 +43,7 @@ use onerom_fw_emulator::{Emulator, OraResult, ffi};
 use onerom_gen::{ChipConfig, Config};
 use onerom_metadata::onerom_addr_monitor_pio_t as MonitorPio;
 use onerom_metadata::onerom_pio_block_claim_t as PioClaim;
-use onerom_metadata::{MaybeKnown, RomSlotType};
+use onerom_metadata::{MaybeKnown, RomSlotType, USER_PLUGIN_RAM_BASE_ADDR_ORA_V2};
 
 use onerom_fw_tester::geometry;
 use onerom_fw_tester::min_cs_act;
@@ -52,12 +52,10 @@ use onerom_fw_tester::pin_cache::PinCache;
 // ORA_WAIT_FOR_KNOCK_FLAG_DEBOUNCE_CS (a #define, not surfaced by bindgen).
 const WAIT_FLAG_DEBOUNCE_CS: u32 = 0x0000_0001;
 
-// Ring geometry: 64 32-bit entries (256 bytes), placed near the top of SRAM in
-// the region the plugin's ring/stack occupy on real hardware (above the ROM
-// table).
+// Ring buffer of 64 32-bit entries (256 bytes) in the user plugin's RAM
 const RING_ENTRIES_LOG2: u8 = 6;
 const RING_DATA_SIZE: u8 = 32;
-const RING_BASE: u32 = 0x2008_1000;
+const RING_BASE: u32 = USER_PLUGIN_RAM_BASE_ADDR_ORA_V2;
 
 // Knock sequence "!RBCP!" matched against A0-A7.
 const KNOCK: [u32; 6] = [

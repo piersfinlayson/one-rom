@@ -28,9 +28,13 @@ use onerom_metadata::{
     ParseError, Pointer, RomSlotType, Rp235xVariant, generate_host_metadata_c,
 };
 use onerom_metadata::{
-    METADATA_BASE, METADATA_GENERATIONS, METADATA_SIZE, MIN_SCHEMA_VERSION, SerializeError,
-    metadata_generation_for, serialize,
+    FLASH_CS0_BASE_ADDR, METADATA_GENERATIONS, METADATA_OFFSET_0_9_0, METADATA_SIZE_0_9_0,
+    MIN_SCHEMA_VERSION, SerializeError, metadata_generation_for, plugin_api_first_firmware,
+    plugin_api_version, serialize,
 };
+
+const METADATA_BASE: u32 = FLASH_CS0_BASE_ADDR + METADATA_OFFSET_0_9_0;
+const METADATA_SIZE: usize = METADATA_SIZE_0_9_0;
 
 // ===========================================================================
 // Buffer helpers
@@ -1316,6 +1320,40 @@ fn firmware_older_than_the_first_generation_has_no_generation() {
         metadata_generation_for(FirmwareVersion::new(0, 6, 9, 0)),
         None
     );
+}
+
+// ===========================================================================
+// Plugin API versions
+// ===========================================================================
+
+#[test]
+fn a_firmware_versions_plugin_api_version() {
+    for (firmware, expected) in [
+        (FirmwareVersion::new(0, 6, 6, 999), None),
+        (FirmwareVersion::new(0, 6, 7, 0), Some(1)),
+        (FirmwareVersion::new(0, 8, 999, 999), Some(1)),
+        (FirmwareVersion::new(0, 9, 0, 0), Some(2)),
+        (FirmwareVersion::new(99, 0, 0, 0), Some(2)),
+    ] {
+        assert_eq!(plugin_api_version(firmware), expected, "{firmware}");
+    }
+}
+
+#[test]
+fn a_plugin_api_versions_first_firmware() {
+    let cases = [
+        (0, None),
+        (1, Some(FirmwareVersion::new(0, 6, 7, 0))),
+        (2, Some(FirmwareVersion::new(0, 9, 0, 0))),
+        (3, None),
+    ];
+    for (api_version, expected) in cases {
+        assert_eq!(
+            plugin_api_first_firmware(api_version),
+            expected,
+            "{api_version}"
+        );
+    }
 }
 
 // ===========================================================================

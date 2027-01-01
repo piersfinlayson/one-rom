@@ -29,8 +29,8 @@ use crate::studio::{Message as StudioMessage, RuntimeInfo};
 pub use device::DetectState;
 pub use msg::Message;
 
-// First firmware version with explicit metadata support, requiring only the
-// first 64KB of firwmare to be read for full parsing.
+// First firmware version with explicit metadata support. Later firmware doesn't
+// require a second flash read.
 const FW_VERSION_METADATA: FirmwareVersion = FirmwareVersion::new(0, 5, 0, 0);
 
 /// Firmware source

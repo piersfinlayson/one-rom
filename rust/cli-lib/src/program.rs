@@ -18,7 +18,8 @@ use onerom_fw::get_rom_files_async;
 use onerom_fw::net::fetch_license_async;
 use onerom_fw_parser::ParsedDevice;
 use onerom_gen::{
-    Builder, Config, ConfigOverrides, Error as GenError, License, supports_board_size,
+    Builder, ChipSetConfig, Config, ConfigOverrides, Error as GenError, License,
+    supports_board_size,
 };
 
 use crate::byte_order::{SlotCheck, check_slots};
@@ -162,16 +163,14 @@ pub async fn build_rom_image<F: LocalFetch<Error = onerom_fw::Error>>(
 
     let fw_props = FirmwareProperties::new(version, board, mcu, ServeAlg::default(), true)?
         .with_board_size(size);
-    let (metadata, roms) = builder.build(fw_props).map_err(|e| {
+    #[allow(clippy::wildcard_enum_match_arm)]
+    let (metadata, roms) = builder.build(fw_props).map_err(|e| match e {
         // `firmware build` adds advice to this one.
-        if matches!(e, GenError::SlotDoesNotFit { .. }) {
-            Error::SlotDoesNotFit {
-                error: onerom_fw::Error::build(e),
-                advise_second_chip: false,
-            }
-        } else {
-            Error::Build(onerom_fw::Error::build(e))
-        }
+        GenError::SlotDoesNotFit { slot } => Error::SlotDoesNotFit {
+            slot: rom_slot_number(builder.config(), slot),
+            advise_second_chip: false,
+        },
+        e => Error::Build(onerom_fw::Error::build(e)),
     })?;
 
     let desc = builder
@@ -179,6 +178,19 @@ pub async fn build_rom_image<F: LocalFetch<Error = onerom_fw::Error>>(
         .map_err(onerom_fw::Error::build)?;
 
     Ok((fw_props, metadata, roms, desc))
+}
+
+/// Converts a chip set number, as in [`onerom_gen::Error::SlotDoesNotFit`], to a
+/// ROM slot number. ROM slots start at 0 and don't include plugins.
+pub fn rom_slot_number(config: &Config, set: usize) -> usize {
+    config.chip_sets[..set]
+        .iter()
+        .filter(|set| is_rom_slot(set))
+        .count()
+}
+
+fn is_rom_slot(set: &ChipSetConfig) -> bool {
+    !set.chips.iter().any(|c| c.chip_type.resolved().is_plugin())
 }
 
 /// The warning for ROM slots that can't be selected with the image select
@@ -193,7 +205,7 @@ pub fn unselectable_slots(config: &Config, board: Board, reserved: ReservedPins)
     let slots = config
         .chip_sets
         .iter()
-        .filter(|set| !set.chips.iter().any(|c| c.chip_type.resolved().is_plugin()))
+        .filter(|set| is_rom_slot(set))
         .count();
     let pins: Vec<String> = reserved
         .select_pins_read(&board)
@@ -332,6 +344,14 @@ pub fn verify_line(addr: u32, data: &[u8]) -> String {
     format!("Verifying {} bytes at {addr:#010x}...", data.len())
 }
 
+/// A device in any of these states is stopped before its flash is erased or a RAM
+/// image is run on it. [`DeviceState::Unknown`] may be running newer firmware.
+pub const STOP_BEFORE_ERASE: [DeviceState; 3] = [
+    DeviceState::Running,
+    DeviceState::Limp,
+    DeviceState::Unknown,
+];
+
 /// Flashes `data` and reads it back where `verify`. `image_board` is the
 /// board the image is for. `force` programs a board commissioned as another
 /// board. `stopped` is whether the caller stopped the device. A refused image
@@ -344,7 +364,7 @@ pub async fn flash_device(
     verify: bool,
     stopped: bool,
 ) -> Result<(), Error> {
-    let stopped = reboot_to_stopped(options, &[DeviceState::Running]).await? || stopped;
+    let stopped = reboot_to_stopped(options, &STOP_BEFORE_ERASE).await? || stopped;
 
     let device = options.device.as_ref().unwrap();
     // The stopped board's size comes from OTP through the bootloader.
@@ -485,4 +505,22 @@ pub async fn reboot_and_rescan(
         options.device = Some(device);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_is_stopped_before_erasing_from_every_state_but_stopped() {
+        use DeviceState::{Limp, Running, Stopped, Unknown};
+        for state in [Unknown, Stopped, Running, Limp] {
+            // If this fails to compile, add the new state to the list above
+            let stop = match state {
+                Stopped => false,
+                Unknown | Running | Limp => true,
+            };
+            assert_eq!(STOP_BEFORE_ERASE.contains(&state), stop, "{state}");
+        }
+    }
 }

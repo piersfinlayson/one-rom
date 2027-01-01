@@ -5,10 +5,8 @@
 //! Log channels 2 and 3, which the firmware creates at plugin launch from the
 //! plugin headers' `channel_2_size` and `channel_3_size`.
 //!
-//! - A size above its maximum, or a size set by a plugin requiring firmware
-//!   before 0.8.1, fails the plugin check.
-//! - A system plugin requiring firmware before 0.8.1 leaves the pool empty, so
-//!   the firmware doesn't start a user plugin that sets a size.
+//! - A size above its maximum fails the plugin check.
+//! - The plugins' minimum firmware versions don't affect this.
 //! - Each channel is the larger of the two plugins' sizes and is allocated from
 //!   the pool ahead of any other allocation.
 //! - A channel with a size of 0 doesn't exist.
@@ -37,6 +35,10 @@ pub fn run(report: &mut TestReport) {
     emulator.set_firmware_flags(flags & !LOG_IN_DPRAM);
 
     report.add_check("log channels: start rules", check_start_rules());
+    report.add_check(
+        "log channels: minimum firmware version",
+        check_min_fw_version(&emulator),
+    );
     report.add_check("log channels: created", check_created(&emulator));
     report.add_check("log channels: absent", check_absent(&emulator));
 
@@ -48,12 +50,10 @@ pub fn run(report: &mut TestReport) {
     }
 }
 
-/// Both plugin headers require firmware 0.8.1 and have the channel 2 and 3
-/// sizes in `sizes`.
+/// Sets each plugin's channel 2 and 3 sizes.
 fn place(sizes: [(u16, u16); 2]) {
     for (p, (ch2, ch3)) in PLUGINS.iter().zip(sizes) {
         p.place(true, 0, 0);
-        Emulator::set_plugin_min_fw_version(p.index, 0, 8, 1);
         Emulator::set_plugin_channel_sizes(p.index, ch2, ch3);
     }
 }
@@ -105,45 +105,36 @@ fn check_start_rules() -> Result<(), String> {
             ));
         }
     }
+    Ok(())
+}
 
-    const V0_8_0: (u16, u16, u16) = (0, 8, 0);
-    const V0_8_1: (u16, u16, u16) = (0, 8, 1);
-    for (label, system_fw, user_sizes, user_fw, starts) in [
-        (
-            "user setting a size and requiring 0.8.0",
-            V0_8_1,
-            (0x10, 0),
-            V0_8_0,
-            false,
-        ),
-        (
-            "system requiring 0.8.0, user setting a size",
-            V0_8_0,
-            (0, 0x10),
-            V0_8_1,
-            false,
-        ),
-        (
-            "system requiring 0.8.0, user without sizes",
-            V0_8_0,
-            (0, 0),
-            V0_8_1,
-            true,
-        ),
-    ] {
-        place([(0, 0), user_sizes]);
-        for (p, (major, minor, patch)) in PLUGINS.iter().zip([system_fw, user_fw]) {
-            Emulator::set_plugin_min_fw_version(p.index, major, minor, patch);
-        }
-        let found = (
+fn check_min_fw_version(emu: &Emulator) -> Result<(), String> {
+    for p in &PLUGINS {
+        place([(0x10, 0), (0, 0x10)]);
+        Emulator::set_plugin_min_fw_version(p.index, 0, 7, 2);
+        let starts = (
+            Emulator::system_plugin_to_launch(),
             Emulator::user_plugin_to_start(),
             Emulator::user_plugin_to_launch(true),
         );
-        if found != (starts, starts) {
+        if starts != (true, true, true) {
             return Err(format!(
-                "{label}: user plugin start {}, user plugin launch {}",
-                found.0, found.1
+                "a {} plugin requiring firmware 0.7.2: system plugin launch {}, user plugin \
+                 start {}, user plugin launch {}",
+                p.label, starts.0, starts.1, starts.2
             ));
+        }
+
+        emu.launch_usb_dpram(0);
+        for channel in [CH2, CH3] {
+            let (r, size, _, _) = emu.log_query(channel);
+            if (r, size) != (OraResult::Ok, 0x10) {
+                return Err(format!(
+                    "a {} plugin requiring firmware 0.7.2: channel {channel} query {r:?} with \
+                     size {size:#x}, want size 0x10",
+                    p.label
+                ));
+            }
         }
     }
     Ok(())

@@ -17,8 +17,8 @@ use onerom_config::mcu::{Family, Variant as McuVariant};
 use onerom_fw::{get_rom_files, read_rom_config};
 use onerom_gen::Builder;
 use onerom_metadata::{
-    DeviceMemoryView, Generations, METADATA_BASE, METADATA_SIZE, OneromMetadataHeader, Pointer,
-    ROM_SLOT_NO_IMAGE, generate_host_metadata_c, serialize,
+    DeviceMemoryView, FLASH_CS0_BASE_ADDR, FlashRegions, Generations, OneromMetadataHeader,
+    Pointer, ROM_SLOT_NO_IMAGE, generate_host_metadata_c, serialize,
 };
 
 use args::Args;
@@ -72,8 +72,9 @@ fn run() -> Result<()> {
         .map_err(|e| anyhow!("Build failed: {e}"))?;
 
     // Parse metadata back
-    let view = DeviceMemoryView::new(&metadata_buf, METADATA_BASE);
-    let mut header = OneromMetadataHeader::parse(&view, METADATA_BASE, Generations::UNKNOWN)
+    let metadata_base = FLASH_CS0_BASE_ADDR + FlashRegions::new(version).metadata.start;
+    let view = DeviceMemoryView::new(&metadata_buf, metadata_base);
+    let mut header = OneromMetadataHeader::parse(&view, metadata_base, Generations::UNKNOWN)
         .map_err(|e| anyhow!("Failed to parse generated metadata: {e:?}"))?;
 
     // The parse reads a slot's data pointer of ROM_SLOT_NO_IMAGE as null, and
@@ -87,8 +88,8 @@ fn run() -> Result<()> {
     }
 
     // Round-trip check: re-serialize and compare bytes
-    let mut re_serialized = vec![0u8; METADATA_SIZE];
-    serialize(&header, METADATA_BASE, &mut re_serialized)
+    let mut re_serialized = vec![0u8; metadata_buf.len()];
+    serialize(&header, metadata_base, &mut re_serialized)
         .map_err(|e| anyhow!("Round-trip re-serialize failed: {e:?}"))?;
     assert_eq!(
         metadata_buf, re_serialized,

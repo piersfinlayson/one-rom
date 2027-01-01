@@ -8,7 +8,7 @@ use onerom_app::{FlashPlanError, ImageProblem};
 use onerom_config::fw::FirmwareVersion;
 use onerom_fw_parser::{ImageFileError, ParseError};
 use onerom_gen::FileFormat;
-use onerom_metadata::{MaybeKnown, OneromBoardSize};
+use onerom_metadata::{FlashRegions, MaybeKnown, OneromBoardSize};
 
 use crate::device::flash_chips;
 use crate::hint;
@@ -30,6 +30,25 @@ fn plugin_way_out(newest_compatible: &Option<CompatibleRelease>) -> String {
             r.version, r.binary_url
         ),
         None => "\n  No version of this plugin supports the selected firmware version.".to_string(),
+    }
+}
+
+fn last_firmware_line(name: &str, last_firmware: &Option<FirmwareVersion>) -> String {
+    last_firmware.map_or_else(String::new, |last| {
+        format!("\n  The last firmware version that supports plugin '{name}' is {last}.")
+    })
+}
+
+/// Error text for how much less slot space `version` has than `installed`. Empty
+/// if it doesn't have less.
+fn less_space_line(installed: FirmwareVersion, version: FirmwareVersion) -> String {
+    let slots_start = |firmware| FlashRegions::new(firmware).slots_start;
+    match slots_start(version).saturating_sub(slots_start(installed)) {
+        0 => String::new(),
+        less => format!(
+            "\n  Firmware {version} has {}KB less space for ROM slots than firmware {installed}.",
+            less / 1024
+        ),
     }
 }
 
@@ -55,11 +74,39 @@ fn chip_range(chips: usize) -> String {
     }
 }
 
+/// A flash erase or write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashOperation {
+    Erase,
+    Write,
+}
+
+impl std::fmt::Display for FlashOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Erase => "erase",
+            Self::Write => "write",
+        })
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     #[error("Hit an error accessing USB:\n  {0}")]
     Usb(String),
+
+    /// One ROM didn't permit a flash erase or write.
+    #[error(
+        "One ROM refused to {operation} {len} bytes at {address:#010x}.{}\n  If its firmware is newer than this version of onerom, update onerom.",
+        if *.running { "\n  Stop One ROM and try again." } else { "" }
+    )]
+    FlashNotPermitted {
+        operation: FlashOperation,
+        address: u32,
+        len: u32,
+        running: bool,
+    },
 
     #[error("Hit an error accessing Airfrog {host}:\n  {reason}")]
     Airfrog { host: String, reason: String },
@@ -175,6 +222,14 @@ pub enum Error {
     #[error("--from and --to are the same One ROM.")]
     CloneOntoItself,
 
+    /// The destination's firmware is too new for `clone` to read its instance name
+    /// and USB serial override.
+    #[error(
+        "{}\n  Update onerom, or use --force to clone anyway.",
+        clone_destination_loss(*.version)
+    )]
+    CloneDestinationTooNew { version: FirmwareVersion },
+
     #[error("Slot {slot} contains {chips} chips.\n  Use --chip to choose one, from 0 to {}.", chips - 1)]
     ChipNeeded { slot: u8, chips: usize },
 
@@ -235,6 +290,11 @@ pub enum Error {
     /// onerom-gen's error building an image from a config.
     #[error("{0}")]
     Build(onerom_fw::Error),
+
+    /// A plugin on the One ROM doesn't support the firmware `update firmware` is
+    /// changing to.
+    #[error("{0}\n  Use --plugin to provide a version built for this firmware.")]
+    InstalledPluginForOtherFirmware(onerom_fw::Error),
 
     #[error("Hit an error accessing the serial port:\n  {0}")]
     SerialPort(String),
@@ -410,16 +470,27 @@ pub enum Error {
     #[error("{}", image_file_error_text(.0))]
     ImageFile(ImageFileError),
 
-    /// A chip set that doesn't fit on the flash. `advise_second_chip` where
-    /// `firmware build` built for a board without a second flash chip, and
-    /// the board and the firmware both support one.
+    /// A ROM slot doesn't fit in flash. `slot` starts at 0 and doesn't count
+    /// plugins. `advise_second_chip` adds advice to use `--size`.
     #[error(
-        "{error}{}",
+        "Hit an error building firmware.\n  ROM slot {slot} doesn't fit in flash.{}",
         if *.advise_second_chip { "\n  If the board size is larger than M, use --size." } else { "" }
     )]
     SlotDoesNotFit {
-        error: onerom_fw::Error,
+        slot: usize,
         advise_second_chip: bool,
+    },
+
+    /// A ROM slot doesn't fit in flash with the new firmware. `slot` starts at 0
+    /// and doesn't count plugins.
+    #[error(
+        "Hit an error building firmware.\n  ROM slot {slot} doesn't fit in flash.{}",
+        less_space_line(*.installed, *.version)
+    )]
+    RomSlotDoesNotFit {
+        slot: usize,
+        installed: FirmwareVersion,
+        version: FirmwareVersion,
     },
 
     #[error("Invalid '{0}' argument found:\n  {1}")]
@@ -557,8 +628,9 @@ pub enum Error {
     TurboBootMultiSlot(onerom_gen::Error),
 
     #[error(
-        "Plugin '{name}' version '{version}' is not compatible with firmware {from} or later.\n  The selected firmware version is {fw}.{}",
-        plugin_way_out(.newest_compatible)
+        "Plugin '{name}' version '{version}' is not compatible with firmware {from} or later.\n  The selected firmware version is {fw}.{}{}",
+        plugin_way_out(.newest_compatible),
+        last_firmware_line(.name, .last_firmware)
     )]
     PluginIncompatibleNewer {
         name: String,
@@ -566,6 +638,16 @@ pub enum Error {
         from: FirmwareVersion,
         fw: FirmwareVersion,
         newest_compatible: Option<CompatibleRelease>,
+        last_firmware: Option<FirmwareVersion>,
+    },
+
+    #[error(
+        "Plugin '{name}' version '{version}' uses plugin API version {api_version}, which is newer than this version of onerom supports.\n  Update onerom."
+    )]
+    PluginApiVersionTooNew {
+        name: String,
+        version: PluginVersion,
+        api_version: u32,
     },
 
     #[error("Failed to decode {} from '{path}':\n  {message}", .format.display_name())]
@@ -1130,6 +1212,21 @@ pub fn image_file_warning(error: &ImageFileError) -> String {
     format!("Warning: This image file {reason} (continuing due to --force)")
 }
 
+/// Text used by [`Error::CloneDestinationTooNew`] and `--force`'s warning.
+fn clone_destination_loss(version: FirmwareVersion) -> String {
+    format!(
+        "The destination's firmware v{version} is newer than this version of onerom supports.\n  If it has an instance name or USB serial override, it would be lost."
+    )
+}
+
+/// The `clone --force` warning when the destination's firmware is too new.
+pub fn clone_destination_warning(version: FirmwareVersion) -> String {
+    format!(
+        "Warning: {}\n  Continuing due to --force.",
+        clone_destination_loss(version)
+    )
+}
+
 /// The warning printed under `--force` in place of the error for `problem`.
 pub fn image_problem_warning(problem: &ImageProblem) -> String {
     match problem {
@@ -1252,12 +1349,23 @@ impl From<onerom_app::PluginError> for Error {
                 from,
                 fw,
                 newest_compatible,
+                last_firmware,
             } => Error::PluginIncompatibleNewer {
                 name,
                 version,
                 from,
                 fw,
                 newest_compatible,
+                last_firmware,
+            },
+            P::UnknownApiVersion {
+                name,
+                version,
+                api_version,
+            } => Error::PluginApiVersionTooNew {
+                name,
+                version,
+                api_version,
             },
             P::BinaryTooSmall(src, actual, min) => Error::PluginBinaryTooSmall(src, actual, min),
             P::InvalidMagic(src, got, expected) => Error::PluginInvalidMagic(src, got, expected),

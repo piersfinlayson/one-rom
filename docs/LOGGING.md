@@ -11,8 +11,6 @@ Boot logging is always compiled in.  Extra debug logging is off by default, and 
 DEBUG_LOGGING=1 make
 ```
 
-As of firmware v0.8.0 debug logging does not compile, as the image becomes too large for the firmware's flash region.
-
 ## USB
 
 One ROM's system USB plugin sends the log to its CDC serial port.  Use a terminal to view it, for example `onerom monitor log`, `screen`, `minicom`, etc.
