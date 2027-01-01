@@ -106,6 +106,15 @@ fn hgap() -> String {
     " ".repeat(PIN_W + 4)
 }
 
+/// `fire-28-a` covers every Fire 28 rev A PCB and its `jumper_header` is the
+/// header of A2 onwards.
+const FIRE_28_A_WARNING: &str = r#"
+Warning: This drawing is incorrect for a PCB marked "Fire 28 rev A" on the underside.
+  - The pin labelled 5V is actually 3.3V. Connecting 5V to it will destroy the One ROM.
+  - There is no GND pin below the pin labelled 5V.
+  - SWDIO and SWCLK are swapped on rev A.
+"#;
+
 const HTOP: &str = "┌───────────┐";
 const HDIV: &str = "├───────────┤";
 const HBOT: &str = "└───────────┘";
@@ -306,6 +315,9 @@ pub fn render_pin_header(board: &Board) -> Option<String> {
     }
     if has_nc {
         out.push_str("  n/c = pin fitted but not connected\n");
+    }
+    if matches!(board, Board::Fire28A) {
+        out.push_str(FIRE_28_A_WARNING);
     }
 
     Some(out)
@@ -598,6 +610,20 @@ mod tests {
         assert!(!s.contains("│ X "));
         assert!(s.contains("X1"));
         assert!(s.contains("X2"));
+    }
+
+    #[test]
+    fn pin_header_warns_on_fire_28_a_only() {
+        use onerom_config::hw::BOARDS;
+        for board in BOARDS {
+            if let Some(s) = render_pin_header(&board) {
+                assert_eq!(
+                    s.ends_with(FIRE_28_A_WARNING),
+                    matches!(board, Board::Fire28A),
+                    "{board:?}"
+                );
+            }
+        }
     }
 
     #[test]

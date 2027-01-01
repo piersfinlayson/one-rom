@@ -14,3 +14,10 @@ fn a_header_with_unconnected_pins() {
     println!("$ onerom inspect header --board fire-24-a");
     show_pin_header(&Board::Fire24A);
 }
+
+/// fire-28-a's drawing is incorrect for its first PCB.
+#[test]
+fn a_header_with_a_warning() {
+    println!("$ onerom board header --board fire-28-a");
+    show_pin_header(&Board::Fire28A);
+}
