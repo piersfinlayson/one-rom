@@ -27,9 +27,11 @@ In detail:
   - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
   - Fix: `save`, `update` and `clone` failed with firmware released after the CLI's last known version.
 - Studio:
+  - The USB list displays each One ROM Fire's board and serial, for example `Fire 28 D E126C9F97C10ADAC`. Previously it displayed the USB ID, for example `Fire USB (1209:F542)`.
   - An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update Studio if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
   - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
   - Fix: Open in Create failed with firmware released after Studio's last known version.
+  - Fix: with more than one One ROM connected, Studio might select a different one after a reboot.
 - Plugins:
   - USB 0.3.6
     - A running One ROM's firmware, metadata and system plugin can no longer be erased. Previously they could be, bricking One ROM.
@@ -46,7 +48,7 @@ In detail:
     - `ORA_ID_GET_RUNTIME_INFO`
     - `ORA_ID_REBOOT_BOOTSEL`
     - `ORA_ID_REGISTER_IRQ`
-  - Breaking: removed `ORA_DEFINE_PIO_PLUGIN`. PIO plugin have never been supported.
+  - Breaking: removed `ORA_DEFINE_PIO_PLUGIN`. PIO plugins have never been supported.
   - User plugins now have 1.5KB of RAM, increased from 1KB.
   - New: a plugin can claim TIMER0 alarm 0.
   - New: `ORA_METADATA_KEY_DATA_SLEW` and `ORA_METADATA_KEY_DATA_DRIVE` to allow a plugin to read the data pins' slew rate and drive strength.

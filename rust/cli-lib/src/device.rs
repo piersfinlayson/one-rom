@@ -156,27 +156,16 @@ impl std::fmt::Display for Device {
             Some(Firmware::OneRom(ParsedDevice::Original(sdrr)))
                 if sdrr.flash.as_ref().and_then(|f| f.board.as_ref()).is_some() =>
             {
-                let info = sdrr.flash.as_ref().unwrap();
-                let board = info.board.as_ref().unwrap();
-                let fw_version = &info.version;
-                format!(
-                    "One ROM {}{} - Firmware: {fw_version}",
-                    board_label(board),
-                    size_suffix(self.board_size)
-                )
+                let fw_version = &sdrr.flash.as_ref().unwrap().version;
+                format!("One ROM {} - Firmware: {fw_version}", self.board_and_size())
             }
             Some(Firmware::OneRom(ParsedDevice::Schema(onerom))) if onerom.info().is_some() => {
                 let info = onerom.info().unwrap();
-                let hw_rev = onerom.metadata().map(|m| m.hw.hw_rev.as_str());
                 let fw_version = format!(
                     "v{}.{}.{}",
                     info.major_version, info.minor_version, info.patch_version
                 );
-                format!(
-                    "One ROM {}{} - Firmware: {fw_version}",
-                    board_part(hw_rev),
-                    size_suffix(self.board_size)
-                )
+                format!("One ROM {} - Firmware: {fw_version}", self.board_and_size())
             }
             Some(Firmware::Lab(lab)) => {
                 let info = &lab.info;
@@ -186,15 +175,11 @@ impl std::fmt::Display for Device {
                 );
                 format!(
                     "One ROM Lab {} - Firmware: {fw_version}",
-                    lab_board_part(lab)
+                    self.board_and_size()
                 )
             }
-            Some(Firmware::OneRom(_)) | None => match self.commissioned_hw_rev() {
-                Some(hw_rev) => format!(
-                    "One ROM {}{} - Firmware: n/a  ",
-                    board_part(Some(hw_rev)),
-                    size_suffix(self.board_size)
-                ),
+            Some(Firmware::OneRom(_)) | None => match self.displayed_hw_rev() {
+                Some(_) => format!("One ROM {} - Firmware: n/a  ", self.board_and_size()),
                 None => "Unknown           - Firmware: n/a  ".to_string(),
             },
         };
@@ -214,6 +199,17 @@ impl std::fmt::Debug for Device {
 }
 
 impl Device {
+    /// A USB device that hasn't been read.
+    /// [`read_device_info`](crate::usb::read_device_info) reads it.
+    pub fn from_usb(info: DeviceInfo) -> Self {
+        Self::new(
+            info.vendor_id(),
+            info.product_id(),
+            info.serial_number().map(str::to_owned),
+            Link::Usb(info),
+        )
+    }
+
     /// A device that hasn't been read.
     pub(crate) fn new(vid: u16, pid: u16, serial: Option<String>, link: Link) -> Self {
         Self {
@@ -338,6 +334,43 @@ impl Device {
         match self.firmware.as_ref()? {
             Firmware::OneRom(onerom) => Some(onerom),
             Firmware::Lab(_) => None,
+        }
+    }
+
+    /// The board `Display` shows, with its text there, such as "Fire 40 D (L)".
+    /// `None` where this build doesn't know the board.
+    pub fn displayed_board(&self) -> Option<(Board, String)> {
+        let board = Board::try_from_str(self.displayed_hw_rev()?)?;
+        Some((board, self.board_and_size()))
+    }
+
+    /// The board name `Display` shows: the firmware's, or the commissioned
+    /// board's where the firmware isn't recognised.
+    fn displayed_hw_rev(&self) -> Option<&str> {
+        match self.firmware.as_ref() {
+            Some(Firmware::OneRom(ParsedDevice::Original(sdrr))) => sdrr
+                .flash
+                .as_ref()
+                .and_then(|flash| flash.board.as_ref())
+                .map(Board::name)
+                .or_else(|| self.commissioned_hw_rev()),
+            Some(Firmware::OneRom(ParsedDevice::Schema(onerom))) if onerom.info().is_some() => {
+                onerom.metadata().map(|m| m.hw.hw_rev.as_str())
+            }
+            Some(Firmware::Lab(lab)) => lab_hw_rev(lab),
+            Some(Firmware::OneRom(_)) | None => self.commissioned_hw_rev(),
+        }
+    }
+
+    /// `Display`'s text for the board, with the size for a One ROM.
+    fn board_and_size(&self) -> String {
+        match self.firmware.as_ref() {
+            Some(Firmware::Lab(lab)) => lab_board_part(lab),
+            _ => format!(
+                "{}{}",
+                board_part(self.displayed_hw_rev()),
+                size_suffix(self.board_size)
+            ),
         }
     }
 
@@ -799,5 +832,53 @@ mod tests {
         // One ROM is running on the USB plugin's ID, even where this build
         // can't read its firmware.
         assert!(!is_bootloader(USB_PLUGIN_VID, USB_PLUGIN_PID));
+    }
+
+    /// Studio's USB list takes its board from `displayed_board`, so that has to
+    /// be the text on the device's line. The forms are the ones agreed for the
+    /// list, so they're quoted.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn the_displayed_board_is_the_one_on_the_device_line() {
+        use OneromBoardSize::{BoardSizeL, BoardSizeM};
+        use onerom_metadata::OTP_COMMISSIONING_AREA_FIRST_ROW;
+        use onerom_metadata::otp::{
+            CommissioningArea, CommissioningValues, NewCommissioningInstance,
+        };
+
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config::default());
+        let airfrog = Airfrog::connect(fake.host(), None).await.unwrap();
+        let mut device = Device::new(0, 0, None, Link::Airfrog(airfrog));
+        assert_eq!(device.displayed_board(), None);
+
+        // Without firmware it's the commissioned board.
+        for (name, size, expected) in [
+            ("fire-28-d", BoardSizeM, "Fire 28 D"),
+            ("fire-40-b", BoardSizeL, "Fire 40 B (L)"),
+            ("fire-24-usb-b", BoardSizeM, "Fire 24 B"),
+            ("fire-24-eadb01", BoardSizeM, "Fire 24 EADB01"),
+        ] {
+            let board = Board::try_from_str(name).unwrap();
+            let values = CommissioningValues::new(board, "piers.rocks", "20260101", 1).unwrap();
+            let mut rows = vec![0; 64];
+            for write in NewCommissioningInstance::new(&values, OTP_COMMISSIONING_AREA_FIRST_ROW)
+                .unwrap()
+                .writes(&[0; 64])
+            {
+                rows[usize::from(write.row - OTP_COMMISSIONING_AREA_FIRST_ROW)] = write.value;
+            }
+            device.commissioning = Commissioning::Read(CommissioningArea::parse(&rows));
+            device.board_size = Some(MaybeKnown::Known(size));
+
+            assert_eq!(
+                device.displayed_board(),
+                Some((board, expected.to_string()))
+            );
+            let line = device.to_string();
+            assert!(
+                line.starts_with(&format!("One ROM {expected} - ")),
+                "{line}"
+            );
+        }
     }
 }

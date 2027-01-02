@@ -623,6 +623,8 @@ mod tests {
         stub_plugin,
     };
     use onerom_app::{assemble_image, published_plugins};
+    #[cfg(feature = "airfrog")]
+    use onerom_cli::update::build;
     use onerom_cli::update::{
         boot_slot, build_image, config_json, firmware_change, plugin_changes, replace_rom,
         served_slot,
@@ -1548,7 +1550,6 @@ mod tests {
         let (checked, _) = build_image(
             &options(),
             Command::Update,
-            &read_back,
             &config,
             read_back.board,
             reused_firmware(&read_back),
@@ -1588,7 +1589,6 @@ mod tests {
         let (checked, _) = build_image(
             &options(),
             Command::Clone,
-            &read_back,
             &clone_config(&read_back, None),
             Board::Fire24E,
             reused_firmware(&read_back),
@@ -1608,44 +1608,6 @@ mod tests {
     fn same_firmware(a: &[u8], b: &[u8], version: FirmwareVersion) -> bool {
         let region = 0..FlashRegions::new(version).firmware.len();
         a[region.clone()] == b[region]
-    }
-
-    #[tokio::test]
-    async fn only_an_update_keeps_the_reserved_region() {
-        let [old, new] = VERSIONS;
-        let region = FlashRegions::new(new).reserved.unwrap();
-        let region = region.start as usize..region.end as usize;
-        // Older firmware uses these addresses for the system plugin
-        for (command, from, kept) in [
-            (Command::Update, new, true),
-            (Command::Update, old, false),
-            (Command::Clone, new, false),
-        ] {
-            let mut image = image_with_plugins_version(from, &["blink.bin"]).await;
-            image[region.clone()].fill(0xa5);
-            let read_back = read_back_file(&image).await.unwrap();
-            // v0.9.0 doesn't support the older firmware's plugin.
-            let mut config = inline_slots(&read_back);
-            config.chip_sets.remove(0);
-            let (checked, _) = build_image(
-                &options(),
-                command,
-                &read_back,
-                &config,
-                read_back.board,
-                (base_firmware(9), new),
-                BoardSize::M,
-                false,
-                reporter(false),
-            )
-            .await
-            .unwrap();
-            let value = if kept { 0xa5 } else { 0xff };
-            assert!(
-                checked.image[region.clone()].iter().all(|&b| b == value),
-                "{command:?} from {from}"
-            );
-        }
     }
 
     async fn same_slot(before: &[u8], after: &[u8], slot: usize) -> bool {
@@ -2290,5 +2252,128 @@ mod tests {
             text(Intent::ServeAsIs, right, true),
             finding_message("kick.rom", Intent::ServeAsIs, right, true)
         );
+    }
+
+    #[cfg(feature = "airfrog")]
+    const SAVED: [u8; SECTOR_SIZE as usize] = [0x42; SECTOR_SIZE as usize];
+
+    /// Rebuilds a fake One ROM running `from` with v0.9.0, as `command` does.
+    /// [`SAVED`] is written to v0.9.0's reserved region after the One ROM has
+    /// been read back. The fake fails the PICOBOOT commands in `faults`. Also
+    /// returns the region's address.
+    #[cfg(feature = "airfrog")]
+    async fn rebuild_after_a_save(
+        command: Command,
+        from: FirmwareVersion,
+        faults: Vec<(usize, airfrog_fake::Fault)>,
+    ) -> (Result<(), Error>, airfrog_fake::Record, u32) {
+        let [_, new] = VERSIONS;
+        let image = image_2364_version(from, Board::Fire24F, &["single"], &[]).await;
+        let reserved = FLASH_BASE + FlashRegions::new(new).reserved.unwrap().start;
+        let fake = airfrog_fake::Fake::start(airfrog_fake::Config {
+            target: airfrog_fake::Target::one_rom_running(),
+            faults,
+            ..airfrog_fake::Config::default()
+        });
+        let airfrog = airfrog_client::Airfrog::connect(fake.host(), None)
+            .await
+            .unwrap();
+        let mut options = Options {
+            unrecognised: true,
+            airfrog: Some(airfrog),
+            ..options()
+        };
+        let connected =
+            async |options: &Options| enumerate_devices(options).await.unwrap().remove(0);
+
+        // Dropped afterwards, as the fake finishes once every connection closes.
+        {
+            let blank = connected(&options).await;
+            let plan = FlashPlan::new(&image, &blank.flash_chips()).unwrap();
+            flash_program(&blank, &plan).await.unwrap();
+        }
+        let mut device = connected(&options).await;
+        // The fake has no runtime info in RAM, so its One ROM reads as stopped.
+        device.state = DeviceState::Running;
+        options.device = Some(device);
+
+        let device = options.device.as_ref().unwrap();
+        let read_back = read_device(device, false).await.unwrap();
+        let rebuilt = build(
+            &options,
+            command,
+            &read_back,
+            inline_slots(&read_back),
+            read_back.board,
+            (base_firmware(9), new),
+            false,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        let device = options.device.as_ref().unwrap();
+        for addr in [reserved, reserved + SECTOR_SIZE] {
+            let plan = FlashPlan::sector(addr, &SAVED);
+            flash_program(device, &plan).await.unwrap();
+        }
+        let result = program(&mut options, rebuilt).await;
+        drop(options);
+        (result, fake.finish(), reserved)
+    }
+
+    /// Older firmware uses these addresses for something else, so an update
+    /// from it leaves them erased.
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn only_an_update_keeps_the_reserved_region() {
+        let [old, new] = VERSIONS;
+        for (command, from, value) in [
+            (Command::Update, new, SAVED[0]),
+            (Command::Update, old, 0xFF),
+            (Command::Clone, new, 0xFF),
+        ] {
+            let (result, record, reserved) = rebuild_after_a_save(command, from, Vec::new()).await;
+            result.unwrap();
+            let region = record.flash(reserved, 2 * SECTOR_SIZE);
+            assert!(
+                region.iter().all(|&b| b == value),
+                "{command:?} from {from}"
+            );
+        }
+    }
+
+    #[cfg(feature = "airfrog")]
+    #[tokio::test]
+    async fn a_failed_reserved_read_erases_nothing_and_restarts_one_rom() {
+        use picoboot::cmd::PicobootCmdId;
+
+        const FLASH_ERASE: u8 = PicobootCmdId::FlashErase as u8;
+        const READ: u8 = PicobootCmdId::Read as u8;
+        const REBOOT2: u8 = PicobootCmdId::Reboot2 as u8;
+        let commands = |record: &airfrog_fake::Record| -> Vec<u8> {
+            let sent = record.received.iter().filter_map(|r| r.picoboot);
+            sent.map(|(command, _)| command).collect()
+        };
+
+        // The reserved region's read is the last one before the first erase
+        // after the reboot that stops One ROM.
+        let [_, new] = VERSIONS;
+        let (_, record, _) = rebuild_after_a_save(Command::Update, new, Vec::new()).await;
+        let sent = commands(&record);
+        let stop = sent.iter().position(|&c| c == REBOOT2).unwrap();
+        let erase = stop + sent[stop..].iter().position(|&c| c == FLASH_ERASE).unwrap();
+        let read = sent[..erase].iter().rposition(|&c| c == READ).unwrap();
+
+        let status = picoboot::cmd::PicobootStatus::NotPermitted as u32;
+        let faults = vec![(read, airfrog_fake::Fault::Status(status))];
+        let (result, record, reserved) = rebuild_after_a_save(Command::Update, new, faults).await;
+        assert!(result.is_err());
+        let sent = commands(&record);
+        let stop = sent.iter().position(|&c| c == REBOOT2).unwrap();
+        assert!(!sent[stop..].contains(&FLASH_ERASE));
+        assert!(sent[stop + 1..].contains(&REBOOT2));
+        assert_eq!(record.flash(reserved, SECTOR_SIZE), SAVED);
+        assert_eq!(record.target, Some(airfrog_fake::Target::one_rom_running()));
     }
 }

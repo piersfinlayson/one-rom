@@ -5044,6 +5044,7 @@ version = "0.8.0"
 dependencies = [
  "airfrog-cli",
  "airfrog-client",
+ "airfrog-fake",
  "base64 0.22.1",
  "built",
  "clap",
@@ -5425,6 +5426,7 @@ dependencies = [
  "iced",
  "iced_runtime",
  "log",
+ "nusb",
  "onerom-app",
  "onerom-cli",
  "onerom-config",

@@ -299,6 +299,23 @@ fn refused(toml: &str, expected: &str) {
     assert!(msg.contains(expected), "unexpected error: {msg}");
 }
 
+/// `err` should contain each of `values`, and not as part of a longer word.
+fn assert_contains(err: &str, values: &[&str]) {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for value in values {
+        let found = err.match_indices(value).any(|(at, _)| {
+            !err[..at].ends_with(word) && !err[at + value.len()..].starts_with(word)
+        });
+        assert!(found, "no {value} in: {err}");
+    }
+}
+
+/// Parse a schema that should be refused with an error containing `values`.
+fn refused_with(toml: &str, values: &[&str]) {
+    let err = Schema::parse(toml).expect_err("schema should have been refused");
+    assert_contains(&err.to_string(), values);
+}
+
 // ===========================================================================
 // The fixture, and the real schema
 // ===========================================================================
@@ -358,17 +375,25 @@ fn a_since_marker_naming_the_governing_structure_is_accepted() {
 /// both.
 #[test]
 fn a_since_marker_naming_another_structure_is_refused() {
-    refused(
+    refused_with(
         &schema_toml("since_runtime_version = 3\ndefault_if_absent = 0", ""),
-        "is governed by onerom_metadata_header_t",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "onerom_runtime_info_t",
+            "onerom_metadata_header_t",
+        ],
     );
 }
 
 #[test]
 fn a_deprecated_marker_naming_another_structure_is_refused() {
-    refused(
+    refused_with(
         &schema_toml("deprecated_info_version = 3", ""),
-        "is governed by onerom_metadata_header_t",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "onerom_info_t",
+            "onerom_metadata_header_t",
+        ],
     );
 }
 
@@ -396,9 +421,13 @@ fn a_shared_structure_takes_the_metadata_marker() {
 
 #[test]
 fn a_shared_structure_does_not_take_the_runtime_marker() {
-    refused(
+    refused_with(
         &shared_slot_toml("since_runtime_version = 3\ndefault_if_absent = 0"),
-        "onerom_rom_slot_t is governed by onerom_metadata_header_t",
+        &[
+            "onerom_rom_slot_t.slot_id",
+            "onerom_runtime_info_t",
+            "onerom_metadata_header_t",
+        ],
     );
 }
 
@@ -422,35 +451,50 @@ fn a_runtime_only_structure_takes_the_runtime_marker() {
 
 #[test]
 fn two_since_markers_are_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "since_info_version = 3\nsince_metadata_version = 3\ndefault_if_absent = 0",
             "",
         ),
-        "names both onerom_info_t and onerom_metadata_header_t in since markers",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "since",
+            "onerom_info_t",
+            "onerom_metadata_header_t",
+        ],
     );
 }
 
 #[test]
 fn two_deprecated_markers_are_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "deprecated_metadata_version = 3\ndeprecated_runtime_version = 3",
             "",
         ),
-        "names both onerom_metadata_header_t and onerom_runtime_info_t in deprecated markers",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "deprecated",
+            "onerom_metadata_header_t",
+            "onerom_runtime_info_t",
+        ],
     );
 }
 
 #[test]
 fn a_since_and_a_deprecated_marker_naming_different_structures_are_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "since_metadata_version = 3\ndefault_if_absent = 0\ndeprecated_info_version = 4",
             "",
         ),
-        "appeared in a generation of onerom_metadata_header_t but is deprecated from a \
-         generation of onerom_info_t",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "since",
+            "deprecated",
+            "onerom_metadata_header_t",
+            "onerom_info_t",
+        ],
     );
 }
 
@@ -464,7 +508,7 @@ fn a_schema_release_that_is_not_a_version_is_refused() {
         "firmware_release = \"0.8.0\"",
         "firmware_release = \"next\"",
     );
-    refused(&toml, "[schema] firmware_release is 'next'");
+    refused_with(&toml, &["firmware_release", "next"]);
 }
 
 #[test]
@@ -474,9 +518,9 @@ fn a_versions_release_that_is_not_a_version_is_refused() {
         "\n[[versions]]\nstruct_name = \"onerom_info_t\"\nversion = 3\n\
          first_release = \"0.8\"",
     );
-    refused(
+    refused_with(
         &raise(&toml, "ONEROM_INFO_VERSION", 3),
-        "first_release on the [[versions]] entry for onerom_info_t version 3 is '0.8'",
+        &["onerom_info_t", "3", "first_release", "0.8"],
     );
 }
 
@@ -486,18 +530,18 @@ fn a_release_written_with_a_leading_zero_is_refused() {
         "firmware_release = \"0.8.0\"",
         "firmware_release = \"0.08.0\"",
     );
-    refused(&toml, "[schema] firmware_release is '0.08.0'");
+    refused_with(&toml, &["firmware_release", "0.08.0"]);
 }
 
 #[test]
 fn a_constant_release_that_is_not_a_version_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n\
              ora_api = true\nfirst_release = \"v0.8.0\"",
         ),
-        "first_release on constant SPARE is 'v0.8.0'",
+        &["SPARE", "first_release", "v0.8.0"],
     );
 }
 
@@ -507,17 +551,25 @@ fn a_constant_release_that_is_not_a_version_is_refused() {
 
 #[test]
 fn a_since_marker_without_a_default_is_refused() {
-    refused(
+    refused_with(
         &schema_toml("since_metadata_version = 3", ""),
-        "no default_if_absent",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "since_metadata_version",
+            "default_if_absent",
+        ],
     );
 }
 
 #[test]
 fn a_default_without_a_since_marker_is_refused() {
-    refused(
+    refused_with(
         &schema_toml("default_if_absent = 0", ""),
-        "no generation it appeared in",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "default_if_absent",
+            "since_metadata_version",
+        ],
     );
 }
 
@@ -525,28 +577,42 @@ fn a_default_without_a_since_marker_is_refused() {
 /// cannot hold would surface as a compile error inside generated code.
 #[test]
 fn a_default_too_large_for_the_field_is_refused() {
-    refused(
+    refused_with(
         &schema_toml("since_metadata_version = 3\ndefault_if_absent = 65536", ""),
-        "default_if_absent 65536, which a u16 cannot hold",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "default_if_absent",
+            "65536",
+            "65535",
+        ],
     );
 }
 
 #[test]
 fn a_negative_default_is_refused() {
-    refused(
+    refused_with(
         &schema_toml("since_metadata_version = 3\ndefault_if_absent = -1", ""),
-        "default_if_absent -1, which a u16 cannot hold",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "default_if_absent",
+            "-1",
+            "65535",
+        ],
     );
 }
 
 #[test]
 fn a_default_that_is_not_a_number_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "since_metadata_version = 3\ndefault_if_absent = \"none\"",
             "",
         ),
-        "and a default is a whole number",
+        &[
+            "onerom_hardware_info_t.board_id",
+            "default_if_absent",
+            "none",
+        ],
     );
 }
 
@@ -554,9 +620,9 @@ fn a_default_that_is_not_a_number_is_refused() {
 /// the parser handing back a value its own `TryFrom` refuses.
 #[test]
 fn an_enum_default_that_is_not_a_variant_is_refused() {
-    refused(
+    refused_with(
         &enum_field_toml("since_metadata_version = 3\ndefault_if_absent = 3"),
-        "default_if_absent 3, which is not a variant of onerom_mode_t",
+        &["onerom_hardware_info_t.mode", "3", "onerom_mode_t"],
     );
 }
 
@@ -597,14 +663,14 @@ fn a_marker_on_an_array_of_u16_is_accepted() {
 /// The parser reads a two-dimensional array as bytes.
 #[test]
 fn a_marker_on_a_two_dimensional_array_of_u16_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "\n[[structs.fields]]\nname = \"words\"\nkind = \"inline_array2d\"\n\
              element = \"u16\"\nrows = 2\ncols = 2\n\
              since_metadata_version = 3\ndefault_if_absent = 0",
             "",
         ),
-        "a two-dimensional array with a generation marker must be u8 not u16",
+        &["onerom_hardware_info_t.words", "u16"],
     );
 }
 
@@ -618,24 +684,24 @@ fn a_marker_on_a_nullable_pointer_is_accepted() {
 
 #[test]
 fn a_marker_on_a_pointer_that_is_not_nullable_is_refused() {
-    refused(
+    refused_with(
         &pointer_field_toml(
             "nullable = false\nsince_runtime_version = 3\ndefault_if_absent = \"null\"",
         ),
-        "a generation marker on a struct_ptr that is not nullable",
+        &["onerom_runtime_info_t.later", "nullable"],
     );
 }
 
 /// Nobody reads a padding field, so there is nothing to hand one back.
 #[test]
 fn a_marker_on_padding_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[structs.fields]]\nname = \"spare\"\nkind = \"padding\"\nsize = 2\n\
              since_runtime_version = 3\ndefault_if_absent = 0",
         ),
-        "a generation marker on a padding field, and nothing reads a padding field",
+        &["onerom_runtime_info_t.spare", "padding"],
     );
 }
 
@@ -644,9 +710,9 @@ fn a_marker_on_padding_is_refused() {
 /// one - the pointer to it, held in an ordinary structure, is accepted above.
 #[test]
 fn a_marker_on_a_flexible_array_member_is_refused() {
-    refused(
+    refused_with(
         &tagged_fam_toml("since_metadata_version = 3\ndefault_if_absent = 0"),
-        "states its own length in its bytes rather than taking one from a generation",
+        &["onerom_alg_cs_config_t.clkdiv", "FAM"],
     );
 }
 
@@ -656,17 +722,22 @@ fn a_marker_on_a_flexible_array_member_is_refused() {
 
 #[test]
 fn a_pointer_default_that_is_not_null_is_refused() {
-    refused(
+    refused_with(
         &pointer_field_toml("nullable = true\nsince_runtime_version = 3\ndefault_if_absent = 0"),
-        "a struct_ptr that is not there is \"null\"",
+        &[
+            "onerom_runtime_info_t.later",
+            "default_if_absent",
+            "0",
+            "null",
+        ],
     );
 }
 
 #[test]
 fn a_listed_array_default_of_the_wrong_length_is_refused() {
-    refused(
+    refused_with(
         &array_field_toml("since_metadata_version = 3\ndefault_if_absent = [1, 2]"),
-        "default_if_absent of 2 elements, and the field holds 4",
+        &["onerom_hardware_info_t.pins", "default_if_absent", "2", "4"],
     );
 }
 
@@ -674,35 +745,40 @@ fn a_listed_array_default_of_the_wrong_length_is_refused() {
 /// even where they flatten to the right total.
 #[test]
 fn a_two_dimensional_default_of_the_wrong_shape_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "\n[[structs.fields]]\nname = \"matrix\"\nkind = \"inline_array2d\"\n\
              element = \"u8\"\nrows = 2\ncols = 3\n\
              since_metadata_version = 3\ndefault_if_absent = [[1, 2, 3, 4], [5, 6]]",
             "",
         ),
-        "default_if_absent that is not the field's shape, which is 2 rows of 3",
+        &[
+            "onerom_hardware_info_t.matrix",
+            "default_if_absent",
+            "2",
+            "3",
+        ],
     );
 }
 
 #[test]
 fn an_array_default_element_too_large_is_refused() {
-    refused(
+    refused_with(
         &array_field_toml("since_metadata_version = 3\ndefault_if_absent = 256"),
-        "default_if_absent 256 is too large for a u8",
+        &["onerom_hardware_info_t.pins", "256", "255"],
     );
 }
 
 #[test]
 fn a_u16_array_default_element_too_large_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "\n[[structs.fields]]\nname = \"words\"\nkind = \"inline_array\"\n\
              element = \"u16\"\ncount = 2\n\
              since_metadata_version = 3\ndefault_if_absent = 65536",
             "",
         ),
-        "default_if_absent 65536 is too large for a u16",
+        &["onerom_hardware_info_t.words", "65536", "65535"],
     );
 }
 
@@ -722,20 +798,26 @@ fn a_gated_array_and_its_count_at_the_same_generation_are_accepted() {
 /// while the array it measures is fully written.
 #[test]
 fn a_gated_count_whose_array_is_not_gated_is_refused() {
-    refused(
+    refused_with(
         &counted_array_toml("", "since_runtime_version = 3\ndefault_if_absent = 0"),
-        "counts tags and is gated on generation 3, which tags is not",
+        &[
+            "onerom_runtime_info_t.tag_count",
+            "onerom_runtime_info_t.tags",
+        ],
     );
 }
 
 #[test]
 fn a_gated_count_at_another_generation_than_its_array_is_refused() {
-    refused(
+    refused_with(
         &counted_array_toml(
             "since_runtime_version = 4\ndefault_if_absent = \"null\"",
             "since_runtime_version = 3\ndefault_if_absent = 0",
         ),
-        "counts tags and is gated on generation 3, which tags is not",
+        &[
+            "onerom_runtime_info_t.tag_count",
+            "onerom_runtime_info_t.tags",
+        ],
     );
 }
 
@@ -743,12 +825,17 @@ fn a_gated_count_at_another_generation_than_its_array_is_refused() {
 /// it is zero.
 #[test]
 fn a_gated_count_defaulting_to_anything_but_zero_is_refused() {
-    refused(
+    refused_with(
         &counted_array_toml(
             "since_runtime_version = 3\ndefault_if_absent = \"null\"",
             "since_runtime_version = 3\ndefault_if_absent = 2",
         ),
-        "counts tags, which is not there below generation 3, so its default_if_absent is 0",
+        &[
+            "onerom_runtime_info_t.tag_count",
+            "default_if_absent",
+            "0",
+            "tags",
+        ],
     );
 }
 
@@ -770,9 +857,28 @@ fn a_gated_array_with_an_ungated_count_is_accepted() {
 /// field of that same structure gated on it has to come after it.
 #[test]
 fn a_marker_ahead_of_the_version_field_is_refused() {
-    refused(
+    refused_with(
         &ahead_of_the_metadata_version("since_metadata_version = 3\ndefault_if_absent = 0"),
-        "declared at or before onerom_metadata_header_t.version",
+        &[
+            "onerom_metadata_header_t.early",
+            "onerom_metadata_header_t.version",
+        ],
+    );
+}
+
+/// A host reads the version field to learn whether a gated field is there.
+#[test]
+fn a_marker_on_the_version_field_is_refused() {
+    let anchor = "generation_slot = \"metadata\"\n\n[[structs.fields]]\nname = \"version\"\n\
+                  kind = \"scalar\"\ntype = \"u32\"";
+    let toml = replaced(
+        &schema_toml("", ""),
+        anchor,
+        &format!("{anchor}\nsince_metadata_version = 3\ndefault_if_absent = 0"),
+    );
+    refused_with(
+        &toml,
+        &["onerom_metadata_header_t.version", "version_field"],
     );
 }
 
@@ -808,12 +914,12 @@ fn deprecation_after_introduction_is_accepted() {
 
 #[test]
 fn deprecation_before_introduction_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "since_metadata_version = 3\ndefault_if_absent = 0\ndeprecated_metadata_version = 2",
             "",
         ),
-        "only appeared in generation 3",
+        &["onerom_hardware_info_t.board_id", "2", "3"],
     );
 }
 
@@ -823,25 +929,25 @@ fn deprecation_before_introduction_is_refused() {
 
 #[test]
 fn a_versions_entry_for_an_unversioned_structure_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[versions]]\nstruct_name = \"onerom_hardware_info_t\"\nversion = 2\n\
              first_release = \"0.7.0\"",
         ),
-        "not a versioned structure",
+        &["[[versions]]", "onerom_hardware_info_t"],
     );
 }
 
 #[test]
 fn a_second_entry_for_one_generation_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[versions]]\nstruct_name = \"onerom_info_t\"\nversion = 2\n\
              first_release = \"0.7.1\"",
         ),
-        "more than one entry for onerom_info_t version 2",
+        &["[[versions]]", "onerom_info_t", "2"],
     );
 }
 
@@ -861,21 +967,24 @@ fn a_further_generation_of_one_structure_is_accepted() {
 
 #[test]
 fn a_version_constant_without_a_version_field_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[structs]]\nname = \"spare_t\"\ngenerate = \"none\"\n\
              version_constant = \"ONEROM_INFO_VERSION\"\n\n[[structs.fields]]\n\
              name = \"thing\"\nkind = \"scalar\"\ntype = \"u8\"",
         ),
-        "declares no version_field for a device to carry the number in",
+        &["spare_t", "version_constant", "version_field"],
     );
 }
 
 #[test]
 fn a_version_field_without_a_version_constant_is_refused() {
     let toml = schema_toml("", "").replace("version_constant = \"RUNTIME_INFO_VERSION\"\n", "");
-    refused(&toml, "not the constant holding that generation's value");
+    refused_with(
+        &toml,
+        &["onerom_runtime_info_t", "version_field", "version_constant"],
+    );
 }
 
 #[test]
@@ -884,7 +993,14 @@ fn a_version_constant_naming_no_constant_is_refused() {
         "version_constant = \"RUNTIME_INFO_VERSION\"",
         "version_constant = \"RUNTIME_GENERATION\"",
     );
-    refused(&toml, "no such constant is declared");
+    refused_with(
+        &toml,
+        &[
+            "onerom_runtime_info_t",
+            "version_constant",
+            "RUNTIME_GENERATION",
+        ],
+    );
 }
 
 #[test]
@@ -893,7 +1009,14 @@ fn a_version_constant_holding_text_is_refused() {
         "name = \"RUNTIME_INFO_VERSION\"\ntype = \"u32\"\nvalue = 2",
         "name = \"RUNTIME_INFO_VERSION\"\ntype = \"cstr\"\nvalue = \"two\"",
     );
-    refused(&toml, "its value is text");
+    refused_with(
+        &toml,
+        &[
+            "onerom_runtime_info_t",
+            "version_constant",
+            "RUNTIME_INFO_VERSION",
+        ],
+    );
 }
 
 /// The constant and the newest `[[versions]]` entry state one generation, so
@@ -901,10 +1024,9 @@ fn a_version_constant_holding_text_is_refused() {
 /// claims.
 #[test]
 fn a_version_constant_ahead_of_the_versions_table_is_refused() {
-    refused(
+    refused_with(
         &raise(&schema_toml("", ""), "RUNTIME_INFO_VERSION", 3),
-        "RUNTIME_INFO_VERSION is 3 but the newest [[versions]] entry for \
-         onerom_runtime_info_t is generation 2",
+        &["RUNTIME_INFO_VERSION", "3", "onerom_runtime_info_t", "2"],
     );
 }
 
@@ -915,7 +1037,7 @@ fn a_structure_with_no_versions_entry_at_all_is_refused() {
          first_release = \"0.7.0\"\n",
         "",
     );
-    refused(&toml, "no [[versions]] entry saying which release");
+    refused_with(&toml, &["onerom_runtime_info_t", "[[versions]]"]);
 }
 
 // ===========================================================================
@@ -925,7 +1047,7 @@ fn a_structure_with_no_versions_entry_at_all_is_refused() {
 #[test]
 fn no_structure_carrying_root_is_refused() {
     let toml = schema_toml("", "").replace("root = true\n", "");
-    refused(&toml, "0 structures carry root = true");
+    refused_with(&toml, &["0", "root"]);
 }
 
 #[test]
@@ -934,7 +1056,7 @@ fn a_second_structure_carrying_root_is_refused() {
         "name = \"onerom_hardware_info_t\"\ngenerate = \"both\"",
         "name = \"onerom_hardware_info_t\"\ngenerate = \"both\"\nroot = true",
     );
-    refused(&toml, "2 structures carry root = true");
+    refused_with(&toml, &["2", "root"]);
 }
 
 #[test]
@@ -943,10 +1065,7 @@ fn a_root_struct_naming_another_structure_is_refused() {
         "root_struct = \"onerom_metadata_header_t\"",
         "root_struct = \"onerom_hardware_info_t\"",
     );
-    refused(
-        &toml,
-        "carries root = true but [schema] root_struct names onerom_hardware_info_t",
-    );
+    refused_with(&toml, &["root_struct", "onerom_hardware_info_t"]);
 }
 
 /// Renaming the root everywhere in the file still leaves the generation
@@ -978,7 +1097,10 @@ fn a_schema_leaving_the_info_slot_empty_is_accepted() {
 #[test]
 fn a_root_declaring_no_slot_is_refused() {
     let toml = schema_toml("", "").replace("generation_slot = \"metadata\"\n", "");
-    refused(&toml, "declares no generation_slot");
+    refused_with(
+        &toml,
+        &["onerom_metadata_header_t", "generation_slot", "metadata"],
+    );
 }
 
 #[test]
@@ -989,7 +1111,15 @@ fn a_root_filling_another_slot_is_refused() {
             "generation_slot = \"metadata\"",
             "generation_slot = \"info\"",
         );
-    refused(&toml, "which fills the info slot");
+    refused_with(
+        &toml,
+        &[
+            "onerom_metadata_header_t",
+            "generation_slot",
+            "info",
+            "metadata",
+        ],
+    );
 }
 
 // ===========================================================================
@@ -998,34 +1128,37 @@ fn a_root_filling_another_slot_is_refused() {
 
 #[test]
 fn a_version_field_naming_no_field_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[structs]]\nname = \"spare_t\"\ngenerate = \"none\"\n\
              version_field = \"absent\"\n\n[[structs.fields]]\nname = \"thing\"\n\
              kind = \"scalar\"\ntype = \"u8\"",
         ),
-        "has no field of that name",
+        &["spare_t", "version_field", "absent"],
     );
 }
 
 #[test]
 fn a_version_field_that_is_not_a_scalar_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[structs]]\nname = \"spare_t\"\ngenerate = \"none\"\n\
              version_field = \"thing\"\n\n[[structs.fields]]\nname = \"thing\"\n\
              kind = \"inline_array\"\nelement = \"u8\"\ncount = 4",
         ),
-        "not a scalar",
+        &["spare_t", "version_field", "thing", "inline_array"],
     );
 }
 
 #[test]
 fn a_versioned_structure_without_a_version_field_is_refused() {
     let toml = schema_toml("", "").replace("version_field = \"version\"\n", "");
-    refused(&toml, "declares no version_field");
+    refused_with(
+        &toml,
+        &["onerom_info_t", "generation_slot", "version_field"],
+    );
 }
 
 // ===========================================================================
@@ -1043,12 +1176,12 @@ fn a_plugin_constant_with_a_first_release_is_accepted() {
 
 #[test]
 fn a_plugin_constant_without_a_first_release_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\nora_api = true",
         ),
-        "declares no first_release",
+        &["SPARE", "ora_api", "first_release"],
     );
 }
 
@@ -1056,13 +1189,13 @@ fn a_plugin_constant_without_a_first_release_is_refused() {
 /// nothing at all about one no plugin can see.
 #[test]
 fn a_first_release_on_a_firmware_only_constant_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n\
              first_release = \"0.8.0\"",
         ),
-        "is not in the plugin API",
+        &["SPARE", "first_release", "ora_api"],
     );
 }
 
@@ -1089,25 +1222,25 @@ fn a_plugin_enum_with_a_first_release_is_accepted() {
 
 #[test]
 fn a_plugin_enum_without_a_first_release_is_refused() {
-    refused(
+    refused_with(
         &enum_toml("ora_api = true"),
-        "enum onerom_mode_t is in the plugin API but declares no first_release",
+        &["onerom_mode_t", "ora_api", "first_release"],
     );
 }
 
 #[test]
 fn a_first_release_on_a_firmware_only_enum_is_refused() {
-    refused(
+    refused_with(
         &enum_toml("first_release = \"0.8.0\""),
-        "enum onerom_mode_t declares first_release but is not in the plugin API",
+        &["onerom_mode_t", "first_release", "ora_api"],
     );
 }
 
 #[test]
 fn an_enum_release_that_is_not_a_version_is_refused() {
-    refused(
+    refused_with(
         &enum_toml("ora_api = true\nfirst_release = \"v0.8.0\""),
-        "first_release on enum onerom_mode_t is 'v0.8.0'",
+        &["onerom_mode_t", "first_release", "v0.8.0"],
     );
 }
 
@@ -1129,21 +1262,20 @@ fn a_plugin_enum_value_with_a_first_release_is_accepted() {
 
 #[test]
 fn a_first_release_on_a_value_of_a_firmware_only_enum_is_refused() {
-    refused(
+    refused_with(
         &enum_value_toml("", "first_release = \"0.8.0\""),
-        "onerom_mode_t::MODE_FAST declares first_release but onerom_mode_t is not in the plugin \
-         API",
+        &["onerom_mode_t::MODE_FAST", "first_release", "ora_api"],
     );
 }
 
 #[test]
 fn an_enum_value_release_that_is_not_a_version_is_refused() {
-    refused(
+    refused_with(
         &enum_value_toml(
             "ora_api = true\nfirst_release = \"0.8.0\"",
             "first_release = \"0.8\"",
         ),
-        "first_release on onerom_mode_t::MODE_FAST is '0.8'",
+        &["onerom_mode_t::MODE_FAST", "first_release", "0.8"],
     );
 }
 
@@ -1151,13 +1283,13 @@ fn an_enum_value_release_that_is_not_a_version_is_refused() {
 /// none of them.
 #[test]
 fn a_plugin_enum_listing_no_values_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[enums]]\nname = \"empty_t\"\nsize = 1\nora_api = true\n\
              first_release = \"0.8.0\"",
         ),
-        "enum empty_t is in the plugin API but doesn't list any values",
+        &["empty_t", "ora_api"],
     );
 }
 
@@ -1172,10 +1304,9 @@ fn a_constant_and_an_enum_value_sharing_a_plugin_api_name_are_refused() {
          ora_api = true\nfirst_release = \"0.8.0\"",
         enum_toml("ora_api = true\nfirst_release = \"0.8.0\"")
     );
-    refused(
+    refused_with(
         &toml,
-        "ORA_MODE_FAST is the plugin API name of both constant MODE_FAST and \
-         onerom_mode_t::MODE_FAST",
+        &["MODE_FAST", "onerom_mode_t::MODE_FAST", "ORA_MODE_FAST"],
     );
 }
 
@@ -1199,17 +1330,14 @@ fn a_plugin_constant_with_an_ora_name_is_accepted() {
 
 #[test]
 fn an_ora_name_on_a_firmware_only_constant_is_refused() {
-    refused(
-        &ora_name_toml("", "ORA_SPARE"),
-        "constant SPARE_V2 has the ora_name ORA_SPARE but is not in the plugin API",
-    );
+    refused_with(&ora_name_toml("", "ORA_SPARE"), &["SPARE_V2"]);
 }
 
 #[test]
 fn an_ora_name_without_the_prefix_is_refused() {
-    refused(
-        &ora_name_toml(IN_PLUGIN_API, "SPARE"),
-        "constant SPARE_V2's ora_name is SPARE, which doesn't start with ORA_",
+    refused_with(
+        &ora_name_toml(IN_PLUGIN_API, "LED_HOLD"),
+        &["SPARE_V2", "LED_HOLD", "ORA_"],
     );
 }
 
@@ -1219,19 +1347,15 @@ fn an_ora_name_another_constant_has_is_refused() {
         "{}\n\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n{IN_PLUGIN_API}",
         ora_name_toml(IN_PLUGIN_API, "ORA_SPARE")
     );
-    refused(
-        &toml,
-        "ORA_SPARE is the plugin API name of both constant SPARE_V2 and constant SPARE",
-    );
+    refused_with(&toml, &["SPARE_V2", "SPARE", "ORA_SPARE"]);
 }
 
 /// The key header opens and closes with two sentinels of its own.
 #[test]
 fn a_plugin_key_named_like_a_key_sentinel_is_refused() {
-    refused(
+    refused_with(
         &keyed("name = \"NONE\", id = 1, first_release = \"0.8.0\""),
-        "ORA_METADATA_KEY_NONE is the plugin API name of both the metadata key header's NONE \
-         sentinel and plugin key NONE",
+        &["NONE", "ORA_METADATA_KEY_NONE"],
     );
 }
 
@@ -1259,33 +1383,30 @@ fn a_plugin_api_version_table_is_accepted() {
 
 #[test]
 fn a_plugin_api_version_table_not_starting_at_1_is_refused() {
-    refused(
-        &api_versions_toml(&[(2, "0.8.0")]),
-        "[[plugin_api_versions]] has version 2 where version 1 belongs",
-    );
+    refused_with(&api_versions_toml(&[(2, "0.8.0")]), &["2", "1"]);
 }
 
 #[test]
 fn a_skipped_plugin_api_version_is_refused() {
-    refused(
+    refused_with(
         &api_versions_toml(&[(1, "0.6.7"), (3, "0.8.0")]),
-        "[[plugin_api_versions]] has version 3 where version 2 belongs",
+        &["3", "2"],
     );
 }
 
 #[test]
 fn a_plugin_api_version_from_the_release_of_the_one_before_is_refused() {
-    refused(
+    refused_with(
         &api_versions_toml(&[(1, "0.8.0"), (2, "0.8.0")]),
-        "plugin API version 1 is from 0.8.0 and version 2 is from 0.8.0",
+        &["2", "1"],
     );
 }
 
 #[test]
 fn a_plugin_api_version_release_that_is_not_a_version_is_refused() {
-    refused(
+    refused_with(
         &api_versions_toml(&[(1, "v0.6.7")]),
-        "first_release on plugin API version 1 is 'v0.6.7'",
+        &["1", "first_release", "v0.6.7"],
     );
 }
 
@@ -1296,11 +1417,7 @@ fn a_constant_with_the_plugin_api_versions_name_is_refused() {
          {IN_PLUGIN_API}",
         api_versions_toml(&[(1, "0.6.7")])
     );
-    refused(
-        &toml,
-        "ORA_PLUGIN_API_VERSION is the plugin API name of both constant PLUGIN_API_VERSION and \
-         the plugin API version",
-    );
+    refused_with(&toml, &["PLUGIN_API_VERSION", "ORA_PLUGIN_API_VERSION"]);
 }
 
 // ===========================================================================
@@ -1317,13 +1434,13 @@ fn a_linker_constant_holding_a_number_is_accepted() {
 
 #[test]
 fn a_linker_constant_holding_text_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[constants]]\nname = \"SPARE\"\ntype = \"cstr\"\nvalue = \"text\"\n\
              linker_script = true",
         ),
-        "is marked linker_script but holds text",
+        &["SPARE", "linker_script"],
     );
 }
 
@@ -1369,9 +1486,9 @@ fn a_metadata_offset_without_a_size_is_refused() {
 /// Hosts size their buffers from the region's size, so it is a `usize`.
 #[test]
 fn a_metadata_size_of_another_type_is_refused() {
-    refused(
+    refused_with(
         &with_region(&[REGION[0], REGION[1], ("METADATA_SIZE", "u32", 0x4000)]),
-        "METADATA_SIZE",
+        &["METADATA_SIZE", "usize"],
     );
 }
 
@@ -1438,9 +1555,9 @@ fn a_plugin_key_without_a_first_release_is_refused() {
 
 #[test]
 fn a_plugin_key_release_that_is_not_a_version_is_refused() {
-    refused(
+    refused_with(
         &keyed("name = \"BOARD_ID\", id = 1, first_release = \"v0.8.0\""),
-        "first_release on plugin key BOARD_ID is 'v0.8.0'",
+        &["BOARD_ID", "first_release", "v0.8.0"],
     );
 }
 
@@ -1461,21 +1578,21 @@ fn a_plugin_key_without_a_field_is_accepted() {
 /// A key with no field shares the one id space with every other key.
 #[test]
 fn a_plugin_key_without_a_field_sharing_an_id_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "plugin_key = { name = \"BOARD_ID\", id = 1, first_release = \"0.8.0\" }",
             &unstored_key(1, "u8"),
         ),
-        "used by both 'BOARD_ID' and 'FLASH_SIZE'",
+        &["BOARD_ID", "FLASH_SIZE", "0x00000001"],
     );
 }
 
 /// The firmware resolves such a key through the unsigned getter.
 #[test]
 fn a_plugin_key_without_a_field_of_another_type_is_refused() {
-    refused(
+    refused_with(
         &schema_toml("", &unstored_key(1, "cstr")),
-        "plugin key 'FLASH_SIZE' has type 'cstr', which is not u8, u16, u32 or an enum",
+        &["FLASH_SIZE", "cstr", "u32"],
     );
 }
 
@@ -1529,13 +1646,13 @@ fn a_deprecated_constant_says_so_in_its_documentation() {
 
 #[test]
 fn a_deprecated_release_that_is_not_a_version_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n\
              deprecated_release = \"soon\"",
         ),
-        "deprecated_release on constant SPARE is 'soon'",
+        &["SPARE", "deprecated_release", "soon"],
     );
 }
 
@@ -1543,25 +1660,25 @@ fn a_deprecated_release_that_is_not_a_version_is_refused() {
 /// other way round describes no firmware at all.
 #[test]
 fn a_deprecation_before_the_first_release_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n\
              ora_api = true\nfirst_release = \"0.8.0\"\ndeprecated_release = \"0.7.2\"",
         ),
-        "constant SPARE is deprecated from 0.7.2 and reached the plugin API in 0.8.0",
+        &["SPARE", "0.7.2", "0.8.0"],
     );
 }
 
 #[test]
 fn a_deprecation_in_the_release_it_arrived_in_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[constants]]\nname = \"SPARE\"\ntype = \"u8\"\nvalue = 1\n\
              ora_api = true\nfirst_release = \"0.8.0\"\ndeprecated_release = \"0.8.0\"",
         ),
-        "constant SPARE is deprecated from 0.8.0 and reached the plugin API in 0.8.0",
+        &["SPARE", "0.8.0"],
     );
 }
 
@@ -1608,7 +1725,7 @@ fn a_header_name_beside_an_info_structure_is_refused() {
         "root_struct = \"onerom_metadata_header_t\"\n",
         "root_struct = \"onerom_metadata_header_t\"\nheader_name = \"test_info_t\"\n",
     );
-    refused(&toml, "onerom_info_t fills the info slot");
+    refused_with(&toml, &["onerom_info_t", "header_name", "info"]);
 }
 
 #[test]
@@ -1624,7 +1741,7 @@ fn a_header_name_without_a_runtime_structure_is_refused() {
          generation_slot = \"runtime\"\n",
         "",
     );
-    refused(&toml, "no structure fills the runtime slot");
+    refused_with(&toml, &["header_name", "runtime"]);
 }
 
 // ===========================================================================
@@ -1692,64 +1809,64 @@ fn a_standalone_family_is_accepted() {
 
 #[test]
 fn a_length_wider_than_a_u16_is_refused() {
-    refused(
+    refused_with(
         &entry_fam("param_len_type = \"u16\"", "param_len_type = \"u32\""),
-        "entry_t has param_len_type u32",
+        &["entry_t", "param_len_type", "u32"],
     );
 }
 
 /// A string runs to the end of its entry, so nothing can follow it.
 #[test]
 fn a_string_before_another_field_is_refused() {
-    refused(
+    refused_with(
         &entry_fam(
             "name = \"name\"\nkind = \"string\"\n",
             "name = \"name\"\nkind = \"string\"\n\n\
              [[tagged_fams.variants.fields]]\nname = \"tail\"\nkind = \"scalar\"\ntype = \"u8\"\n",
         ),
-        "entry_t::KEY_NAME.name is a string and is not the variant's last field",
+        &["entry_t::KEY_NAME.name", "string"],
     );
 }
 
 #[test]
 fn a_string_in_the_common_fields_is_refused() {
-    refused(
+    refused_with(
         &entry_fam(
             "base_size = 4\n",
             "base_size = 4\n\n[[tagged_fams.common_fields]]\nname = \"label\"\nkind = \"string\"\n",
         ),
-        "entry_t.label is a string, and a common field is one of",
+        &["entry_t.label", "string", "padding"],
     );
 }
 
 #[test]
 fn a_string_in_a_structure_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "",
             "\n[[structs]]\nname = \"stray_t\"\ngenerate = \"none\"\n\n\
              [[structs.fields]]\nname = \"text\"\nkind = \"string\"\n",
         ),
-        "stray_t.text is a string, which only a tagged FAM variant can hold",
+        &["stray_t.text", "FAM"],
     );
 }
 
 #[test]
 fn a_variant_field_of_another_kind_is_refused() {
-    refused(
+    refused_with(
         &entry_fam(
             "name = \"name\"\nkind = \"string\"",
             "name = \"name\"\nkind = \"cstr_ptr\"",
         ),
-        "entry_t::KEY_NAME.name is a cstr_ptr, and a variant field is one of",
+        &["entry_t::KEY_NAME.name", "cstr_ptr"],
     );
 }
 
 #[test]
 fn an_array_of_wider_elements_in_a_variant_is_refused() {
-    refused(
+    refused_with(
         &entry_fam("element = \"u8\"", "element = \"u16\""),
-        "entry_t::KEY_SIG.sig is an array of u16, and an array in a variant is of u8",
+        &["entry_t::KEY_SIG.sig", "u16", "u8"],
     );
 }
 
@@ -1757,28 +1874,28 @@ fn an_array_of_wider_elements_in_a_variant_is_refused() {
 /// constant would be a second statement of it that nothing reads.
 #[test]
 fn a_length_constant_on_a_string_variant_is_refused() {
-    refused(
+    refused_with(
         &entry_fam(
             "discriminant = \"KEY_NAME\"\n",
             "discriminant = \"KEY_NAME\"\nparams_len_constant = \"SIG_LEN\"\n",
         ),
-        "entry_t::KEY_NAME names params_len_constant SIG_LEN, but it ends in a string",
+        &["entry_t::KEY_NAME", "params_len_constant"],
     );
 }
 
 #[test]
 fn a_fixed_variant_without_a_length_constant_is_refused() {
-    refused(
+    refused_with(
         &entry_fam("params_len_constant = \"SIG_LEN\"\n", ""),
-        "entry_t::KEY_SIG names no params_len_constant",
+        &["entry_t::KEY_SIG", "params_len_constant"],
     );
 }
 
 #[test]
 fn a_length_constant_disagreeing_with_the_fields_is_refused() {
-    refused(
+    refused_with(
         &entry_fam("value = 4", "value = 5"),
-        "entry_t::KEY_SIG's fields take 4 bytes, and its params_len_constant SIG_LEN is 5",
+        &["entry_t::KEY_SIG", "SIG_LEN", "5", "4"],
     );
 }
 
@@ -1786,23 +1903,23 @@ fn a_length_constant_disagreeing_with_the_fields_is_refused() {
 /// would change without its own generation moving.
 #[test]
 fn a_pointer_to_a_standalone_family_is_refused() {
-    refused(
+    refused_with(
         &schema_toml(
             "\n[[structs.fields]]\nname = \"entry\"\nkind = \"tagged_fam_ptr\"\n\
              type = \"entry_t\"\nnullable = true",
             ENTRY_FAM,
         ),
-        "onerom_hardware_info_t.entry points at entry_t, which is standalone",
+        &["onerom_hardware_info_t.entry", "entry_t", "standalone"],
     );
 }
 
 #[test]
 fn a_malformed_deprecated_release_on_an_enum_value_is_refused() {
-    refused(
+    refused_with(
         &entry_fam(
             "name = \"KEY_SIG\"\nvalue = 2",
             "name = \"KEY_SIG\"\nvalue = 2\ndeprecated_release = \"0.8\"",
         ),
-        "deprecated_release on key_t::KEY_SIG is '0.8'",
+        &["key_t::KEY_SIG", "deprecated_release", "0.8"],
     );
 }

@@ -60,6 +60,8 @@ git2 = { version = "0.20", default-features = false }
 static_vcruntime = "3.0"
 
 [dev-dependencies]
+# The fake Airfrog in the unit tests.
+airfrog-fake = "0.1.0"
 getrandom = "0.4"
 onerom-lab-metadata = { workspace = true }
 # The test keys in cli-lib/src/test_keys.rs.

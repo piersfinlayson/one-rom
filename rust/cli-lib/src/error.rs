@@ -230,7 +230,7 @@ pub enum Error {
     /// and USB serial override.
     #[error(
         "{}\n  Update onerom, or use --force to clone anyway.",
-        clone_destination_loss(*.version)
+        clone_destination_loss(*.version, "would be lost")
     )]
     CloneDestinationTooNew { version: FirmwareVersion },
 
@@ -1217,9 +1217,9 @@ pub fn image_file_warning(error: &ImageFileError) -> String {
 }
 
 /// Text used by [`Error::CloneDestinationTooNew`] and `--force`'s warning.
-fn clone_destination_loss(version: FirmwareVersion) -> String {
+fn clone_destination_loss(version: FirmwareVersion, lost: &str) -> String {
     format!(
-        "The destination's firmware v{version} is newer than this version of onerom supports.\n  If it has an instance name or USB serial override, it would be lost."
+        "The destination's firmware v{version} is newer than this version of onerom supports.\n  If it has an instance name or USB serial override, it {lost}."
     )
 }
 
@@ -1227,7 +1227,7 @@ fn clone_destination_loss(version: FirmwareVersion) -> String {
 pub fn clone_destination_warning(version: FirmwareVersion) -> String {
     format!(
         "Warning: {}\n  Continuing due to --force.",
-        clone_destination_loss(version)
+        clone_destination_loss(version, "will be lost")
     )
 }
 

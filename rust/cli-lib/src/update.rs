@@ -5,6 +5,8 @@
 //! Rebuilding a One ROM from its read-back config, as `onerom update` and
 //! `onerom clone` do.
 
+use std::ops::Range;
+
 use onerom_app::{
     BoardSize, CheckedImage, ReadBack, RecordedPlugin, RecoveryProblem, assemble_image,
     published_plugins,
@@ -14,16 +16,20 @@ use onerom_config::hw::Board;
 use onerom_config::mcu::Variant;
 use onerom_fw_parser::ParsedDevice;
 use onerom_gen::{Config, INLINE_BASE64, SizeHandling, Transform};
+use onerom_metadata::FlashRegions;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::byte_order::SlotCheck;
-use crate::program::{accept_image, build_rom_image, flash_device, image_size, reboot_and_rescan};
+use crate::program::{
+    STOP_BEFORE_ERASE, accept_image, build_rom_image, flash_device, image_size, reboot_and_rescan,
+    reboot_to_stopped, restart,
+};
 use crate::read_back::{
     inline_files, is_newer, newer_text, problem_error, problem_warnings, read_back,
 };
-use crate::usb::RebootArgs;
+use crate::usb::{FLASH_BASE, RebootArgs, flash_read};
 use crate::{Device, Error, Options};
 
 /// `boot_slot_index` where runtime info doesn't record the boot slot.
@@ -238,6 +244,8 @@ pub struct Rebuilt {
     data: Vec<u8>,
     board: Option<Board>,
     force: bool,
+    /// The reserved region an update keeps, in One ROM's flash and in `data`.
+    reserved: Option<(Range<u32>, Range<u32>)>,
 }
 
 /// Builds `config` for `board` with `firmware` for the selected One ROM and
@@ -261,7 +269,6 @@ pub async fn build(
     let (checked, desc) = build_image(
         options,
         command,
-        read_back,
         &config,
         board,
         (firmware, version),
@@ -281,23 +288,45 @@ pub async fn build(
     }
 
     let (data, image) = accept_image(options, checked, force, Some(board))?;
+    let reserved = match command {
+        Command::Update => FlashRegions::new(read_back.version)
+            .reserved
+            .zip(FlashRegions::new(version).reserved),
+        Command::Clone => None,
+    };
     Ok(Rebuilt {
         data,
         board: image.get_board(),
         force,
+        reserved,
     })
 }
 
 /// Programs `rebuilt` onto the selected One ROM and reboots it into running
 /// mode. The selected One ROM is then the rebooted One ROM.
-pub async fn program(options: &mut Options, rebuilt: Rebuilt) -> Result<(), Error> {
+pub async fn program(options: &mut Options, mut rebuilt: Rebuilt) -> Result<(), Error> {
+    let stopped = reboot_to_stopped(options, &STOP_BEFORE_ERASE).await?;
+    // Read with One ROM stopped, as running firmware may save to the reserved
+    // region.
+    if let Some((installed, built)) = rebuilt.reserved {
+        let device = options.device.as_ref().ok_or(Error::NoDevice)?;
+        let len = installed.end - installed.start;
+        let contents = match flash_read(device, FLASH_BASE + installed.start, len).await {
+            Ok(contents) => contents,
+            Err(e) => return restart(options, stopped, Err(e)).await,
+        };
+        let built = built.start as usize..built.end as usize;
+        if let Some(region) = rebuilt.data.get_mut(built) {
+            region.copy_from_slice(&contents);
+        }
+    }
     flash_device(
         options,
         &rebuilt.data,
         rebuilt.board,
         rebuilt.force,
         false,
-        false,
+        stopped,
     )
     .await?;
     reboot_and_rescan(options, &RebootArgs::running(false, false)).await?;
@@ -394,15 +423,14 @@ fn rom_slot(onerom: &ParsedDevice, index: usize) -> Option<u8> {
     u8::try_from(view.user_index?).ok()
 }
 
-/// The image built from `config` and the description of its ROMs. An update keeps
-/// the reserved region in `read_back`. A clone erases it.
+/// The image built from `config` and the description of its ROMs. The image's
+/// reserved region is erased. An update's is copied in by [`program`].
 /// `byte_order` receives the byte-order checks of the config's 16-bit ROM
 /// images.
 #[allow(clippy::too_many_arguments)]
 pub async fn build_image(
     options: &Options,
     command: Command,
-    read_back: &ReadBack,
     config: &Config,
     board: Board,
     (firmware, version): (Vec<u8>, FirmwareVersion),
@@ -425,11 +453,7 @@ pub async fn build_image(
     )
     .await
     .map_err(|e| build_error(command, board, e))?;
-    let mut checked = assemble_image(&fw_props, firmware, metadata, roms).await?;
-    match command {
-        Command::Update => read_back.keep_reserved(&mut checked),
-        Command::Clone => {}
-    }
+    let checked = assemble_image(&fw_props, firmware, metadata, roms).await?;
     Ok((checked, desc))
 }
 

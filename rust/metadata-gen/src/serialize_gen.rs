@@ -79,9 +79,8 @@ fn validate_schema_sizes(schema: &Schema) {
             let computed: usize = s.fields.iter().map(|f| field_size(f, schema)).sum();
             if computed != schema_size as usize {
                 panic!(
-                    "Schema size mismatch for {}: declared size={} but \
-                     field sum computed={} (check field definitions match C struct layout)",
-                    s.name, schema_size, computed
+                    "{}'s size is {schema_size} but its fields are {computed} bytes.",
+                    s.name
                 );
             }
         }
@@ -103,9 +102,8 @@ fn validate_schema_sizes(schema: &Schema) {
         let computed_base = disc_size + len_size + common_size;
         if computed_base != tf.base_size as usize {
             panic!(
-                "base_size mismatch for {}: declared={} but \
-                 discriminant({})+param_len({})+common_fields({})={}",
-                tf.name, tf.base_size, disc_size, len_size, common_size, computed_base
+                "{}'s base_size is {} but its discriminant, length and common fields are {computed_base} bytes.",
+                tf.name, tf.base_size
             );
         }
     }
@@ -130,7 +128,7 @@ fn const_value(schema: &Schema, name: &str) -> usize {
             ConstantValue::Integer(i) => Some(*i as usize),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("Constant `{name}` not found (or not integer) in schema"))
+        .unwrap_or_else(|| panic!("The schema requires a numeric {name} constant."))
 }
 
 /// (write-method name, byte width) for a scalar Rust type string.
@@ -520,8 +518,7 @@ fn push_struct_check_generation(out: &mut String, s: &Struct, schema: &Schema) {
             .metadata_generation_release(generation)
             .unwrap_or_else(|| {
                 panic!(
-                    "{}.{} arrived in metadata generation {generation}, and no [[versions]] \
-                     entry says which release that is",
+                    "{}.{} was added in metadata version {generation} but [[versions]] doesn't have an entry for it.",
                     s.name, f.name
                 )
             });

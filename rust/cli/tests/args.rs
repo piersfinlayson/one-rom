@@ -225,10 +225,15 @@ fn config_is_the_primary_spelling_and_the_old_ones_still_parse() {
         "expected alias listed: {help}"
     );
 
-    // Every spelling reaches the same option: each fails on the missing file,
-    // not on an unknown argument.
+    // Every spelling reaches the same option, so none is rejected as an
+    // unknown argument.
     for spelling in ["--config", "--config-file", "--config-json", "--json"] {
-        let err = stderr(onerom().args(["firmware", "build", spelling, "/nonexistent.json"]));
+        let err = stderr(onerom().args(NO_DEVICE).args([
+            "firmware",
+            "build",
+            spelling,
+            "/nonexistent.json",
+        ]));
         assert!(
             !err.contains("unexpected argument"),
             "{spelling} not accepted: {err}"

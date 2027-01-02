@@ -74,6 +74,7 @@ onerom-gen = { workspace = true }
 onerom-metadata = { workspace = true }
 
 dfu-rs = "0.2.1"
+nusb = "0.2.5"
 picoboot = { version = "0.4.0", features = ["reader"] }
 picoboot-nusb = { version = "0.1.0", features = ["tokio"] }
 
@@ -83,7 +84,7 @@ chrono = "0.4"
 directories = "6.0"
 futures = "0.3"
 hex = "0.4"
-iced = { version = "0.13", features = ["tokio", "image"] }
+iced = { version = "0.13", features = ["advanced", "tokio", "image"] }
 log = "0.4"
 open = "5.3"
 probe-rs = { version = "0.32", features = [] }

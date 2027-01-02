@@ -16,6 +16,7 @@ use log::{debug, error, info, trace, warn};
 
 use crate::device::probe::ProbeType;
 use crate::device::usb::UsbDeviceType;
+use crate::device::usb_list::{Entry, UsbList};
 use crate::device::{Device, DeviceType, Message};
 use crate::style::Style;
 use crate::{AppLink, AppMessage};
@@ -118,16 +119,26 @@ fn probe_pick_list(device: &Device) -> Element<'static, AppMessage> {
         .into()
 }
 
+fn usb_entry(device: &UsbDeviceType) -> Entry<UsbDeviceType> {
+    let (board, serial) = device.columns();
+    Entry {
+        board,
+        serial,
+        value: device.clone(),
+    }
+}
+
 fn usb_device_pick_list(device: &Device) -> Element<'_, AppMessage> {
     // Create the USB device pick list
     let msg = if device.is_busy() {
         |_| AppMessage::Nop // Ignore picklist selection while busy
     } else {
-        |d: UsbDeviceType| DeviceType::from_usb(d.clone()).selected_message()
+        |device: UsbDeviceType| DeviceType::from_usb(device).selected_message()
     };
     let usb_device_list: Element<'_, AppMessage> = if device.has_detected_usb_devices() {
-        let options = device.usb_devices.as_slice();
-        Style::pick_list_small(options, device.selected_usb_device.clone(), msg).into()
+        let entries = device.usb_devices.iter().map(usb_entry).collect();
+        let selected = device.selected_usb_device.as_ref().map(usb_entry);
+        UsbList::new(entries, selected, msg).into()
     } else {
         Style::text_body("Not detected")
             .color(Style::COLOUR_DARK_GOLD)

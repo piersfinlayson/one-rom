@@ -8,8 +8,9 @@ use iced::{Element, Subscription, Task, time};
 use log::{debug, error, info, trace, warn};
 use std::time::Duration;
 
-use onerom_app::assemble_image;
+use onerom_app::{PluginError, assemble_image};
 use onerom_cli::CliFetch;
+use onerom_cli::Error as CliError;
 use onerom_cli::plugin::{PluginNote, check_config_plugins, resolve_config_plugins};
 use onerom_cli::program::rom_slot_number;
 use onerom_cli::slot::has_system_plugin;
@@ -672,8 +673,9 @@ impl Studio {
                 }
             }
             Err(e) => {
-                warn!("Failed to resolve plugin: {e}");
-                return CreateMessage::BuildImageResult(Err(e.to_string())).into();
+                let text = plugin_error_text(e);
+                warn!("Failed to resolve plugin: {text}");
+                return CreateMessage::BuildImageResult(Err(text)).into();
             }
         }
 
@@ -710,8 +712,9 @@ impl Studio {
                 }
             }
             Err(e) => {
-                warn!("Plugin incompatible with selected firmware: {e}");
-                return CreateMessage::BuildImageResult(Err(e.to_string())).into();
+                let text = plugin_error_text(e.into());
+                warn!("Plugin incompatible with selected firmware: {text}");
+                return CreateMessage::BuildImageResult(Err(text)).into();
             }
         }
 
@@ -931,6 +934,26 @@ impl Studio {
     }
 }
 
+/// The text for `error` from resolving or checking a config's plugins. A plugin
+/// that doesn't support the selected firmware has onerom's text. One with a
+/// newer plugin API has onerom's text with "Studio" for "onerom".
+#[allow(clippy::wildcard_enum_match_arm)]
+fn plugin_error_text(error: onerom_app::Error<onerom_fw::Error>) -> String {
+    match error {
+        onerom_app::Error::Plugin(
+            error @ (PluginError::Incompatible { .. } | PluginError::IncompatibleNewer { .. }),
+        ) => CliError::from(error).to_string(),
+        onerom_app::Error::Plugin(PluginError::UnknownApiVersion {
+            name,
+            version,
+            api_version,
+        }) => format!(
+            "Plugin '{name}' version '{version}' uses plugin API version {api_version}, which is newer than this version of Studio supports.\n  Update Studio."
+        ),
+        _ => error.to_string(),
+    }
+}
+
 /// Build error text. `advise_size` adds advice to change Board Size if a ROM slot
 /// doesn't fit.
 fn build_error_text(error: &GenError, config: &onerom_gen::Config, advise_size: bool) -> String {
@@ -948,6 +971,7 @@ fn build_error_text(error: &GenError, config: &onerom_gen::Config, advise_size: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use onerom_app::PluginVersion;
 
     #[test]
     fn a_rom_slot_that_doesnt_fit_is_numbered_without_plugins() {
@@ -968,6 +992,47 @@ mod tests {
             assert_eq!(digits, "1", "{text}");
             assert_eq!(text.lines().count(), lines, "{text}");
         }
+    }
+
+    #[test]
+    fn a_plugin_that_doesnt_support_the_firmware_is_reported_as_onerom_does() {
+        let text = |error: PluginError| plugin_error_text(error.into());
+        let onerom = |error: PluginError| CliError::from(error).to_string();
+        let firmware = |minor, patch| FirmwareVersion::new(0, minor, patch, 0);
+
+        let withdrawn = || PluginError::IncompatibleNewer {
+            name: "host-control".to_string(),
+            version: PluginVersion::new(0, 1, 8, 0),
+            from: firmware(9, 0),
+            fw: firmware(9, 0),
+            newest_compatible: None,
+            last_firmware: Some(firmware(8, 3)),
+        };
+        assert_eq!(text(withdrawn()), onerom(withdrawn()));
+
+        let too_old = || PluginError::Incompatible {
+            name: "usb".to_string(),
+            version: PluginVersion::new(0, 3, 6, 0),
+            min_fw: firmware(9, 0),
+            fw: firmware(8, 3),
+            newest_compatible: None,
+        };
+        assert_eq!(text(too_old()), onerom(too_old()));
+
+        // onerom's text, with "Studio" for "onerom"
+        let too_new_api = || PluginError::UnknownApiVersion {
+            name: "usb".to_string(),
+            version: PluginVersion::new(0, 4, 0, 0),
+            api_version: 3,
+        };
+        assert_eq!(
+            text(too_new_api()),
+            onerom(too_new_api()).replace("onerom", "Studio")
+        );
+
+        // Another plugin error keeps its own text
+        let other = || PluginError::NotFound("nosuch".to_string());
+        assert_eq!(text(other()), other().to_string());
     }
 
     /// A download result for another release, or for the selected release

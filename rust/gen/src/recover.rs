@@ -36,10 +36,10 @@ use onerom_config::chip::{ChipType, ControlLineType};
 use onerom_config::hw::Board;
 use onerom_config::pin::{Pin, ReservedPins};
 use onerom_metadata::{
-    CURRENT_METADATA_VERSION, FIRMWARE_RELEASE, FireVreg as MetadataFireVreg, MaybeKnown,
-    OneromAlgAddrConfig, OneromAlgConfig, OneromAlgCsConfig, OneromAlgDataConfig,
-    OneromAlgDmaConfig, OneromFirmwareOverrides, OneromMetadataHeader, OneromRomInfo,
-    OneromRomSlot, OverrideState, RomSlotType, addr_mon_min_cs_act_to_ns,
+    CURRENT_METADATA_VERSION, FireVreg as MetadataFireVreg, MaybeKnown, OneromAlgAddrConfig,
+    OneromAlgConfig, OneromAlgCsConfig, OneromAlgDataConfig, OneromAlgDmaConfig,
+    OneromFirmwareOverrides, OneromMetadataHeader, OneromRomInfo, OneromRomSlot, OverrideState,
+    RomSlotType, addr_mon_min_cs_act_to_ns,
 };
 
 use crate::builder::check_cs_v2;
@@ -112,20 +112,16 @@ impl fmt::Display for RecoveryProblem {
             }
             Self::Newer { set, name } => match (set, name) {
                 (Some(set), Some(name)) => {
-                    write!(f, "Chip set {set}'s {name} setting isn't recognised")
+                    write!(f, "Unrecognised {name} setting for chip set {set}")
                 }
-                (Some(set), None) => {
-                    write!(f, "One of chip set {set}'s settings isn't recognised")
-                }
-                (None, Some(name)) => write!(f, "The global {name} setting isn't recognised"),
-                (None, None) => f.write_str("One of the settings isn't recognised"),
+                (Some(set), None) => write!(f, "Unrecognised setting for chip set {set}"),
+                (None, Some(name)) => write!(f, "Unrecognised global {name} setting"),
+                (None, None) => f.write_str("Unrecognised global setting"),
             },
-            Self::NewerMetadata => {
-                write!(
-                    f,
-                    "Settings added since v{FIRMWARE_RELEASE} aren't recognised"
-                )
-            }
+            Self::NewerMetadata => f.write_str(
+                "This firmware was built by a tool newer than this version of onerom-gen. \
+                 Unrecognised settings ignored.",
+            ),
         }
     }
 }

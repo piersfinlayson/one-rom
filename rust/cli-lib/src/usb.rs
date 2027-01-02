@@ -317,12 +317,7 @@ pub(crate) async fn enumerate_devices_and_skipped(
             continue;
         }
 
-        let mut device = Device::new(
-            info.vendor_id(),
-            info.product_id(),
-            info.serial_number().map(str::to_owned),
-            Link::Usb(info.clone()),
-        );
+        let mut device = Device::from_usb(info.clone());
 
         let answered = match read_device_info(&mut device).await {
             Ok(()) => true,

@@ -166,7 +166,7 @@ impl<'a> Style<'a> {
         bottom_left: 4.0,
         bottom_right: 4.0,
     };
-    const BUTTON_BORDER: Border = Border {
+    pub(crate) const BUTTON_BORDER: Border = Border {
         color: Self::COLOUR_BORDER,
         width: 1.0,
         radius: Self::BUTTON_RADIUS,

@@ -4,9 +4,11 @@
 
 - Supports firmware v0.9.0.
 - If One ROM loses power while it's being programmed it can be programmed again over USB. Previously it could be left running incomplete firmware.
+- The USB list displays each One ROM Fire's board and serial, for example `Fire 28 D E126C9F97C10ADAC`. Previously it displayed the USB ID, for example `Fire USB (1209:F542)`.
 - An erase or write that One ROM doesn't permit now fails with instructions to stop One ROM first, or to update Studio if One ROM's firmware is newer. Previously it failed with `endpoint stalled`.
 - Fix: the error when a ROM slot doesn't fit contained the wrong slot number if the image had plugins.
 - Fix: Open in Create failed with firmware released after Studio's last known version.
+- Fix: with more than one One ROM connected, Studio might select a different one after a reboot.
 
 ## v0.2.9 - 2026-12-31
 

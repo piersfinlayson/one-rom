@@ -138,7 +138,7 @@ pub enum PluginError {
 
     /// The release's plugin API version is newer than this build supports.
     #[error(
-        "plugin '{name}' version {version} uses plugin API version {api_version}, which is newer than this build supports"
+        "plugin '{name}' version {version} uses plugin API version {api_version}, which isn't supported"
     )]
     UnknownApiVersion {
         /// Plugin name.

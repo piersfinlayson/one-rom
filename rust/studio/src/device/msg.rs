@@ -341,7 +341,7 @@ pub fn handle_message(
         }
         Message::RebootDevice { client, stopped } => {
             debug!("{client} Rebooting device (stopped={stopped})");
-            device.pending_id = device.selected.reconnect_id();
+            device.reboot_started();
             device.reboot_result = None;
             device.operating = Some(client.clone());
             device.selected.reboot(client, stopped)
@@ -349,7 +349,11 @@ pub fn handle_message(
         Message::RebootDeviceResult(client, result) => {
             match &result {
                 Ok(()) => debug!("{client} Device reboot initiated successfully"),
-                Err(e) => warn!("{client} Device reboot failed to initiate: {e}"),
+                Err(e) => {
+                    warn!("{client} Device reboot failed to initiate: {e}");
+                    // It never left, so there's nothing to wait for
+                    device.pending_id = None;
+                }
             }
             device.operating = None;
             device.reboot_result = Some((client, result.clone()));

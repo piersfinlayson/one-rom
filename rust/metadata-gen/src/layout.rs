@@ -322,11 +322,7 @@ fn check_nothing_released(released: &Released) -> Result<(), Box<dyn std::error:
         || !released.type_aliases.is_empty()
         || !released.tagged_fams.is_empty();
     if described {
-        return Err(
-            "the released schema says unreleased and describes a layout - one release \
-                    has shipped or none has"
-                .into(),
-        );
+        return Err("The released schema is marked unreleased but isn't empty.".into());
     }
     Ok(())
 }
@@ -371,7 +367,7 @@ fn check_release_order(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let now = release_parts(&current.schema.firmware_release).ok_or_else(|| {
         format!(
-            "[schema] firmware_release is '{}', which is not a firmware release like 0.8.0",
+            "[schema] firmware_release is invalid: {}. It must be a firmware version, for example 0.9.0.",
             current.schema.firmware_release
         )
     })?;
@@ -381,8 +377,7 @@ fn check_release_order(
             if now < FIRST_RELEASE_NAMING_ITSELF {
                 let (major, minor, patch) = FIRST_RELEASE_NAMING_ITSELF;
                 return Err(format!(
-                    "the released schema names no firmware_release, so it was taken before \
-                     {major}.{minor}.{patch}, and this schema says {}",
+                    "[schema] firmware_release is {}. It must be {major}.{minor}.{patch} or later.",
                     current.schema.firmware_release
                 )
                 .into());
@@ -391,15 +386,12 @@ fn check_release_order(
         Some(was) => {
             let was_parts = release_parts(was).ok_or_else(|| {
                 format!(
-                    "the released schema's firmware_release is '{was}', which is not a firmware \
-                     release like 0.8.0"
+                    "The released schema's firmware_release is invalid: {was}. It must be a firmware version, for example 0.9.0."
                 )
             })?;
             if was_parts >= now {
                 return Err(format!(
-                    "the released schema names {was} and this schema names {}, so there is no \
-                     released layout to compare against - raise [schema] firmware_release, or \
-                     refresh the copy with ci/update-released-schema.sh",
+                    "[schema] firmware_release is {}. It must be later than the released schema's, {was}.",
                     current.schema.firmware_release
                 )
                 .into());
@@ -454,7 +446,7 @@ fn check_first_releases(
             continue;
         };
         check_arrival(
-            &format!("constant {}", c.name),
+            &c.name,
             names,
             shipped(constants.get(c.name.as_str())),
             now,
@@ -471,7 +463,7 @@ fn check_first_releases(
         };
         let was = enums.get(e.name.as_str());
         check_arrival(
-            &format!("enum {}", e.name),
+            &e.name,
             names,
             shipped(was.map(|e| e.first_release.as_deref()).as_ref()),
             now,
@@ -491,16 +483,10 @@ fn check_first_releases(
                         .or(then.first_release.as_deref()),
                 )
             });
-            let what = format!("{}::{}", e.name, v.name);
             if then.is_none() && v.first_release.is_none() && release != now {
-                return Err(format!(
-                    "{what} is not in the copy of the last release, so it reaches the plugin \
-                     API in {now} - it declares no first_release, and {}'s is {release}",
-                    e.name
-                )
-                .into());
+                return Err(no_first_release(&v.name, now));
             }
-            check_arrival(&what, release, shipped(then.as_ref()), now, &copy)?;
+            check_arrival(&v.name, release, shipped(then.as_ref()), now, &copy)?;
         }
     }
 
@@ -510,7 +496,7 @@ fn check_first_releases(
         .collect();
     for entry in current.plugin_keys() {
         check_arrival(
-            &format!("plugin key {}", entry.key.name),
+            &format!("Plugin key {}", entry.key.name),
             &entry.key.first_release,
             shipped(keys.get(entry.key.name.as_str())),
             now,
@@ -530,31 +516,12 @@ fn check_arrival(
     copy: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match was {
-        Shipped::Absent => {
-            if names != now {
-                return Err(format!(
-                    "{what} is not in the copy of the last release, so it reaches the plugin API \
-                     in {now} - its first_release says {names}"
-                )
-                .into());
-            }
-        }
-        Shipped::Named(was) => {
-            if names != was {
-                return Err(format!(
-                    "{what} named {was} in the last release and names {names} now - the release \
-                     something reached the plugin API in is a fact about firmware already \
-                     shipped, and a plugin built against it set its min_fw_version from that"
-                )
-                .into());
-            }
-        }
+        Shipped::Absent => check_arrived(what, names, None, now)?,
+        Shipped::Named(was) => check_arrived(what, names, Some(Some(was)), now)?,
         Shipped::Unstated => {
             if names == now {
                 return Err(format!(
-                    "{what} was already in the plugin API of {copy} and names {now}, the release \
-                     under development - it reached the plugin API before that, and the copy \
-                     says no more of it than that it was there"
+                    "{what}'s first_release is {names} but it was already in {copy}."
                 )
                 .into());
             }
@@ -586,9 +553,7 @@ fn check_constants(
     for (name, was) in &then.constants {
         let Some(is) = now.constants.get(name) else {
             return Err(format!(
-                "constant {name} was in the last release and is gone - the firmware, its plugins \
-                 and every host built against it name it still, so a constant is deprecated with \
-                 deprecated_release rather than removed"
+                "{name} was removed. Released constants can't be removed. Use deprecated_release instead."
             )
             .into());
         };
@@ -597,9 +562,7 @@ fn check_constants(
         }
         if is != was {
             return Err(format!(
-                "constant {name} was {was} in the last release and is {is} now - a constant is a \
-                 value the firmware, its plugins and every host agree on, and none of them \
-                 rebuilds because this file changed"
+                "{name} was changed from {was} to {is}. Released constants can't be changed."
             )
             .into());
         }
@@ -619,7 +582,7 @@ fn check_plugin_api(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for v in &current.plugin_api_versions {
         check_arrived(
-            &format!("plugin API version {}", v.version),
+            &format!("Plugin API version {}", v.version),
             &v.first_release,
             released.plugin_api_release(v.version),
             &current.schema.firmware_release,
@@ -628,33 +591,26 @@ fn check_plugin_api(
 
     let (is, was) = (current.plugin_api_version(), released.plugin_api_version());
     if is < was {
-        return Err(format!(
-            "plugin API version {was} was in the last release and is gone - released firmware \
-             runs plugins built for it"
-        )
-        .into());
+        return Err(
+            format!("Plugin API version {was} has been released and can't be removed.").into(),
+        );
     }
     if is > was {
         return Ok(());
     }
 
-    let advice = format!(
-        "without a new plugin API version - plugins built for version {is} contain the old \
-         value. Restore it, or add version {} to [[plugin_api_versions]]",
-        is + 1
-    );
     for (name, old) in &then.plugin_values {
         match now.plugin_values.get(name) {
             Some(new) if new == old => {}
             Some(new) => {
                 return Err(format!(
-                    "{name} was {old} in the last release and is {new} now, {advice}"
+                    "{name} was changed from {old} to {new}. This requires a new plugin API version."
                 )
                 .into());
             }
             None => {
                 return Err(
-                    format!("{name} was {old} in the last release and is gone, {advice}").into(),
+                    format!("{name} was removed. This requires a new plugin API version.").into(),
                 );
             }
         }
@@ -671,36 +627,33 @@ fn check_plugin_api(
 fn check_enums(current: &Schema, released: &Released) -> Result<(), Box<dyn std::error::Error>> {
     for was in released.enums.iter().filter(|e| !e.variants.is_empty()) {
         let Some(is) = current.enums.iter().find(|e| e.name == was.name) else {
-            return Err(format!(
-                "enum {} was in the last release and is gone - devices and hosts hold its \
-                 values still",
-                was.name
-            )
-            .into());
+            return Err(
+                format!("{} was removed. Released enums can't be removed.", was.name).into(),
+            );
         };
         for old in &was.variants {
             match is.variants.iter().find(|v| v.name == old.name) {
                 Some(new) if new.value == old.value => {}
                 Some(new) => {
                     return Err(format!(
-                        "{}::{} was {} in the last release and is {} now - a released value \
-                         keeps its number, because devices and hosts hold it",
-                        was.name, old.name, old.value, new.value
+                        "{} was changed from {} to {}. Released enum values can't be changed.",
+                        old.name, old.value, new.value
                     )
                     .into());
                 }
                 None => {
-                    let renamed = is.variants.iter().find(|v| v.value == old.value);
+                    // An old name taking this number isn't a rename
+                    let renamed = is.variants.iter().find(|v| {
+                        v.value == old.value && !was.variants.iter().any(|w| w.name == v.name)
+                    });
                     return Err(match renamed {
                         Some(new) => format!(
-                            "{}::{} is called {} now - a released value keeps its name, and an \
-                             alias gives it another",
-                            was.name, old.name, new.name
+                            "{} was renamed to {}. Released enum values can't be renamed. Use an alias instead.",
+                            old.name, new.name
                         ),
                         None => format!(
-                            "{}::{} was in the last release and is gone - a released value is \
-                             deprecated with deprecated_release rather than removed",
-                            was.name, old.name
+                            "{} was removed. Released enum values can't be removed. Use deprecated_release instead.",
+                            old.name
                         ),
                     }
                     .into());
@@ -718,42 +671,41 @@ fn check_bitfields(
     for was in &released.bitfields {
         let Some(is) = current.bitfield(&was.name) else {
             return Err(format!(
-                "bit field {} was in the last release and is gone - hosts read its bits still",
+                "{} was removed. Released bit fields can't be removed.",
                 was.name
             )
             .into());
         };
         for old in &was.members {
-            let at = format!("{}::{}", was.name, old.name);
             let Some(new) = is.members.iter().find(|m| m.name == old.name) else {
-                let renamed = is
-                    .members
-                    .iter()
-                    .find(|m| m.bit == old.bit && m.width() == old.width());
+                let renamed = is.members.iter().find(|m| {
+                    m.bit == old.bit
+                        && m.width() == old.width()
+                        && !was.members.iter().any(|w| w.name == m.name)
+                });
                 return Err(match renamed {
                     Some(new) => format!(
-                        "{at} is called {} now - a released member keeps its name",
-                        new.name
+                        "{} was renamed to {}. Released bit field members can't be renamed.",
+                        old.name, new.name
                     ),
                     None => format!(
-                        "{at} was in the last release and is gone - a released member is \
-                         deprecated with deprecated_release rather than removed"
+                        "{} was removed. Released bit field members can't be removed. Use deprecated_release instead.",
+                        old.name
                     ),
                 }
                 .into());
             };
             if new.bit != old.bit {
                 return Err(format!(
-                    "{at} was at bit {} in the last release and is at bit {} now - a released \
-                     member keeps its bits, because hosts read them there",
-                    old.bit, new.bit
+                    "{} was moved from bit {} to bit {}. Released bit field members can't be moved.",
+                    old.name, old.bit, new.bit
                 )
                 .into());
             }
             if new.width() != old.width() {
                 return Err(format!(
-                    "{at} was {} bit(s) wide in the last release and is {} now - a released \
-                     member keeps its bits, because hosts read them there",
+                    "{} was changed from {} to {} bits wide. Released bit field members can't be resized.",
+                    old.name,
                     old.width(),
                     new.width()
                 )
@@ -772,7 +724,7 @@ fn check_bitfield_releases(
     for b in &current.bitfields {
         let was = released.bitfields.iter().find(|r| r.name == b.name);
         check_arrived(
-            &format!("bit field {}", b.name),
+            &b.name,
             &b.first_release,
             was.map(|w| w.first_release.as_deref()),
             now,
@@ -782,15 +734,20 @@ fn check_bitfield_releases(
                 let old = w.members.iter().find(|o| o.name == m.name)?;
                 Some(w.member_release(old))
             });
-            check_arrived(
-                &format!("{}::{}", b.name, m.name),
-                b.member_release(m),
-                then,
-                now,
-            )?;
+            let release = b.member_release(m);
+            if then.is_none() && m.first_release.is_none() && release != now {
+                return Err(no_first_release(&m.name, now));
+            }
+            check_arrived(&m.name, release, then, now)?;
         }
     }
     Ok(())
+}
+
+/// The error for a new value or member that takes an older release from its
+/// enum or bit field.
+fn no_first_release(what: &str, now: &str) -> Box<dyn std::error::Error> {
+    format!("{what} is new in {now}. This requires first_release = \"{now}\".").into()
 }
 
 /// `was` is `None` where the copy doesn't have the item, and `Some(None)` where
@@ -804,18 +761,15 @@ fn check_arrived(
     match was {
         None => {
             if release != now {
-                return Err(format!(
-                    "{what} is not in the copy of the last release, so it arrives in {now}, and \
-                     its release is {release}"
-                )
-                .into());
+                return Err(
+                    format!("{what} is new in {now} but its first_release is {release}.").into(),
+                );
             }
         }
         Some(Some(was)) => {
             if release != was {
                 return Err(format!(
-                    "{what} arrived in {was} according to the last release, not {release} - the \
-                     release something arrived in is a fact about firmware already shipped"
+                    "{what}'s first_release was changed from {was} to {release}. It can't be changed after release."
                 )
                 .into());
             }
@@ -850,8 +804,7 @@ fn check_standalone(
                 false => "not standalone",
             };
             return Err(format!(
-                "{} was {} in the last release and is {} now - whether a family is standalone \
-                 decides which rule its changes answer to",
+                "{} was changed from {} to {}. This can't be changed after release.",
                 fam.name,
                 word(was.standalone),
                 word(fam.standalone)
@@ -879,13 +832,11 @@ fn check_standalone(
                 .iter()
                 .find(|f| !was.fields.iter().any(|old| old.name == f.name))
             {
-                Some(added) => format!("gained {}", added.name),
-                None => "changed".to_string(),
+                Some(added) => format!("has a new field: {}", added.name),
+                None => "was changed".to_string(),
             };
             return Err(format!(
-                "{name} has {change} since the last release, and its family is standalone - a \
-                 shipped variant never changes, because a reader built against it reads its \
-                 fields at fixed offsets"
+                "{name} {change}. Released standalone families can only have new variants added."
             )
             .into());
         }
@@ -913,11 +864,9 @@ fn check_fields(
 ) -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
     for (name, was) in &then.types {
         let Some(is) = now.types.get(name) else {
-            return Err(format!(
-                "{name} was in the last release and is no longer described - a shipped structure's \
-                 bytes stay where a host that knows them can read them"
-            )
-            .into());
+            return Err(
+                format!("{name} was removed. Released structures can't be removed.").into(),
+            );
         };
 
         for old in &was.fields {
@@ -926,32 +875,28 @@ fn check_fields(
             }
             let Some(new) = is.fields.iter().find(|f| f.name == old.name) else {
                 return Err(format!(
-                    "{name}.{} was in the last release and is gone - a shipped field is never \
-                     moved, renamed or removed, only deprecated",
+                    "{name}.{} was removed. Released fields can't be removed or renamed.",
                     old.name
                 )
                 .into());
             };
             if new.offset != old.offset {
                 return Err(format!(
-                    "{name}.{} was at offset {} in the last release and is at {} now - a shipped \
-                     field's bytes stay where they are",
+                    "{name}.{} was moved from offset {} to {}. Released fields can't be moved.",
                     old.name, old.offset, new.offset
                 )
                 .into());
             }
             if new.size != old.size {
                 return Err(format!(
-                    "{name}.{} was {} byte(s) in the last release and is {} now - a shipped \
-                     field's bytes stay where they are",
+                    "{name}.{} was changed from {} to {} bytes. Released fields can't be resized.",
                     old.name, old.size, new.size
                 )
                 .into());
             }
             if new.described != old.described {
                 return Err(format!(
-                    "{name}.{} was {} in the last release and is {} now - a shipped field is read \
-                     the way it was written",
+                    "{name}.{} was changed from {} to {}. Released fields can't change type.",
                     old.name, old.described, new.described
                 )
                 .into());
@@ -999,8 +944,7 @@ fn check_generations(
         }
         let Some(root) = owners.get(owned) else {
             return Err(format!(
-                "{name}'s layout has changed since the last release, and it sits under none of \
-                 the versioned structures, so no generation number covers it"
+                "{name} is new or changed but isn't part of a versioned structure."
             )
             .into());
         };
@@ -1009,10 +953,7 @@ fn check_generations(
 
     for name in current.versioned_structs() {
         let Some((constant, is)) = current.generation_constant(name) else {
-            return Err(format!(
-                "{name} carries a generation number and names no constant holding it"
-            )
-            .into());
+            return Err(format!("{name} requires a version_constant.").into());
         };
 
         // A structure the last release did not describe has no earlier
@@ -1020,17 +961,14 @@ fn check_generations(
         let Some(ConstantValue::Integer(was)) = released.constant(constant) else {
             continue;
         };
-        let was = u32::try_from(*was).map_err(|_| {
-            format!("{constant} was {was} in the last release, which is not a generation number")
-        })?;
+        let was = u32::try_from(*was)
+            .map_err(|_| format!("The released schema's {constant} is invalid: {was}."))?;
 
         match is.checked_sub(was) {
             Some(0) => {
                 if let Some(what) = changed_trees.get(name) {
                     return Err(format!(
-                        "{name} is still generation {was}, and {what}'s layout has changed since \
-                         the last release - raise {constant} to {}, and add a [[versions]] entry \
-                         saying which release that generation ships in",
+                        "{what} is new or changed but {constant} is still {was}. Change it to {} and add a [[versions]] entry.",
                         was + 1
                     )
                     .into());
@@ -1043,30 +981,21 @@ fn check_generations(
                     .any(|v| v.struct_name == name && v.version == is)
                 {
                     return Err(format!(
-                        "{constant} was raised to {is} with no [[versions]] entry for {name} \
-                         generation {is} - a generation says nothing until something says which \
-                         release it ships in"
+                        "{constant} is {is} but [[versions]] doesn't have an entry for it."
                     )
                     .into());
                 }
             }
             Some(_) => {
                 return Err(format!(
-                    "{constant} was {was} in the last release and is {is} now - a generation \
-                     rises by one per release, so that a host holding a device's bytes can name \
-                     every layout in between.  The copy compared against is of {}, and this \
-                     schema is {} - a copy left unrefreshed across a development cycle reads as \
-                     a rise of more than one, and ci/update-released-schema.sh refreshes it",
-                    copy_release(released),
-                    current.schema.firmware_release
+                    "{constant} was changed from {was} to {is}. It can only increase by 1 per release. The released schema is from {}. If that's out of date, use ci/update-released-schema.sh to update it.",
+                    copy_release(released)
                 )
                 .into());
             }
             None => {
                 return Err(format!(
-                    "{constant} was {was} in the last release and is {is} now - a generation rises \
-                     by one per release, so that a host holding a device's bytes can name every \
-                     layout in between"
+                    "{constant} was changed from {was} to {is}. It can't be reduced."
                 )
                 .into());
             }

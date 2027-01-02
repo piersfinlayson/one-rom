@@ -10,6 +10,7 @@
 mod msg;
 mod probe;
 mod usb;
+mod usb_list;
 mod view;
 
 use futures::stream::{self, Stream, StreamExt};
@@ -195,26 +196,70 @@ enum PendingId {
     Serial(String),
 }
 
-/// Device state
-#[derive(Debug, Clone)]
-pub struct Device {
-    selected: DeviceType,
-    selected_probe: Option<ProbeType>,
-    selected_usb_device: Option<UsbDeviceType>,
-    probes: Vec<ProbeType>,
-    usb_devices: Vec<UsbDeviceType>,
-    operating: Option<Client>,
-    running: bool,
-    // Identity of the last connected device, captured before a reboot that
-    // changes modes (Run -> Stop or Stop -> Run), so we can re-match it once it
-    // re-enumerates - even if a serial override changed its USB serial.
-    pending_id: Option<PendingId>,
-    reboot_result: Option<(Client, Result<(), String>)>,
-    // The device whose firmware is known to include the USB plugin
-    usb_run_capable: Option<DeviceType>,
+impl PendingId {
+    fn matches(&self, usb_device: &impl UsbListed) -> bool {
+        match self {
+            PendingId::ChipId(id) => usb_device.chip_id() == Some(*id),
+            PendingId::Serial(serial) => usb_device.serial_number() == Some(serial.as_str()),
+        }
+    }
 }
 
-impl Default for Device {
+/// An entry in the USB list.  It's a trait so that tests can use made-up
+/// entries.
+pub trait UsbListed: Clone + PartialEq + std::fmt::Display {
+    /// The RP2350 chip ID, if it was read.
+    fn chip_id(&self) -> Option<Rp235xChipId>;
+    fn serial_number(&self) -> Option<&str>;
+    /// Whether it's a running One ROM with the USB plugin.
+    fn is_live(&self) -> bool;
+}
+
+impl UsbListed for UsbDeviceType {
+    fn chip_id(&self) -> Option<Rp235xChipId> {
+        match self {
+            UsbDeviceType::Ice(_) => None,
+            UsbDeviceType::Fire(fire) => fire.chip_id(),
+        }
+    }
+
+    fn serial_number(&self) -> Option<&str> {
+        match self {
+            UsbDeviceType::Ice(_) => None,
+            UsbDeviceType::Fire(fire) => fire.serial_number(),
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        matches!(
+            self,
+            UsbDeviceType::Fire(p) if p.vid() == USB_PLUGIN_VID && p.pid() == USB_PLUGIN_PID
+        )
+    }
+}
+
+/// Device state
+#[derive(Debug, Clone)]
+pub struct Device<U = UsbDeviceType> {
+    selected: DeviceType<U>,
+    selected_probe: Option<ProbeType>,
+    selected_usb_device: Option<U>,
+    probes: Vec<ProbeType>,
+    usb_devices: Vec<U>,
+    operating: Option<Client>,
+    running: bool,
+    // Identity of a rebooted One ROM, captured before the reboot - a serial
+    // override can change its USB serial.  Until it's back, or the user selects
+    // another device, nothing is selected automatically.
+    pending_id: Option<PendingId>,
+    // Whether it has been logged that the rebooted One ROM isn't back
+    pending_warned: bool,
+    reboot_result: Option<(Client, Result<(), String>)>,
+    // The device whose firmware is known to include the USB plugin
+    usb_run_capable: Option<DeviceType<U>>,
+}
+
+impl<U> Default for Device<U> {
     fn default() -> Self {
         Self {
             selected: DeviceType::None,
@@ -225,6 +270,7 @@ impl Default for Device {
             operating: None,
             running: false,
             pending_id: None,
+            pending_warned: false,
             reboot_result: None,
             usb_run_capable: None,
         }
@@ -249,14 +295,15 @@ impl Device {
     pub fn is_running(&self) -> bool {
         self.running
     }
+}
 
+impl<U: UsbListed> Device<U> {
     pub fn is_live_usb_device(&self) -> bool {
-        matches!(
-            &self.selected,
-            DeviceType::Usb(UsbDeviceType::Fire(p)) if p.vid() == USB_PLUGIN_VID && p.pid() == USB_PLUGIN_PID
-        )
+        matches!(&self.selected, DeviceType::Usb(usb_device) if usb_device.is_live())
     }
+}
 
+impl Device {
     /// Is the device ready for operations?
     pub fn is_ready(&self) -> bool {
         !self.selected.is_none() && self.is_idle()
@@ -279,7 +326,9 @@ impl Device {
     pub fn update(&mut self, runtime_info: &RuntimeInfo, message: Message) -> Task<AppMessage> {
         msg::handle_message(self, runtime_info, message)
     }
+}
 
+impl<U: UsbListed> Device<U> {
     // Logic to handle a list of probes being updated:
     // - If one was selected before, see if it still exists
     // - If none exists (now), see if we can auto-select one
@@ -315,17 +364,26 @@ impl Device {
     fn usb_devices_updated(&mut self) {
         // Check if selected USB device is still connected
         if let Some(old_device) = &self.selected_usb_device {
-            if !self.usb_devices.contains(old_device) {
+            let found = self.usb_devices.iter().find(|d| *d == old_device).cloned();
+            if found.is_none() {
                 info!("Selected USB device has been disconnected: {old_device}");
-                self.selected_usb_device = None;
             } else {
                 trace!("Still connected to USB device {old_device}");
             }
+            // The new copy has what was read this time.
+            self.selected_usb_device = found;
+        }
+
+        // Select a rebooted One ROM once it's back.  A list read while the
+        // reboot is under way may show it before it has gone.
+        if self.operating.is_none() {
+            self.reselect_rebooted();
         }
 
         // Next, if there isn't a selected USB device, see if there's one to
-        // auto-select
-        if self.selected_usb_device.is_none() {
+        // auto-select.  While waiting for a rebooted One ROM there's none, so
+        // the list doesn't show another as selected.
+        if self.selected_usb_device.is_none() && self.pending_id.is_none() {
             // If there is a USB device now, selecct it
             if let Some(usb_device) = self.usb_devices.first().cloned() {
                 info!("Selected USB device: {usb_device}");
@@ -341,11 +399,31 @@ impl Device {
         self.check_selected();
     }
 
-    // If a device is selected, make sure it still exists.  If there's no
-    // device, select one if possible.
-    fn check_selected(&mut self) {
-        let mut matched_pending = false;
+    // Selects the rebooted One ROM if it's in the USB list
+    fn reselect_rebooted(&mut self) {
+        let Some(pending) = &self.pending_id else {
+            return;
+        };
+        let found = self.usb_devices.iter().find(|d| pending.matches(*d));
+        let Some(usb_device) = found.cloned() else {
+            if !self.pending_warned {
+                warn!("Rebooted device ({pending:?}) hasn't re-enumerated");
+                self.pending_warned = true;
+            }
+            return;
+        };
+        info!("Re-selected device by {pending:?}");
+        self.selected_usb_device = Some(usb_device.clone());
+        self.selected = DeviceType::from_usb(usb_device);
+        // We KNOW it's a run-capable device if we rebooted it and it came
+        // back as the same device.  This saves a re-analyse.
+        self.usb_run_capable = Some(self.selected.clone());
+        self.pending_id = None;
+    }
 
+    // If a device is selected, make sure it still exists.  If there's no
+    // device, select one if possible, unless waiting for a rebooted One ROM.
+    fn check_selected(&mut self) {
         // See if the existing device is still valid
         let should_clear = match &self.selected {
             DeviceType::Usb(usb) => self.selected_usb_device.as_ref() != Some(usb),
@@ -357,75 +435,60 @@ impl Device {
             self.selected = DeviceType::None;
         }
 
-        if self.selected.is_none() {
-            // If we have a pending identity from a reboot, try to re-match it
-            // before auto-selecting. Fire devices are matched by chip ID (or
-            // serial when the chip ID was unknown); either way only a Fire
-            // device can satisfy a pending identity.
-            if let Some(pending) = self.pending_id.clone() {
-                let found = self
-                    .usb_devices
-                    .iter()
-                    .find(|d| match &pending {
-                        PendingId::ChipId(id) => {
-                            matches!(d, UsbDeviceType::Fire(fire) if fire.chip_id() == Some(*id))
-                        }
-                        PendingId::Serial(serial) => matches!(
-                            d,
-                            UsbDeviceType::Fire(fire) if fire.serial_number() == Some(serial.as_str())
-                        ),
-                    })
-                    .cloned();
-                if let Some(usb_device) = found {
-                    info!("Re-selected device by {pending:?}");
-                    self.selected_usb_device = Some(usb_device.clone());
-                    self.selected = DeviceType::from_usb(usb_device);
-                    matched_pending = true;
-                } else {
-                    // Device not yet re-enumerated - don't auto-select anything else
-                    warn!("Rebooted device ({pending:?}) hasn't re-enumerated");
-                    self.running = false;
-                }
+        if self.selected.is_none() && self.pending_id.is_none() {
+            // Normal auto-select: prefer USB over debug probe
+            if let Some(usb_device) = &self.selected_usb_device {
+                self.selected = DeviceType::from_usb(usb_device.clone());
+                info!("Auto-selected active device: {}", self.selected);
+            } else if let Some(probe) = &self.selected_probe {
+                self.selected = DeviceType::from_probe(probe.clone());
+                info!("Auto-selected active device: {}", self.selected);
             } else {
-                // Normal auto-select: prefer USB over debug probe
-                if let Some(usb_device) = &self.selected_usb_device {
-                    self.selected = DeviceType::from_usb(usb_device.clone());
-                    info!("Auto-selected active device: {}", self.selected);
-                } else if let Some(probe) = &self.selected_probe {
-                    self.selected = DeviceType::from_probe(probe.clone());
-                    info!("Auto-selected active device: {}", self.selected);
-                } else {
-                    trace!("No device to auto-select");
-                }
+                trace!("No device to auto-select");
             }
         }
 
         self.running = self.is_live_usb_device();
-        if matched_pending {
-            // We KNOW it's a run-capable device if we rebooted it and it came
-            // back as the same device.  This saves a re-analyse.
-            self.usb_run_capable = Some(self.selected.clone());
-        }
-        self.pending_id = None;
+    }
+
+    // Waits for the One ROM that's about to be rebooted
+    fn reboot_started(&mut self) {
+        self.pending_id = self.selected.reconnect_id();
+        self.pending_warned = false;
     }
 
     // Methods called when device is selected
-    fn select_device(&mut self, device: DeviceType) -> Task<AppMessage> {
+    fn select_device(&mut self, device: DeviceType<U>) -> Task<AppMessage> {
+        self.pending_id = None;
         self.selected = device;
         self.check_selected();
         Task::none()
     }
     fn select_probe(&mut self, probe: ProbeType) -> Task<AppMessage> {
+        // While waiting for a rebooted One ROM, picking a probe selects it
+        if self.pending_id.take().is_some() {
+            self.selected = DeviceType::from_probe(probe.clone());
+        }
         self.selected_probe = Some(probe);
         self.check_selected();
         Task::none()
     }
-    fn select_usb_device(&mut self, usb_device: UsbDeviceType) -> Task<AppMessage> {
+    fn select_usb_device(&mut self, usb_device: U) -> Task<AppMessage> {
+        // Picking the rebooted One ROM itself leaves Studio waiting for it
+        if self
+            .pending_id
+            .as_ref()
+            .is_some_and(|id| !id.matches(&usb_device))
+        {
+            self.pending_id = None;
+        }
         self.selected_usb_device = Some(usb_device);
         self.check_selected();
         Task::none()
     }
+}
 
+impl Device {
     // Methods for viewer to use to device how to populate pick lists
     fn has_detected_probes(&self) -> bool {
         !self.probes.is_empty()
@@ -469,19 +532,18 @@ impl Device {
 
 /// A type of a device.  Used to abstract between debug probe and USB
 /// devices for read/flash operations.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
-pub enum DeviceType {
+pub enum DeviceType<U = UsbDeviceType> {
     /// None
-    #[default]
     None,
     /// A device connected via a debug probe
     DebugProbe(ProbeType),
     /// A device connected via USB
-    Usb(UsbDeviceType),
+    Usb(U),
 }
 
-impl std::fmt::Display for DeviceType {
+impl<U: std::fmt::Display> std::fmt::Display for DeviceType<U> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DeviceType::DebugProbe(info) => write!(
@@ -496,7 +558,7 @@ impl std::fmt::Display for DeviceType {
     }
 }
 
-impl DeviceType {
+impl<U: UsbListed> DeviceType<U> {
     fn probe(&self) -> Option<ProbeType> {
         if let DeviceType::DebugProbe(info) = self {
             Some(info.clone())
@@ -505,30 +567,22 @@ impl DeviceType {
         }
     }
 
-    pub fn serial_number(&self) -> Option<String> {
-        match &self {
-            DeviceType::Usb(u) => match u {
-                UsbDeviceType::Ice(_) => None,
-                UsbDeviceType::Fire(p) => p.serial_number().map(|s| s.to_string()),
-            },
-            DeviceType::DebugProbe(_) => None,
-            DeviceType::None => None,
-        }
-    }
-
     /// The identity to re-match this device by after a reboot that changes its
     /// USB serial. Prefers the invariant chip ID for Fire devices, falling back
     /// to the serial when the chip ID was not read.
     fn reconnect_id(&self) -> Option<PendingId> {
-        if let DeviceType::Usb(UsbDeviceType::Fire(fire)) = self
-            && let Some(chip_id) = fire.chip_id()
-        {
+        let DeviceType::Usb(usb_device) = self else {
+            return None;
+        };
+        if let Some(chip_id) = usb_device.chip_id() {
             return Some(PendingId::ChipId(chip_id));
         }
-        self.serial_number().map(PendingId::Serial)
+        usb_device
+            .serial_number()
+            .map(|serial| PendingId::Serial(serial.to_string()))
     }
 
-    fn usb_device(&self) -> Option<UsbDeviceType> {
+    fn usb_device(&self) -> Option<U> {
         if let DeviceType::Usb(usb_type) = self {
             Some(usb_type.clone())
         } else {
@@ -544,10 +598,12 @@ impl DeviceType {
         DeviceType::DebugProbe(info)
     }
 
-    fn from_usb(usb_type: UsbDeviceType) -> Self {
+    fn from_usb(usb_type: U) -> Self {
         DeviceType::Usb(usb_type)
     }
+}
 
+impl DeviceType {
     fn selected_message(&self) -> AppMessage {
         match self {
             DeviceType::DebugProbe(info) => Message::SelectProbe(info.clone()).into(),
@@ -752,6 +808,148 @@ mod tests {
 
         let _ = device.update(&runtime_info, Message::SelectProbe(probes[1].clone()));
         assert!(!known(&device));
+    }
+
+    /// An entry in the USB list.  A reboot re-enumerates a One ROM, so its new
+    /// entry doesn't equal its old one.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Listed {
+        chip_id: u64,
+        enumeration: u32,
+    }
+
+    impl std::fmt::Display for Listed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.chip_id)
+        }
+    }
+
+    impl UsbListed for Listed {
+        fn chip_id(&self) -> Option<Rp235xChipId> {
+            Some(Rp235xChipId::from_u64(self.chip_id))
+        }
+
+        fn serial_number(&self) -> Option<&str> {
+            None
+        }
+
+        fn is_live(&self) -> bool {
+            false
+        }
+    }
+
+    const A: Listed = Listed {
+        chip_id: 1,
+        enumeration: 1,
+    };
+    const A_REBOOTED: Listed = Listed {
+        chip_id: 1,
+        enumeration: 2,
+    };
+    const B: Listed = Listed {
+        chip_id: 2,
+        enumeration: 1,
+    };
+
+    fn read_usb_list(device: &mut Device<Listed>, entries: &[Listed]) {
+        device.usb_devices = entries.to_vec();
+        device.usb_devices_updated();
+    }
+
+    fn read_probe_list(device: &mut Device<Listed>) {
+        device.probes = vec![probe("p")];
+        device.probes_updated();
+    }
+
+    // One ROMs A and B are listed and A, which is selected, is rebooted
+    fn rebooting_a() -> Device<Listed> {
+        let mut device = Device::default();
+        read_usb_list(&mut device, &[A, B]);
+        assert_eq!(device.selected, DeviceType::Usb(A));
+        device.reboot_started();
+        device
+    }
+
+    #[test]
+    fn a_rebooted_one_rom_is_selected_once_back_however_many_reads_miss_it() {
+        for misses in [1, 2] {
+            let mut device = rebooting_a();
+            for _ in 0..misses {
+                read_usb_list(&mut device, &[B]);
+                assert!(device.selected.is_none());
+                assert_eq!(device.selected_usb_device, None);
+            }
+
+            read_usb_list(&mut device, &[B, A_REBOOTED]);
+            assert_eq!(device.selected, DeviceType::Usb(A_REBOOTED));
+            assert_eq!(device.selected_usb_device, Some(A_REBOOTED));
+            assert_eq!(device.usb_run_capable.as_ref(), Some(&device.selected));
+        }
+    }
+
+    #[test]
+    fn nothing_else_is_selected_while_a_rebooted_one_rom_never_comes_back() {
+        let mut device = rebooting_a();
+
+        // Read while the reboot is under way, before A has gone
+        device.operating = Some(Client::Analyse);
+        read_usb_list(&mut device, &[A, B]);
+        device.operating = None;
+        // A probe list read while the USB list still has A's old entry
+        read_probe_list(&mut device);
+
+        for _ in 0..3 {
+            read_usb_list(&mut device, &[B]);
+            read_probe_list(&mut device);
+            assert!(device.selected.is_none());
+            assert_eq!(device.selected_usb_device, None);
+        }
+    }
+
+    #[test]
+    fn selecting_another_device_stops_the_wait_for_a_rebooted_one_rom() {
+        let missed = || {
+            let mut device = rebooting_a();
+            read_usb_list(&mut device, &[B]);
+            read_probe_list(&mut device);
+            device
+        };
+        let chosen_probe = DeviceType::DebugProbe(probe("p"));
+
+        // In the USB list, in the probe list and with the Probe button
+        let mut usb_list = missed();
+        let _ = usb_list.select_usb_device(B);
+        let mut probe_list = missed();
+        let _ = probe_list.select_probe(probe("p"));
+        let mut button = missed();
+        let _ = button.select_device(chosen_probe.clone());
+
+        for (mut device, chosen) in [
+            (usb_list, DeviceType::Usb(B)),
+            (probe_list, chosen_probe.clone()),
+            (button, chosen_probe.clone()),
+        ] {
+            assert_eq!(device.selected, chosen);
+            read_usb_list(&mut device, &[B, A_REBOOTED]);
+            assert_eq!(device.selected, chosen);
+        }
+
+        // Picking the rebooted One ROM itself, before it has gone, isn't
+        // choosing another
+        let mut device = rebooting_a();
+        let _ = device.select_usb_device(A);
+        read_usb_list(&mut device, &[B]);
+        assert!(device.selected.is_none());
+    }
+
+    #[test]
+    fn a_failed_reboot_leaves_nothing_to_wait_for() {
+        let mut device = Device::new();
+        device.pending_id = Some(PendingId::Serial("a".to_string()));
+
+        let failed = Message::RebootDeviceResult(Client::Analyse, Err("failed".to_string()));
+        let _ = device.update(&RuntimeInfo::default(), failed);
+        assert!(device.pending_id.is_none());
     }
 
     /// Run and Stop are offered for a USB device alone, since Studio can't

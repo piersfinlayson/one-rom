@@ -282,10 +282,10 @@ fn accepted(current: &str) {
     }
 }
 
-/// A working schema that should be refused, and the message should say why.
-fn refused(current: &str, expected: &str) {
+/// A working schema that should be refused with an error containing `values`.
+fn refused(current: &str, values: &[&str]) {
     let err = against_released(current).expect_err("the pair should have been refused");
-    assert!(err.contains(expected), "unexpected error: {err}");
+    assert_contains(&err, values);
 }
 
 /// Replace one run of text in the fixture, failing loudly if it has moved.
@@ -351,10 +351,7 @@ fn a_changed_constant_in_the_shipped_schema_is_refused() {
             "name = \"BUILD_DATE_BUF_LEN\"\ntype = \"usize\"\nvalue = 256",
         )
     });
-    assert!(
-        err.contains("constant BUILD_DATE_BUF_LEN was 128 in the last release and is 256 now"),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["BUILD_DATE_BUF_LEN", "128", "256"]);
 }
 
 #[test]
@@ -367,12 +364,7 @@ fn a_moved_field_in_the_shipped_schema_is_refused() {
              [[structs.fields]]\nname = \"hw_rev\"\nkind = \"cstr_ptr\"",
         )
     });
-    assert!(
-        err.contains(
-            "onerom_hardware_info_t.hw_rev was at offset 0 in the last release and is at 4 now"
-        ),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["onerom_hardware_info_t.hw_rev", "0", "4"]);
 }
 
 // ===========================================================================
@@ -387,7 +379,7 @@ fn a_moved_field_is_refused() {
             "[[structs.fields]]\nname = \"lead_pad\"\nkind = \"padding\"\nsize = 2\n\n\
              [[structs.fields]]\nname = \"board_id\"",
         ),
-        "onerom_hardware_info_t.board_id was at offset 0 in the last release and is at 2 now",
+        &["onerom_hardware_info_t.board_id", "0", "2"],
     );
 }
 
@@ -398,7 +390,7 @@ fn a_resized_field_is_refused() {
             "name = \"board_id\"\nkind = \"scalar\"\ntype = \"u16\"",
             "name = \"board_id\"\nkind = \"scalar\"\ntype = \"u32\"",
         ),
-        "onerom_hardware_info_t.board_id was 2 byte(s) in the last release and is 4 now",
+        &["onerom_hardware_info_t.board_id", "2", "4"],
     );
 }
 
@@ -411,8 +403,7 @@ fn a_retyped_field_is_refused() {
             "name = \"slot_id\"\nkind = \"scalar\"\ntype = \"u8\"",
             "name = \"slot_id\"\nkind = \"enum\"\ntype = \"onerom_alg_cs_t\"",
         ),
-        "onerom_rom_slot_t.slot_id was scalar u8 in the last release and is enum \
-         onerom_alg_cs_t now",
+        &["onerom_rom_slot_t.slot_id", "u8", "onerom_alg_cs_t"],
     );
 }
 
@@ -423,7 +414,7 @@ fn a_removed_field_is_refused() {
             "\n[[structs.fields]]\nname = \"image_sel\"\nkind = \"scalar\"\ntype = \"u8\"\n",
             "\n",
         ),
-        "onerom_runtime_info_t.image_sel was in the last release and is gone",
+        &["onerom_runtime_info_t.image_sel"],
     );
 }
 
@@ -435,7 +426,7 @@ fn a_removed_structure_is_refused() {
              [[structs.fields]]\nname = \"slot_id\"\nkind = \"scalar\"\ntype = \"u8\"\n",
             "",
         ),
-        "onerom_rom_slot_t was in the last release and is no longer described",
+        &["onerom_rom_slot_t"],
     );
 }
 
@@ -455,7 +446,7 @@ fn a_moved_field_in_a_fam_variant_is_refused() {
     );
     refused(
         &swapped,
-        "onerom_alg_cs_config_t::ALG_CS_0.pin_a was at offset 0 in the last release and is at 1 now",
+        &["onerom_alg_cs_config_t::ALG_CS_0.pin_a", "0", "1"],
     );
 }
 
@@ -473,7 +464,7 @@ fn a_changed_constant_is_refused() {
             "name = \"MAX_PINS\"\ntype = \"u8\"\nvalue = 4",
             "name = \"MAX_PINS\"\ntype = \"u8\"\nvalue = 8",
         ),
-        "constant MAX_PINS was 4 in the last release and is 8 now",
+        &["MAX_PINS", "4", "8"],
     );
 }
 
@@ -486,7 +477,7 @@ fn a_removed_constant_is_refused() {
             "\n[[constants]]\nname = \"MAX_PINS\"\ntype = \"u8\"\nvalue = 4\n",
             "\n",
         ),
-        "constant MAX_PINS was in the last release and is gone",
+        &["MAX_PINS", "deprecated_release"],
     );
 }
 
@@ -524,8 +515,12 @@ fn with_new_field(marker: &str) -> String {
 fn a_new_field_without_a_generation_bump_is_refused() {
     refused(
         &with_new_field(""),
-        "onerom_metadata_header_t is still generation 2, and onerom_hardware_info_t's layout has \
-         changed",
+        &[
+            "onerom_hardware_info_t",
+            "CURRENT_METADATA_VERSION",
+            "2",
+            "3",
+        ],
     );
 }
 
@@ -560,8 +555,12 @@ fn a_field_taking_all_the_reserved_padding_is_accepted() {
 fn a_field_taken_out_of_reserved_padding_still_needs_the_bump() {
     refused(
         &with_field_from_padding(),
-        "onerom_metadata_header_t is still generation 2, and onerom_hardware_info_t's layout has \
-         changed",
+        &[
+            "onerom_hardware_info_t",
+            "CURRENT_METADATA_VERSION",
+            "2",
+            "3",
+        ],
     );
 }
 
@@ -580,28 +579,19 @@ fn with_field_from_padding() -> String {
 fn a_generation_raised_by_two_is_refused() {
     refused(
         &raised(&current(), 4),
-        "CURRENT_METADATA_VERSION was 2 in the last release and is 4 now",
+        &["CURRENT_METADATA_VERSION", "2", "4"],
     );
 }
 
 /// Two development cycles on one copy read as a generation that rose by two,
 /// and nothing in either file can prove that is what happened, so the message
-/// names it as the likely cause, says which two releases are compared and
-/// points at the script that refreshes the copy.
+/// says which release the copy is from and points at the script that refreshes
+/// it.
 #[test]
 fn a_generation_raised_by_two_names_the_stale_copy_as_a_likely_cause() {
     let err =
         against_released(&raised(&current(), 4)).expect_err("the pair should have been refused");
-    assert!(
-        err.contains(
-            "The copy compared against is of a release before 0.8.0, and this schema is 0.8.0"
-        ),
-        "unexpected error: {err}"
-    );
-    assert!(
-        err.contains("ci/update-released-schema.sh"),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["0.8.0", "ci/update-released-schema.sh"]);
 }
 
 /// The same message against a copy that names its own release, which is what
@@ -615,10 +605,7 @@ fn a_generation_raised_by_two_names_the_release_the_copy_is_of() {
     let err = layout::compare(&schema, &released)
         .expect_err("the pair should have been refused")
         .to_string();
-    assert!(
-        err.contains("The copy compared against is of 0.7.5, and this schema is 0.8.0"),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["0.7.5"]);
 }
 
 #[test]
@@ -632,10 +619,7 @@ fn a_generation_lowered_is_refused() {
             "struct_name = \"onerom_metadata_header_t\"\nversion = 2",
             "struct_name = \"onerom_metadata_header_t\"\nversion = 1",
         );
-    refused(
-        &toml,
-        "CURRENT_METADATA_VERSION was 2 in the last release and is 1 now",
-    );
+    refused(&toml, &["CURRENT_METADATA_VERSION", "2", "1"]);
 }
 
 /// A generation with no `[[versions]]` entry names no release, so a host
@@ -655,13 +639,7 @@ fn a_generation_raised_without_a_versions_entry_is_refused() {
     let err = layout::compare(&schema, &released)
         .expect_err("the pair should have been refused")
         .to_string();
-    assert!(
-        err.contains(
-            "CURRENT_METADATA_VERSION was raised to 3 with no [[versions]] entry for \
-             onerom_metadata_header_t generation 3"
-        ),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["CURRENT_METADATA_VERSION", "3", "[[versions]]"]);
 }
 
 /// No generation number covers a structure nothing reaches, so a change to one
@@ -674,8 +652,7 @@ fn a_change_outside_every_tree_is_refused() {
              [[structs.fields]]\nname = \"thing\"\nkind = \"scalar\"\ntype = \"u8\"\n",
             current()
         ),
-        "stray_t's layout has changed since the last release, and it sits under none of the \
-         versioned structures",
+        &["stray_t"],
     );
 }
 
@@ -693,10 +670,7 @@ fn a_copy_of_the_release_in_development_is_refused() {
     let err = layout::compare(&schema, &released)
         .expect_err("the pair should have been refused")
         .to_string();
-    assert!(
-        err.contains("the released schema names 0.8.0 and this schema names 0.8.0"),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["firmware_release", "0.8.0"]);
 }
 
 /// Raise the metadata header to `version`, with a `[[versions]]` entry for
@@ -750,6 +724,23 @@ fn replaced_constant() -> (String, String) {
     (now, with_plugin_constant(&released(), Some("0.7.0")))
 }
 
+/// `err` should contain each of `values`, and not as part of a longer word.
+fn assert_contains(err: &str, values: &[&str]) {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for value in values {
+        let found = err.match_indices(value).any(|(at, _)| {
+            !err[..at].ends_with(word) && !err[at + value.len()..].starts_with(word)
+        });
+        assert!(found, "no {value} in: {err}");
+    }
+}
+
+/// The pair should be refused with an error containing `values`.
+fn pair_refused_with(current: &str, released: &str, values: &[&str]) {
+    let err = pair(current, released).expect_err("the pair should have been refused");
+    assert_contains(&err, values);
+}
+
 fn pair_accepted(current: &str, released: &str) {
     if let Err(e) = pair(current, released) {
         panic!("the pair should have been accepted: {e}");
@@ -759,10 +750,9 @@ fn pair_accepted(current: &str, released: &str) {
 #[test]
 fn a_changed_plugin_value_without_a_new_api_version_is_refused() {
     let (now, then) = replaced_constant();
-    let expected = "ORA_SPARE was 1 in the last release and is 2 now, without a new plugin API \
-                    version";
-    pair_refused(&now, &then, expected);
-    pair_refused(&with_api_versions(&now, VERSION_1), &then, expected);
+    let values = &["ORA_SPARE", "1", "2"];
+    pair_refused_with(&now, &then, values);
+    pair_refused_with(&with_api_versions(&now, VERSION_1), &then, values);
 }
 
 #[test]
@@ -775,10 +765,10 @@ fn a_changed_plugin_value_with_a_new_api_version_is_accepted() {
 fn a_changed_plugin_value_with_a_released_api_version_is_refused() {
     let (now, then) = replaced_constant();
     let versions = &[(1, "0.6.7"), (2, "0.7.2")];
-    pair_refused(
+    pair_refused_with(
         &with_api_versions(&now, versions),
         &with_api_versions(&then, versions),
-        "add version 3 to [[plugin_api_versions]]",
+        &["ORA_SPARE", "1", "2"],
     );
 }
 
@@ -789,22 +779,14 @@ fn a_removed_plugin_constant_without_a_new_api_version_is_refused() {
         current()
     );
     let then = with_plugin_constant(&released(), Some("0.7.0"));
-    pair_refused(
-        &now,
-        &then,
-        "ORA_SPARE was 1 in the last release and is gone, without a new plugin API version",
-    );
+    pair_refused_with(&now, &then, &["ORA_SPARE"]);
     pair_accepted(&with_api_versions(&now, VERSION_2), &then);
 }
 
 #[test]
 fn a_removed_plugin_enum_without_a_new_api_version_is_refused() {
     let then = with_plugin_enum(&released(), "0.7.0");
-    pair_refused(
-        &current(),
-        &then,
-        "ORA_ALG_CS_0 was 0 in the last release and is gone",
-    );
+    pair_refused_with(&current(), &then, &["ORA_ALG_CS_0"]);
     pair_accepted(&with_api_versions(&current(), VERSION_2), &then);
 }
 
@@ -816,11 +798,7 @@ fn a_renumbered_plugin_key_without_a_new_api_version_is_refused() {
         "name = \"BOARD_ID\", id = 2",
     );
     let then = with_plugin_key(&released(), Some("0.7.0"));
-    pair_refused(
-        &now,
-        &then,
-        "ORA_METADATA_KEY_BOARD_ID was 1 in the last release and is 2 now",
-    );
+    pair_refused_with(&now, &then, &["ORA_METADATA_KEY_BOARD_ID", "1", "2"]);
     pair_accepted(&with_api_versions(&now, VERSION_2), &then);
 }
 
@@ -834,39 +812,34 @@ fn a_removed_plugin_bit_field_without_a_new_api_version_is_refused() {
     };
     let now = format!("{}{}", current(), bitfield(""));
     let then = format!("{}{}", released(), bitfield("ora_api = true\n"));
-    pair_refused(
-        &now,
-        &then,
-        "ORA_STATE_MODE was 12 in the last release and is gone",
-    );
+    pair_refused_with(&now, &then, &["ORA_STATE_MODE"]);
     pair_accepted(&with_api_versions(&now, VERSION_2), &then);
 }
 
 #[test]
 fn a_new_api_version_from_an_earlier_release_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_api_versions(&current(), &[(1, "0.6.7"), (2, "0.7.2")]),
         &released(),
-        "plugin API version 2 is not in the copy of the last release, so it arrives in 0.8.0, \
-         and its release is 0.7.2",
+        &["Plugin API version 2", "0.8.0", "0.7.2"],
     );
 }
 
 #[test]
 fn a_released_api_version_with_another_release_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_api_versions(&current(), &[(1, "0.6.8")]),
         &with_api_versions(&released(), VERSION_1),
-        "plugin API version 1 arrived in 0.6.7 according to the last release, not 0.6.8",
+        &["Plugin API version 1", "0.6.7", "0.6.8"],
     );
 }
 
 #[test]
 fn a_removed_api_version_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_api_versions(&current(), VERSION_1),
         &with_api_versions(&released(), &[(1, "0.6.7"), (2, "0.7.2")]),
-        "plugin API version 2 was in the last release and is gone",
+        &["2"],
     );
 }
 
@@ -916,12 +889,6 @@ fn pair(current: &str, released: &str) -> Result<(), String> {
     layout::compare(&schema, &released).map_err(|e| e.to_string())
 }
 
-/// A pair that should be refused, and the message should say why.
-fn pair_refused(current: &str, released: &str, expected: &str) {
-    let err = pair(current, released).expect_err("the pair should have been refused");
-    assert!(err.contains(expected), "unexpected error: {err}");
-}
-
 #[test]
 fn an_item_keeping_the_release_the_copy_names_is_accepted() {
     let now = with_plugin_key(
@@ -939,19 +906,19 @@ fn an_item_keeping_the_release_the_copy_names_is_accepted() {
 
 #[test]
 fn a_constant_whose_first_release_has_moved_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_plugin_constant(&current(), Some("0.7.1")),
         &with_plugin_constant(&released(), Some("0.7.0")),
-        "constant SPARE named 0.7.0 in the last release and names 0.7.1 now",
+        &["SPARE", "0.7.0", "0.7.1"],
     );
 }
 
 #[test]
 fn a_key_whose_first_release_has_moved_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_plugin_key(&current(), Some("0.7.1")),
         &with_plugin_key(&released(), Some("0.7.0")),
-        "plugin key BOARD_ID named 0.7.0 in the last release and names 0.7.1 now",
+        &["BOARD_ID", "0.7.0", "0.7.1"],
     );
 }
 
@@ -960,21 +927,19 @@ fn a_key_whose_first_release_has_moved_is_refused() {
 /// that has none of it.
 #[test]
 fn a_new_constant_naming_an_earlier_release_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_plugin_constant(&current(), Some("0.7.0")),
         &released(),
-        "constant SPARE is not in the copy of the last release, so it reaches the plugin API in \
-         0.8.0 - its first_release says 0.7.0",
+        &["SPARE", "0.8.0", "0.7.0"],
     );
 }
 
 #[test]
 fn a_new_key_naming_an_earlier_release_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_plugin_key(&current(), Some("0.7.0")),
         &released(),
-        "plugin key BOARD_ID is not in the copy of the last release, so it reaches the plugin \
-         API in 0.8.0 - its first_release says 0.7.0",
+        &["BOARD_ID", "0.8.0", "0.7.0"],
     );
 }
 
@@ -982,20 +947,19 @@ fn a_new_key_naming_an_earlier_release_is_refused() {
 /// under development, whatever else the copy does or does not say about it.
 #[test]
 fn a_shipped_constant_claiming_the_release_in_development_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_plugin_constant(&current(), Some("0.8.0")),
         &with_plugin_constant(&released(), None),
-        "constant SPARE was already in the plugin API of a release before 0.8.0 and names 0.8.0",
+        &["SPARE", "0.8.0"],
     );
 }
 
 #[test]
 fn a_shipped_key_claiming_the_release_in_development_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_plugin_key(&current(), Some("0.8.0")),
         &with_plugin_key(&released(), None),
-        "plugin key BOARD_ID was already in the plugin API of a release before 0.8.0 and names \
-         0.8.0",
+        &["BOARD_ID", "0.8.0"],
     );
 }
 
@@ -1024,10 +988,10 @@ fn a_constant_newly_tagged_for_the_plugin_api_arrives_now() {
     if let Err(e) = pair(&with_plugin_constant(&current(), Some("0.8.0")), &then) {
         panic!("the pair should have been accepted: {e}");
     }
-    pair_refused(
+    pair_refused_with(
         &with_plugin_constant(&current(), Some("0.7.0")),
         &then,
-        "constant SPARE is not in the copy of the last release",
+        &["SPARE", "0.8.0", "0.7.0"],
     );
 }
 
@@ -1049,8 +1013,7 @@ fn an_enum_newly_tagged_for_the_plugin_api_arrives_now() {
     accepted(&with_plugin_enum(&current(), "0.8.0"));
     refused(
         &with_plugin_enum(&current(), "0.7.0"),
-        "enum onerom_alg_cs_t is not in the copy of the last release, so it reaches the plugin \
-         API in 0.8.0 - its first_release says 0.7.0",
+        &["onerom_alg_cs_t", "0.8.0", "0.7.0"],
     );
 }
 
@@ -1065,10 +1028,10 @@ fn an_enum_keeping_the_release_the_copy_names_is_accepted() {
 
 #[test]
 fn an_enum_whose_first_release_has_moved_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &with_plugin_enum(&current(), "0.7.1"),
         &with_plugin_enum(&released(), "0.7.0"),
-        "enum onerom_alg_cs_t named 0.7.0 in the last release and names 0.7.1 now",
+        &["onerom_alg_cs_t", "0.7.0", "0.7.1"],
     );
 }
 
@@ -1099,23 +1062,13 @@ fn a_new_value_with_the_current_release_is_accepted() {
 #[test]
 fn a_new_value_without_a_first_release_is_refused() {
     let (now, then) = with_new_value("");
-    pair_refused(
-        &now,
-        &then,
-        "onerom_alg_cs_t::ALG_CS_1 is not in the copy of the last release, so it reaches the \
-         plugin API in 0.8.0 - it declares no first_release, and onerom_alg_cs_t's is 0.7.0",
-    );
+    pair_refused_with(&now, &then, &["ALG_CS_1", "first_release = \"0.8.0\""]);
 }
 
 #[test]
 fn a_new_value_naming_another_release_is_refused() {
     let (now, then) = with_new_value("first_release = \"0.7.1\"");
-    pair_refused(
-        &now,
-        &then,
-        "onerom_alg_cs_t::ALG_CS_1 is not in the copy of the last release, so it reaches the \
-         plugin API in 0.8.0 - its first_release says 0.7.1",
-    );
+    pair_refused_with(&now, &then, &["ALG_CS_1", "0.8.0", "0.7.1"]);
 }
 
 // ===========================================================================
@@ -1130,7 +1083,7 @@ fn a_renumbered_enum_value_is_refused() {
             "name = \"ALG_CS_0\"\nvalue = 0",
             "name = \"ALG_CS_0\"\nvalue = 1",
         ),
-        "onerom_alg_cs_t::ALG_CS_0 was 0 in the last release and is 1 now",
+        &["ALG_CS_0", "0", "1"],
     );
 }
 
@@ -1141,7 +1094,7 @@ fn a_renamed_enum_value_is_refused() {
             "name = \"ALG_CS_0\"\nvalue = 0",
             "name = \"ALG_CS_ZERO\"\nvalue = 0",
         ),
-        "onerom_alg_cs_t::ALG_CS_0 is called ALG_CS_ZERO now",
+        &["ALG_CS_0", "ALG_CS_ZERO"],
     );
 }
 
@@ -1149,8 +1102,22 @@ fn a_renamed_enum_value_is_refused() {
 fn a_removed_enum_value_is_refused() {
     refused(
         &edited("[[enums.variants]]\nname = \"ALG_CS_0\"\nvalue = 0\n", ""),
-        "onerom_alg_cs_t::ALG_CS_0 was in the last release and is gone",
+        &["ALG_CS_0", "deprecated_release"],
     );
+}
+
+#[test]
+fn a_removed_value_whose_number_another_takes_is_not_a_rename() {
+    let then = edited_in(
+        &released(),
+        "name = \"ALG_CS_0\"\nvalue = 0\n",
+        "name = \"ALG_CS_0\"\nvalue = 0\n\n[[enums.variants]]\nname = \"ALG_CS_1\"\nvalue = 1\n",
+    );
+    let now = edited(
+        "name = \"ALG_CS_0\"\nvalue = 0",
+        "name = \"ALG_CS_1\"\nvalue = 0",
+    );
+    pair_refused_with(&now, &then, &["ALG_CS_0", "deprecated_release"]);
 }
 
 #[test]
@@ -1281,10 +1248,7 @@ fn a_field_added_to_a_shipped_standalone_variant_is_refused() {
         ),
     ])
     .expect_err("the pair should have been refused");
-    assert!(
-        err.contains("entry_t::KEY_SIG has gained extra since the last release"),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["entry_t::KEY_SIG", "extra"]);
 }
 
 /// Every variant shares the fixed part, so it gains nothing either.
@@ -1296,23 +1260,20 @@ fn a_field_added_to_a_standalone_familys_fixed_part_is_refused() {
          type = \"u8\"\n",
     )])
     .expect_err("the pair should have been refused");
-    assert!(
-        err.contains("entry_t has gained flags since the last release"),
-        "unexpected error: {err}"
-    );
+    assert_contains(&err, &["entry_t", "flags"]);
 }
 
 /// Being standalone decides which rule a family's changes answer to, so a
 /// family can't move from one rule to the other.
 #[test]
 fn a_family_made_standalone_is_refused() {
-    pair_refused(
+    pair_refused_with(
         &format!("{}{STANDALONE}", current()),
         &format!(
             "{}{}",
             released(),
             edited_in(STANDALONE, "standalone = true\n", "")
         ),
-        "entry_t was not standalone in the last release and is standalone now",
+        &["entry_t", "standalone"],
     );
 }

@@ -5,19 +5,29 @@
 //! Contains device's USB device handling
 
 use dfu_rs::{DEFAULT_USB_TIMEOUT, Device as DfuDevice, DfuType, search_for_dfu};
+use futures::future::join_all;
 #[allow(unused_imports)]
 use log::{debug, error, info, trace, warn};
+use nusb::DeviceInfo;
+use onerom_cli::Device as OneRom;
 use onerom_cli::Error as CliError;
+use onerom_cli::Firmware;
 use onerom_cli::flash::plan_write;
 use onerom_cli::read_back::read_back_picoboot;
-use onerom_cli::usb::{read_board_size, read_chip_info, read_commissioning, run_flash_plan};
+use onerom_cli::usb::{
+    read_board_size, read_chip_info, read_commissioning, read_device_info, run_flash_plan,
+};
 use onerom_config::Model;
 use onerom_config::hw::Board;
 use onerom_config::mcu::{Rp235xChipId, RpVariant};
 use onerom_metadata::{USB_BOOTLOADER_PID, USB_BOOTLOADER_VID, USB_PLUGIN_PID, USB_PLUGIN_VID};
 use picoboot::{Picoboot, Target, Timeouts};
 use picoboot_nusb::UsbDevice;
+use std::panic::resume_unwind;
 use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 
 use crate::app::AppMessage;
 use crate::device::probe::FIRE_ONLY;
@@ -45,6 +55,10 @@ const FIRE_TARGETS: [Target; 3] = [
 ];
 
 const REBOOT_DELAY: Duration = Duration::from_millis(10);
+
+// The time limit for reading a Fire's board.  A read can only be stopped
+// between PICOBOOT transfers.
+const BOARD_READ_LIMIT: Duration = Duration::from_secs(1);
 
 /// Retrieve the list of connected USB devices.  Sends
 /// Message::UsbDevicesDetected when done.
@@ -83,47 +97,99 @@ async fn get_ice_list_async() -> Option<Vec<UsbDeviceType>> {
 async fn get_fire_list_async() -> Option<Vec<UsbDeviceType>> {
     match UsbDevice::list(Some(&FIRE_TARGETS)).await {
         Ok(devices) => {
-            let mut usb_devices = Vec::new();
-            for d in devices {
-                let found = async {
-                    let device = UsbDevice::new(d).await?;
-                    let picoboot = Picoboot::new(device.clone())?;
-                    Ok::<_, picoboot::Error>((device, picoboot))
-                }
-                .await
-                .inspect_err(|e| {
-                    warn!("Failed to create Picoboot device: {e}");
-                })
-                .ok();
-                if let Some((device, mut p)) = found {
-                    // Read the chip identity via GET_INFO (served in both
-                    // running and bootloader states). On failure we keep the
-                    // device but without a chip ID; reconnection then falls
-                    // back to the serial.
-                    let (chip_id, package) = match read_chip_info(&mut p).await {
-                        Ok(info) => (Some(info.chip_id), info.package),
-                        Err(e) => {
-                            warn!(
-                                "Failed to read chip info from Fire device ({}): {e}",
-                                p.info()
-                            );
-                            (None, None)
-                        }
-                    };
-                    // Each operation opens its own connection from a copy of
-                    // this handle and closes it when done.  A kept connection
-                    // fails once the CLI or another program uses the device.
-                    p.disconnect();
-                    usb_devices.push(UsbDeviceType::from_picoboot(device, p, chip_id, package));
-                }
-            }
-            Some(usb_devices)
+            let reads = devices.into_iter().map(read_fire_on_own_thread);
+            Some(join_all(reads).await.into_iter().flatten().collect())
         }
         Err(e) => {
             warn!("Hit error attempting to detect Fire devices:\n  - {}", e);
             None
         }
     }
+}
+
+// The board and the serial the USB list displays for a Fire, from the board
+// `onerom scan` shows, whether it's running Lab and the serial.
+fn fire_label(
+    board: Option<(Board, String)>,
+    lab: bool,
+    serial: Option<&str>,
+) -> (String, Option<String>) {
+    let (board, name) = match board {
+        Some((board, _)) if lab => {
+            let rev = board.name().rsplit_once('-').map_or("", |(_, rev)| rev);
+            let name = format!("Lab {} {}", board.chip_pins(), rev.to_uppercase());
+            (Some(board), name)
+        }
+        Some((board, name)) => (Some(board), name),
+        None if lab => (None, "Lab".to_string()),
+        None => (None, "Fire".to_string()),
+    };
+    // The EADB01 is listed without one.
+    let serial = serial.filter(|_| board != Some(Board::Fire24Eadb01));
+    (name, serial.map(str::to_string))
+}
+
+// Runs `read_fire()` on a thread of its own.  PICOBOOT transfers block the
+// thread they're on, so this is what lets One ROMs be read at once.
+async fn read_fire_on_own_thread(info: DeviceInfo) -> Option<UsbDeviceType> {
+    let runtime = Handle::current();
+    spawn_blocking(move || runtime.block_on(read_fire(info)))
+        .await
+        .unwrap_or_else(|e| resume_unwind(e.into_panic()))
+}
+
+// Reads what the list needs of a Fire.  `None` where it can't be opened.
+async fn read_fire(info: DeviceInfo) -> Option<UsbDeviceType> {
+    let mut one_rom = OneRom::from_usb(info.clone());
+    let serial = info.serial_number().map(str::to_string);
+
+    let (device, mut p) = async {
+        let device = UsbDevice::new(info).await?;
+        let picoboot = Picoboot::new(device.clone())?;
+        Ok::<_, picoboot::Error>((device, picoboot))
+    }
+    .await
+    .inspect_err(|e| {
+        warn!("Failed to create Picoboot device: {e}");
+    })
+    .ok()?;
+
+    // Read the chip identity via GET_INFO (served in both running and
+    // bootloader states). On failure we keep the device without a chip ID and
+    // reconnect by serial.
+    let (chip_id, package) = match read_chip_info(&mut p).await {
+        Ok(info) => (Some(info.chip_id), info.package),
+        Err(e) => {
+            warn!(
+                "Failed to read chip info from Fire device ({}): {e}",
+                p.info()
+            );
+            (None, None)
+        }
+    };
+    // Each operation opens its own connection from a copy of this handle and
+    // closes it when done.  A kept connection fails once the CLI or another
+    // program uses the device.
+    p.disconnect();
+
+    // The board is read second, so that a failure leaves the chip ID.  The
+    // label uses whatever was read before a failure.
+    let read = match timeout(BOARD_READ_LIMIT, read_device_info(&mut one_rom)).await {
+        Ok(read) => read.map_err(|e| e.to_string()),
+        Err(_) => Err("timed out".to_string()),
+    };
+    if let Err(e) = read {
+        match &serial {
+            Some(serial) => warn!("Couldn't read One ROM {serial} board type: {e}"),
+            None => warn!("Couldn't read One ROM board type: {e}"),
+        }
+    }
+    let lab = matches!(one_rom.firmware, Some(Firmware::Lab(_)));
+    let label = fire_label(one_rom.displayed_board(), lab, serial.as_deref());
+
+    Some(UsbDeviceType::from_picoboot(
+        device, p, chip_id, package, label,
+    ))
 }
 
 /// Retrieve the list of connected USB devices after a delay.  Used to give
@@ -142,6 +208,8 @@ pub struct FireDevice {
     picoboot: Picoboot,
     chip_id: Option<Rp235xChipId>,
     package: Option<RpVariant>,
+    // The board and serial - see fire_label()
+    label: (String, Option<String>),
 }
 
 impl FireDevice {
@@ -150,12 +218,14 @@ impl FireDevice {
         picoboot: Picoboot,
         chip_id: Option<Rp235xChipId>,
         package: Option<RpVariant>,
+        label: (String, Option<String>),
     ) -> Self {
         Self {
             device,
             picoboot,
             chip_id,
             package,
+            label,
         }
     }
 
@@ -186,8 +256,8 @@ impl FireDevice {
     }
 }
 
-/// Identity comparison deliberately ignores `chip_id`/`package`: those are read
-/// asynchronously at enumeration and can transiently fail, so including them
+/// Identity comparison deliberately ignores `chip_id`, `package` and `label`:
+/// they are read at enumeration and can transiently fail, so including them
 /// would make two enumerations of the *same* physical device compare unequal
 /// and churn presence detection. Two `FireDevice`s are equal iff their USB
 /// identity matches.
@@ -209,14 +279,22 @@ pub enum UsbDeviceType {
 
 impl std::fmt::Display for UsbDeviceType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            UsbDeviceType::Ice(d) => write!(f, "Ice USB ({})", d.info()),
-            UsbDeviceType::Fire(fire) => write!(f, "Fire USB ({})", fire.info()),
+        match self.columns() {
+            (board, Some(serial)) => write!(f, "{board} {serial}"),
+            (board, None) => f.write_str(&board),
         }
     }
 }
 
 impl UsbDeviceType {
+    /// The USB list's two columns: the board, and the serial where it has one.
+    pub fn columns(&self) -> (String, Option<String>) {
+        match self {
+            UsbDeviceType::Ice(d) => (format!("Ice USB ({})", d.info()), None),
+            UsbDeviceType::Fire(fire) => fire.label.clone(),
+        }
+    }
+
     pub fn is_run_capable(&self) -> bool {
         matches!(
             self,
@@ -236,8 +314,9 @@ impl UsbDeviceType {
         picoboot: Picoboot,
         chip_id: Option<Rp235xChipId>,
         package: Option<RpVariant>,
+        label: (String, Option<String>),
     ) -> Self {
-        UsbDeviceType::Fire(FireDevice::new(device, picoboot, chip_id, package))
+        UsbDeviceType::Fire(FireDevice::new(device, picoboot, chip_id, package, label))
     }
 
     pub fn vid(&self) -> u16 {
@@ -463,5 +542,52 @@ pub async fn reboot_async(usb_device: UsbDeviceType, client: Client, stopped: bo
             internal_error!("{log}");
             Message::RebootDeviceResult(client, Err(log.into())).into()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// These are the forms agreed for the list, so they're quoted.
+    #[test]
+    fn a_fire_is_listed_by_its_board_and_serial() {
+        let serial = Some("DE3F9C232F655B6B");
+        let shown = |board: &str, text: &str| {
+            let board = Board::try_from_str(board).unwrap();
+            Some((board, text.to_string()))
+        };
+        let text = |(board, serial): (String, Option<String>)| match serial {
+            Some(serial) => format!("{board} {serial}"),
+            None => board,
+        };
+        let label = |board: &str, name: &str| text(fire_label(shown(board, name), false, serial));
+        let lab = |board: &str, name: &str| text(fire_label(shown(board, name), true, serial));
+        // The board and the serial are a column each.
+        assert_eq!(
+            fire_label(shown("fire-28-d", "Fire 28 D"), false, serial),
+            ("Fire 28 D".to_string(), serial.map(str::to_string))
+        );
+        assert_eq!(
+            label("fire-28-d", "Fire 28 D"),
+            "Fire 28 D DE3F9C232F655B6B"
+        );
+        assert_eq!(
+            label("fire-40-a", "Fire 40 A (L)"),
+            "Fire 40 A (L) DE3F9C232F655B6B"
+        );
+        assert_eq!(label("fire-24-eadb01", "Fire 24 EADB01"), "Fire 24 EADB01");
+        // The board isn't known or couldn't be read.
+        assert_eq!(
+            text(fire_label(None, false, serial)),
+            "Fire DE3F9C232F655B6B"
+        );
+        assert_eq!(text(fire_label(None, false, None)), "Fire");
+
+        assert_eq!(lab("fire-28-c", "Fire 28 C"), "Lab 28 C DE3F9C232F655B6B");
+        assert_eq!(lab("fire-24-eadb01", "Fire 24 EADB01"), "Lab 24 EADB01");
+        // The Lab's board isn't set.
+        assert_eq!(text(fire_label(None, true, serial)), "Lab DE3F9C232F655B6B");
+        assert_eq!(text(fire_label(None, true, None)), "Lab");
     }
 }

@@ -135,9 +135,6 @@ const MARKABLE_KINDS: [&str; 14] = [
     "fn_ptr",
 ];
 
-/// The kinds a marker may not sit on, each with why not.
-const UNMARKABLE_KINDS: [(&str, &str); 1] = [("padding", "nothing reads a padding field")];
-
 /// The pointer kinds that must be nullable to carry a marker.  A gated one
 /// reads as `None` below its generation, and a non-nullable field has no such
 /// state - its Rust type is the target itself, and its parser raises
@@ -180,6 +177,12 @@ const VARIANT_FIELD_KINDS: [&str; 6] = [
 
 /// The `default_if_absent` every pointer kind takes, and the only one.
 pub const NULL_DEFAULT: &str = "null";
+
+/// The values an error offers, such as "u8, u16 or u32".
+fn or_list(values: &[&str]) -> String {
+    let (last, rest) = values.split_last().expect("a list of choices isn't empty");
+    format!("{} or {last}", rest.join(", "))
+}
 
 /// The elements an array field's `default_if_absent` states, expanded and
 /// flattened into the array's own order - a whole number fills every element,
@@ -265,8 +268,7 @@ fn check_array_default(
         None => {
             let Some(flat) = flatten_array_default(value) else {
                 return Err(format!(
-                    "{container}.{name} has default_if_absent {value}, and an array's default is \
-                     a whole number filling it or a list stating it"
+                    "{container}.{name}'s default_if_absent is invalid: {value}. It must be a whole number or a list."
                 )
                 .into());
             };
@@ -274,8 +276,7 @@ fn check_array_default(
             // nobody said anything about.
             if flat.len() != total {
                 return Err(format!(
-                    "{container}.{name} has a default_if_absent of {} elements, and the field \
-                     holds {total}",
+                    "{container}.{name}'s default_if_absent has {} elements but the array has {total}.",
                     flat.len(),
                 )
                 .into());
@@ -292,8 +293,7 @@ fn check_array_default(
                     _ => format!("a flat list of {total}"),
                 };
                 return Err(format!(
-                    "{container}.{name} has a default_if_absent that is not the field's shape, \
-                     which is {shape}"
+                    "{container}.{name}'s default_if_absent has the wrong shape. It must be {shape}."
                 )
                 .into());
             }
@@ -304,14 +304,14 @@ fn check_array_default(
     let element = field.element.as_deref().unwrap_or("u8");
     let Some(limit) = primitive_max(element) else {
         return Err(format!(
-            "{container}.{name}: default_if_absent isn't supported for {element} arrays"
+            "{container}.{name} can't have a default_if_absent. It isn't supported for {element} arrays."
         )
         .into());
     };
     for n in elements {
         if !(0..=limit).contains(&n) {
             return Err(format!(
-                "{container}.{name}: default_if_absent {n} is too large for a {element}"
+                "{container}.{name}'s default_if_absent is invalid: {n}. It must be from 0 to {limit}."
             )
             .into());
         }
@@ -1414,17 +1414,16 @@ impl Schema {
 
         let [root] = flagged[..] else {
             return Err(format!(
-                "{} structures carry root = true, and exactly one is the root of the metadata \
-                 region",
-                flagged.len()
+                "{} structures have root = true. There must be exactly one.",
+                flagged.len(),
             )
             .into());
         };
 
         if root != self.schema.root_struct {
             return Err(format!(
-                "{root} carries root = true but [schema] root_struct names {}",
-                self.schema.root_struct
+                "{root} has root = true but [schema] root_struct is {}.",
+                self.schema.root_struct,
             )
             .into());
         }
@@ -1432,16 +1431,13 @@ impl Schema {
             Some(SLOT_METADATA) => {}
             Some(slot) => {
                 return Err(format!(
-                    "the root structure is {root}, which fills the {slot} slot - the root of the \
-                     metadata region is what a generated accessor reads a generation from, so it \
-                     fills {SLOT_METADATA}"
+                    "{root} has root = true but its generation_slot is {slot}. It must be {SLOT_METADATA}."
                 )
                 .into());
             }
             None => {
                 return Err(format!(
-                    "the root structure is {root}, which declares no generation_slot - the root \
-                     of the metadata region fills {SLOT_METADATA}"
+                    "{root} has root = true but doesn't have a generation_slot. It must be {SLOT_METADATA}."
                 )
                 .into());
             }
@@ -1453,22 +1449,20 @@ impl Schema {
     /// schema's metadata and runtime structures. So the schema must have both,
     /// and must not have an `info` structure of its own.
     fn validate_header_name(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let Some(name) = &self.schema.header_name else {
+        if self.schema.header_name.is_none() {
             return Ok(());
-        };
+        }
         if let Some(s) = self.struct_in_slot(SLOT_INFO) {
             return Err(format!(
-                "[schema] header_name is {name}, and {} fills the {SLOT_INFO} slot - a schema \
-                 with a header_name uses the family's onerom_info_t",
-                s.name
+                "{} can't have generation_slot {SLOT_INFO} because [schema] header_name is set.",
+                s.name,
             )
             .into());
         }
         for slot in [SLOT_METADATA, SLOT_RUNTIME] {
             if self.struct_in_slot(slot).is_none() {
                 return Err(format!(
-                    "[schema] header_name is {name}, and no structure fills the {slot} slot for \
-                     its {slot} pointer to point at"
+                    "[schema] header_name is set. This requires a structure with generation_slot {slot}."
                 )
                 .into());
             }
@@ -1486,11 +1480,9 @@ impl Schema {
             if let Some(expected) = &field.expected_const
                 && expected.names().is_empty()
             {
-                return Err(format!(
-                    "{struct_name}.{} declares an expected_const naming no constant",
-                    field.name
-                )
-                .into());
+                return Err(
+                    format!("{struct_name}.{}'s expected_const is empty.", field.name).into(),
+                );
             }
         }
         Ok(())
@@ -1507,17 +1499,15 @@ impl Schema {
                 (Some(_), Some(_)) | (None, None) => {}
                 (Some(_), None) => {
                     return Err(format!(
-                        "{} declares where a device carries its generation but not the constant \
-                         holding that generation's value",
-                        s.name
+                        "{} has a version_field. This requires a version_constant.",
+                        s.name,
                     )
                     .into());
                 }
-                (None, Some(name)) => {
+                (None, Some(_)) => {
                     return Err(format!(
-                        "{} names {name} as its generation constant but declares no version_field \
-                         for a device to carry the number in",
-                        s.name
+                        "{} has a version_constant. This requires a version_field.",
+                        s.name,
                     )
                     .into());
                 }
@@ -1527,19 +1517,12 @@ impl Schema {
                 continue;
             };
             let Some(c) = self.constants.iter().find(|c| &c.name == name) else {
-                return Err(format!(
-                    "{} names {name} as its generation constant, and no such constant is declared",
-                    s.name
-                )
-                .into());
+                return Err(format!("{}'s version_constant doesn't exist: {name}.", s.name).into());
             };
             let ConstantValue::Integer(value) = c.value else {
-                return Err(format!(
-                    "{name} is {}'s generation constant, so it holds a generation number, and its \
-                     value is text",
-                    s.name
-                )
-                .into());
+                return Err(
+                    format!("{}'s version_constant must be a number: {name}.", s.name).into(),
+                );
             };
 
             let Some(newest) = self
@@ -1549,19 +1532,13 @@ impl Schema {
                 .map(|v| v.version)
                 .max()
             else {
-                return Err(format!(
-                    "{} carries a generation number and has no [[versions]] entry saying which \
-                     release any generation of it shipped in",
-                    s.name
-                )
-                .into());
+                return Err(format!("{} doesn't have a [[versions]] entry.", s.name).into());
             };
 
             if value != i64::from(newest) {
                 return Err(format!(
-                    "{name} is {value} but the newest [[versions]] entry for {} is generation \
-                     {newest}",
-                    s.name
+                    "{name} is {value} but {}'s latest [[versions]] entry is {newest}.",
+                    s.name,
                 )
                 .into());
             }
@@ -1599,8 +1576,8 @@ impl Schema {
                     && actual != expected as usize
                 {
                     return Err(format!(
-                        "{}.{} declares expected_offset {} but the layout puts it at {}",
-                        s.name, f.name, expected, actual
+                        "{}.{}'s expected_offset is {expected} but its offset is {actual}.",
+                        s.name, f.name,
                     )
                     .into());
                 }
@@ -1619,16 +1596,12 @@ impl Schema {
                 continue;
             };
             let Some(f) = s.fields.iter().find(|f| &f.name == vf) else {
-                return Err(format!(
-                    "{} declares version_field '{}' but has no field of that name",
-                    s.name, vf
-                )
-                .into());
+                return Err(format!("{}'s version_field doesn't exist: {vf}.", s.name).into());
             };
             if f.kind != "scalar" {
                 return Err(format!(
-                    "{}.{} is the declared version_field but is a {}, not a scalar",
-                    s.name, vf, f.kind
+                    "{}'s version_field {vf} is {}. It must be a scalar.",
+                    s.name, f.kind,
                 )
                 .into());
             }
@@ -1651,31 +1624,31 @@ impl Schema {
                 (Some(slot), Some(_)) => {
                     if !is_slot(slot) {
                         return Err(format!(
-                            "{} declares generation_slot '{slot}', which is not one of {SLOT_ORDER:?}",
-                            s.name
+                            "{}'s generation_slot is invalid: {slot}. It must be {}.",
+                            s.name,
+                            or_list(&SLOT_ORDER),
                         )
                         .into());
                     }
                     if !filled.insert(slot.as_str()) {
                         return Err(format!(
-                            "{} and another structure both fill the {slot} slot",
-                            s.name
+                            "{}'s generation_slot is already used: {slot}.",
+                            s.name,
                         )
                         .into());
                     }
                 }
-                (Some(slot), None) => {
+                (Some(_), None) => {
                     return Err(format!(
-                        "{} fills the {slot} slot but declares no version_field",
-                        s.name
+                        "{} has a generation_slot. This requires a version_field.",
+                        s.name,
                     )
                     .into());
                 }
                 (None, Some(_)) => {
                     return Err(format!(
-                        "{} declares a version_field but no generation_slot, so nothing says \
-                         which generation it carries",
-                        s.name
+                        "{} has a version_field. This requires a generation_slot.",
+                        s.name,
                     )
                     .into());
                 }
@@ -1687,15 +1660,15 @@ impl Schema {
         for v in &self.versions {
             if self.slot_of(&v.struct_name).is_none() {
                 return Err(format!(
-                    "[[versions]] entry names '{}', which is not a versioned structure",
-                    v.struct_name
+                    "[[versions]] has an entry for {}, which isn't a versioned structure.",
+                    v.struct_name,
                 )
                 .into());
             }
             if !seen.insert((v.struct_name.as_str(), v.version)) {
                 return Err(format!(
-                    "[[versions]] has more than one entry for {} version {}",
-                    v.struct_name, v.version
+                    "[[versions]] has more than one entry for {} version {}.",
+                    v.struct_name, v.version,
                 )
                 .into());
             }
@@ -1726,17 +1699,15 @@ impl Schema {
                     Some(governor) if self.slot_of(governor) == Some(*named) => {}
                     Some(governor) => {
                         return Err(format!(
-                            "{container}.{} names {named_struct} in a generation marker, but \
-                             {container} is governed by {governor}",
-                            f.name
+                            "{container}.{} uses {named_struct}'s version but {container} is part of {governor}.",
+                            f.name,
                         )
                         .into());
                     }
                     None => {
                         return Err(format!(
-                            "{container}.{} names {named_struct} in a generation marker, but \
-                             {container} sits under no versioned structure",
-                            f.name
+                            "{container}.{} uses {named_struct}'s version but {container} isn't part of a versioned structure.",
+                            f.name,
                         )
                         .into());
                     }
@@ -1746,17 +1717,15 @@ impl Schema {
             match (since.is_empty(), f.default_if_absent.is_some()) {
                 (false, false) => {
                     return Err(format!(
-                        "{container}.{} declares the generation it appeared in but no \
-                         default_if_absent for a reader of an older structure",
-                        f.name
+                        "{container}.{} has since_{}_version. This requires default_if_absent.",
+                        f.name, since[0].0,
                     )
                     .into());
                 }
                 (true, true) => {
                     return Err(format!(
-                        "{container}.{} declares default_if_absent but no generation it appeared \
-                         in, so nothing says when the default applies",
-                        f.name
+                        "{container}.{} has default_if_absent. This requires a since version, for example since_metadata_version.",
+                        f.name,
                     )
                     .into());
                 }
@@ -1771,9 +1740,8 @@ impl Schema {
                         .struct_in_slot(named)
                         .map_or(*named, |s| s.name.as_str());
                     return Err(format!(
-                        "{container}.{} is deprecated from {shown} generation {dep} but only \
-                         appeared in generation {first}",
-                        f.name
+                        "{container}.{} was deprecated in {shown} version {dep} but added in version {first}.",
+                        f.name,
                     )
                     .into());
                 }
@@ -1805,18 +1773,16 @@ impl Schema {
             if let [(first, _), (second, _), ..] = since[..] {
                 let (first, second) = (named(first), named(second));
                 return Err(format!(
-                    "{container}.{} names both {first} and {second} in since markers, but one \
-                     structure governs a field",
-                    f.name
+                    "{container}.{} has since versions for both {first} and {second}. Only one is allowed.",
+                    f.name,
                 )
                 .into());
             }
             if let [(first, _), (second, _), ..] = deprecated[..] {
                 let (first, second) = (named(first), named(second));
                 return Err(format!(
-                    "{container}.{} names both {first} and {second} in deprecated markers, but \
-                     one structure governs a field",
-                    f.name
+                    "{container}.{} has deprecated versions for both {first} and {second}. Only one is allowed.",
+                    f.name,
                 )
                 .into());
             }
@@ -1825,9 +1791,8 @@ impl Schema {
             {
                 let (introduced, retired) = (named(introduced), named(retired));
                 return Err(format!(
-                    "{container}.{} appeared in a generation of {introduced} but is deprecated \
-                     from a generation of {retired}",
-                    f.name
+                    "{container}.{} has a since version for {introduced} but a deprecated version for {retired}. They must be for the same structure.",
+                    f.name,
                 )
                 .into());
             }
@@ -1851,42 +1816,30 @@ impl Schema {
             // ordinary pointer field.
             if !self.structs.iter().any(|s| s.name == container) {
                 return Err(format!(
-                    "{container}.{} carries a generation marker, and {container} states its own \
-                     length in its bytes rather than taking one from a generation",
-                    f.name
+                    "{container}.{} can't have a since or deprecated version because {container} is a tagged FAM.",
+                    f.name,
                 )
                 .into());
             }
             if !MARKABLE_KINDS.contains(&f.kind.as_str()) {
-                let why = UNMARKABLE_KINDS
-                    .iter()
-                    .find(|(kind, _)| *kind == f.kind)
-                    .map(|(_, why)| (*why).to_string())
-                    .unwrap_or_else(|| {
-                        format!(
-                            "a marker is carried by {} fields",
-                            MARKABLE_KINDS.join(", ")
-                        )
-                    });
                 return Err(format!(
-                    "{container}.{} carries a generation marker on a {} field, and {why}",
-                    f.name, f.kind,
+                    "{container}.{} can't have a since or deprecated version. It isn't supported for {} fields.",
+                    f.name,
+                    f.kind,
                 )
                 .into());
             }
             if NULLABLE_REQUIRED_KINDS.contains(&f.kind.as_str()) && !f.nullable.unwrap_or(false) {
                 return Err(format!(
-                    "{container}.{} carries a generation marker on a {} that is not nullable, and \
-                     a reader of an older structure has no way to say the field is not there",
-                    f.name, f.kind,
+                    "{container}.{} has a since or deprecated version. This requires nullable = true.",
+                    f.name,
                 )
                 .into());
             }
             // The parser reads a two-dimensional array as bytes.
             if f.kind == "inline_array2d" && f.element.as_deref().unwrap_or("u8") != "u8" {
                 return Err(format!(
-                    "{container}.{}: a two-dimensional array with a generation marker must be u8 \
-                     not {}",
+                    "{container}.{} can't have a since or deprecated version. It isn't supported for two-dimensional {} arrays.",
                     f.name,
                     f.element.as_deref().unwrap_or(""),
                 )
@@ -1913,12 +1866,8 @@ impl Schema {
                 let at = count.since_marker().map(|(_, g)| g);
                 if array.since_marker().map(|(_, g)| g) != at {
                     return Err(format!(
-                        "{}.{} counts {} and is gated on generation {}, which {} is not",
-                        s.name,
-                        count.name,
-                        array.name,
-                        at.unwrap_or(0),
-                        array.name,
+                        "{}.{} and {}.{} must have the same since version.",
+                        s.name, count.name, s.name, array.name,
                     )
                     .into());
                 }
@@ -1929,12 +1878,8 @@ impl Schema {
                     != Some(0)
                 {
                     return Err(format!(
-                        "{}.{} counts {}, which is not there below generation {}, so its \
-                         default_if_absent is 0",
-                        s.name,
-                        count.name,
-                        array.name,
-                        at.unwrap_or(0),
+                        "{}.{}'s default_if_absent must be 0 because it's the count for {}.",
+                        s.name, count.name, array.name,
                     )
                     .into());
                 }
@@ -1966,9 +1911,8 @@ impl Schema {
             if POINTER_KINDS.contains(&f.kind.as_str()) {
                 if value.as_str() != Some(NULL_DEFAULT) {
                     return Err(format!(
-                        "{container}.{} has default_if_absent {value}, and a {} that is not there \
-                         is \"{NULL_DEFAULT}\"",
-                        f.name, f.kind,
+                        "{container}.{}'s default_if_absent is invalid: {value}. It must be \"{NULL_DEFAULT}\".",
+                        f.name,
                     )
                     .into());
                 }
@@ -1980,9 +1924,8 @@ impl Schema {
             }
             let Some(number) = value.as_integer() else {
                 return Err(format!(
-                    "{container}.{} has default_if_absent {value}, and a default is a whole \
-                     number",
-                    f.name
+                    "{container}.{}'s default_if_absent is invalid: {value}. It must be a whole number.",
+                    f.name,
                 )
                 .into());
             };
@@ -2004,8 +1947,8 @@ impl Schema {
                 let named = f.type_.as_deref().unwrap_or("");
                 let Some(alias) = self.type_aliases.iter().find(|a| a.name == named) else {
                     return Err(format!(
-                        "{container}.{} is a {named}, and no type alias of that name is declared",
-                        f.name
+                        "{container}.{}'s type alias doesn't exist: {named}.",
+                        f.name,
                     )
                     .into());
                 };
@@ -2019,19 +1962,16 @@ impl Schema {
             "enum" => {
                 let named = f.type_.as_deref().unwrap_or("");
                 let Some(e) = self.enums.iter().find(|e| e.name == named) else {
-                    return Err(format!(
-                        "{container}.{} is a {named}, and no enum of that name is declared",
-                        f.name
-                    )
-                    .into());
+                    return Err(
+                        format!("{container}.{}'s enum doesn't exist: {named}.", f.name).into(),
+                    );
                 };
                 // Any other number leaves the parser handing back a value its
                 // own TryFrom refuses.
                 if !e.variants.iter().any(|v| v.value == number) {
                     return Err(format!(
-                        "{container}.{} has default_if_absent {number}, which is not a variant of \
-                         {named}",
-                        f.name
+                        "{container}.{}'s default_if_absent is invalid: {number}. It isn't a {named} value.",
+                        f.name,
                     )
                     .into());
                 }
@@ -2042,15 +1982,15 @@ impl Schema {
 
         let Some(limit) = primitive_max(primitive) else {
             return Err(format!(
-                "{container}.{}: default_if_absent isn't supported for a {primitive}",
-                f.name
+                "{container}.{} can't have a default_if_absent. It isn't supported for {primitive}.",
+                f.name,
             )
             .into());
         };
         if number < 0 || number > limit {
             return Err(format!(
-                "{container}.{} has default_if_absent {number}, which a {primitive} cannot hold",
-                f.name
+                "{container}.{}'s default_if_absent is invalid: {number}. It must be from 0 to {limit}.",
+                f.name,
             )
             .into());
         }
@@ -2081,10 +2021,16 @@ impl Schema {
                 if f.since_marker().is_none() || at > version_at {
                     continue;
                 }
+                if at == version_at {
+                    return Err(format!(
+                        "{}.{vf} is {}'s version_field. It can't have a since version.",
+                        s.name, s.name
+                    )
+                    .into());
+                }
                 return Err(format!(
-                    "{}.{} is gated on a generation but is declared at or before {}.{}, which \
-                     the parser reads that generation from",
-                    s.name, f.name, s.name, vf
+                    "{}.{} must be declared after {}.{} because it has a since version.",
+                    s.name, f.name, s.name, vf,
                 )
                 .into());
             }
@@ -2097,7 +2043,8 @@ impl Schema {
     /// nonsensical `@since firmware ...` line.
     fn validate_release_strings(&self) -> Result<(), Box<dyn std::error::Error>> {
         let bad = |what: String, value: &str| -> Box<dyn std::error::Error> {
-            format!("{what} is '{value}', which is not a firmware release like 0.8.0").into()
+            format!("{what} is invalid: {value}. It must be a firmware version, for example 0.9.0.")
+                .into()
         };
 
         if !is_release(&self.schema.firmware_release) {
@@ -2109,10 +2056,7 @@ impl Schema {
         for v in &self.versions {
             if !is_release(&v.first_release) {
                 return Err(bad(
-                    format!(
-                        "first_release on the [[versions]] entry for {} version {}",
-                        v.struct_name, v.version
-                    ),
+                    format!("{} version {}'s first_release", v.struct_name, v.version),
                     &v.first_release,
                 ));
             }
@@ -2120,7 +2064,7 @@ impl Schema {
         for v in &self.plugin_api_versions {
             if !is_release(&v.first_release) {
                 return Err(bad(
-                    format!("first_release on plugin API version {}", v.version),
+                    format!("Plugin API version {}'s first_release", v.version),
                     &v.first_release,
                 ));
             }
@@ -2129,32 +2073,26 @@ impl Schema {
             if let Some(release) = &c.first_release
                 && !is_release(release)
             {
-                return Err(bad(
-                    format!("first_release on constant {}", c.name),
-                    release,
-                ));
+                return Err(bad(format!("{}'s first_release", c.name), release));
             }
             if let Some(release) = &c.deprecated_release
                 && !is_release(release)
             {
-                return Err(bad(
-                    format!("deprecated_release on constant {}", c.name),
-                    release,
-                ));
+                return Err(bad(format!("{}'s deprecated_release", c.name), release));
             }
         }
         for e in &self.enums {
             if let Some(release) = &e.first_release
                 && !is_release(release)
             {
-                return Err(bad(format!("first_release on enum {}", e.name), release));
+                return Err(bad(format!("{}'s first_release", e.name), release));
             }
             for v in &e.variants {
                 if let Some(release) = &v.first_release
                     && !is_release(release)
                 {
                     return Err(bad(
-                        format!("first_release on {}::{}", e.name, v.name),
+                        format!("{}::{}'s first_release", e.name, v.name),
                         release,
                     ));
                 }
@@ -2162,7 +2100,7 @@ impl Schema {
                     && !is_release(release)
                 {
                     return Err(bad(
-                        format!("deprecated_release on {}::{}", e.name, v.name),
+                        format!("{}::{}'s deprecated_release", e.name, v.name),
                         release,
                     ));
                 }
@@ -2171,24 +2109,21 @@ impl Schema {
         for entry in self.plugin_keys() {
             if !is_release(&entry.key.first_release) {
                 return Err(bad(
-                    format!("first_release on plugin key {}", entry.key.name),
+                    format!("Plugin key {}'s first_release", entry.key.name),
                     &entry.key.first_release,
                 ));
             }
         }
         for b in &self.bitfields {
             if !is_release(&b.first_release) {
-                return Err(bad(
-                    format!("first_release on bit field {}", b.name),
-                    &b.first_release,
-                ));
+                return Err(bad(format!("{}'s first_release", b.name), &b.first_release));
             }
             for m in &b.members {
                 if let Some(release) = &m.first_release
                     && !is_release(release)
                 {
                     return Err(bad(
-                        format!("first_release on {}::{}", b.name, m.name),
+                        format!("{}::{}'s first_release", b.name, m.name),
                         release,
                     ));
                 }
@@ -2196,7 +2131,7 @@ impl Schema {
                     && !is_release(release)
                 {
                     return Err(bad(
-                        format!("deprecated_release on {}::{}", b.name, m.name),
+                        format!("{}::{}'s deprecated_release", b.name, m.name),
                         release,
                     ));
                 }
@@ -2215,8 +2150,8 @@ impl Schema {
         {
             if v.version != expected {
                 return Err(format!(
-                    "[[plugin_api_versions]] has version {} where version {expected} belongs - \
-                     the versions start at {FIRST_PLUGIN_API_VERSION} and rise by 1",
+                    "[[plugin_api_versions]] has version {} but version {expected} is missing or \
+                     out of order",
                     v.version
                 )
                 .into());
@@ -2226,9 +2161,8 @@ impl Schema {
             let [older, newer] = pair else { continue };
             if release_parts(&newer.first_release) <= release_parts(&older.first_release) {
                 return Err(format!(
-                    "plugin API version {} is from {} and version {} is from {} - each version is \
-                     from a later release than the one before",
-                    older.version, older.first_release, newer.version, newer.first_release
+                    "Plugin API version {} must have a later first_release than version {}.",
+                    newer.version, older.version
                 )
                 .into());
             }
@@ -2245,16 +2179,15 @@ impl Schema {
         for c in &self.constants {
             if c.ora_api && c.first_release.is_none() {
                 return Err(format!(
-                    "constant {} is in the plugin API but declares no first_release",
-                    c.name
+                    "{} has ora_api = true. This requires first_release.",
+                    c.name,
                 )
                 .into());
             }
             if !c.ora_api && c.first_release.is_some() {
                 return Err(format!(
-                    "constant {} declares first_release but is not in the plugin API, so there \
-                     is no release for it to name",
-                    c.name
+                    "{} has a first_release. This requires ora_api = true.",
+                    c.name,
                 )
                 .into());
             }
@@ -2276,10 +2209,8 @@ impl Schema {
             // release, so both parse.
             if release_parts(deprecated) <= release_parts(first) {
                 return Err(format!(
-                    "constant {} is deprecated from {deprecated} and reached the plugin API in \
-                     {first} - a constant is retired in a later release than the one it arrived \
-                     in",
-                    c.name
+                    "{} was deprecated in {deprecated} but added in {first}. It must be deprecated in a later release.",
+                    c.name,
                 )
                 .into());
             }
@@ -2296,33 +2227,29 @@ impl Schema {
         for e in &self.enums {
             if e.ora_api && e.first_release.is_none() {
                 return Err(format!(
-                    "enum {} is in the plugin API but declares no first_release",
-                    e.name
+                    "{} has ora_api = true. This requires first_release.",
+                    e.name,
                 )
                 .into());
             }
             if !e.ora_api && e.first_release.is_some() {
                 return Err(format!(
-                    "enum {} declares first_release but is not in the plugin API, so there is \
-                     no release for it to name",
-                    e.name
+                    "{} has a first_release. This requires ora_api = true.",
+                    e.name,
                 )
                 .into());
             }
             if e.ora_api && e.variants.is_empty() {
-                return Err(format!(
-                    "enum {} is in the plugin API but doesn't list any values",
-                    e.name
-                )
-                .into());
+                return Err(
+                    format!("{} has ora_api = true but doesn't have any values.", e.name).into(),
+                );
             }
             if let Some(v) = e.variants.iter().find(|v| v.first_release.is_some())
                 && !e.ora_api
             {
                 return Err(format!(
-                    "{}::{} declares first_release but {} is not in the plugin API, so there is \
-                     no release for it to name",
-                    e.name, v.name, e.name
+                    "{}::{} has a first_release. This requires ora_api = true on {}.",
+                    e.name, v.name, e.name,
                 )
                 .into());
             }
@@ -2338,15 +2265,13 @@ impl Schema {
                 continue;
             };
             if !c.ora_api {
-                return Err(format!(
-                    "constant {} has the ora_name {ora_name} but is not in the plugin API",
-                    c.name
-                )
-                .into());
+                return Err(
+                    format!("{} has an ora_name. This requires ora_api = true.", c.name).into(),
+                );
             }
             if !ora_name.starts_with(ORA_PREFIX) {
                 return Err(format!(
-                    "constant {}'s ora_name is {ora_name}, which doesn't start with {ORA_PREFIX}",
+                    "{} has an invalid ora_name: {ora_name}. It must start with {ORA_PREFIX}.",
                     c.name
                 )
                 .into());
@@ -2363,7 +2288,7 @@ impl Schema {
         for (name, what) in self.ora_names() {
             if let Some(first) = seen.get(&name) {
                 return Err(
-                    format!("{name} is the plugin API name of both {first} and {what}").into(),
+                    format!("{first} and {what} have the same plugin API name: {name}.").into(),
                 );
             }
             seen.insert(name, what);
@@ -2376,12 +2301,9 @@ impl Schema {
     fn validate_linker_constants(&self) -> Result<(), Box<dyn std::error::Error>> {
         for c in self.linker_constants() {
             if matches!(c.value, ConstantValue::Text(_)) {
-                return Err(format!(
-                    "constant {} is marked linker_script but holds text, and a linker script \
-                     takes only numbers",
-                    c.name
-                )
-                .into());
+                return Err(
+                    format!("{} has linker_script = true but isn't a number.", c.name).into(),
+                );
             }
         }
         Ok(())
@@ -2400,10 +2322,8 @@ impl Schema {
         ] {
             if value.is_some() {
                 return Err(format!(
-                    "[schema] holds {key}, a format 1 key, and format {} describes the flash with \
-                     the {FLASH_CS0_BASE_ADDR}, {METADATA_OFFSET} and {METADATA_SIZE} constants \
-                     instead",
-                    self.schema.format_version
+                    "[schema] {key} isn't supported in format {}. Use the {FLASH_CS0_BASE_ADDR}, {METADATA_OFFSET} and {METADATA_SIZE} constants instead.",
+                    self.schema.format_version,
                 )
                 .into());
             }
@@ -2427,16 +2347,10 @@ impl Schema {
             (METADATA_SIZE, "usize"),
         ] {
             let Some(c) = declared(name) else {
-                return Err(format!(
-                    "the schema declares a metadata region, and {name} is not declared"
-                )
-                .into());
+                return Err(format!("The schema requires a {name} constant.").into());
             };
             if c.type_ != type_ || !matches!(c.value, ConstantValue::Integer(_)) {
-                return Err(format!(
-                    "{name} describes the metadata region, so it is a {type_} holding a number"
-                )
-                .into());
+                return Err(format!("{name} must be a number of type {type_}.").into());
             }
         }
         Ok(())
@@ -2458,20 +2372,20 @@ impl Schema {
         for t in &self.tagged_fams {
             if !matches!(t.param_len_type(), "u8" | "u16") {
                 return Err(format!(
-                    "{} has param_len_type {}, and a length is a u8 or a u16",
+                    "{}'s param_len_type is invalid: {}. It must be u8 or u16.",
                     t.name,
-                    t.param_len_type()
+                    t.param_len_type(),
                 )
                 .into());
             }
             for f in &t.common_fields {
                 if !COMMON_FIELD_KINDS.contains(&f.kind.as_str()) {
                     return Err(format!(
-                        "{}.{} is a {}, and a common field is one of {}",
+                        "{}.{} is {}. Common fields must be {}.",
                         t.name,
                         f.name,
                         f.kind,
-                        COMMON_FIELD_KINDS.join(", ")
+                        or_list(&COMMON_FIELD_KINDS),
                     )
                     .into());
                 }
@@ -2484,8 +2398,8 @@ impl Schema {
         for s in &self.structs {
             if let Some(f) = s.fields.iter().find(|f| f.kind == "string") {
                 return Err(format!(
-                    "{}.{} is a string, which only a tagged FAM variant can hold",
-                    s.name, f.name
+                    "{}.{} is a string. Strings are only supported in tagged FAM variants.",
+                    s.name, f.name,
                 )
                 .into());
             }
@@ -2501,9 +2415,8 @@ impl Schema {
                 .find(|t| t.standalone && Some(t.name.as_str()) == f.type_.as_deref())
             {
                 return Err(format!(
-                    "{container}.{} points at {}, which is standalone - no generation covers a \
-                     standalone family, so nothing may reach it",
-                    f.name, target.name
+                    "{container}.{} can't point to {} because it's standalone.",
+                    f.name, target.name,
                 )
                 .into());
             }
@@ -2522,37 +2435,34 @@ impl Schema {
             let kind = f.kind.as_str();
             if !VARIANT_FIELD_KINDS.contains(&kind) {
                 return Err(format!(
-                    "{at}.{} is a {kind}, and a variant field is one of {}",
+                    "{at}.{} is {kind}. Variant fields must be {}.",
                     f.name,
-                    VARIANT_FIELD_KINDS.join(", ")
+                    or_list(&VARIANT_FIELD_KINDS),
                 )
                 .into());
             }
             if kind == "string" && i + 1 != v.fields.len() {
                 return Err(format!(
-                    "{at}.{} is a string and is not the variant's last field - a string runs to \
-                     the end of the entry",
-                    f.name
+                    "{at}.{} is a string. It must be the variant's last field.",
+                    f.name,
                 )
                 .into());
             }
             if kind == "inline_array" && f.element.as_deref().unwrap_or("u8") != "u8" {
                 return Err(format!(
-                    "{at}.{} is an array of {}, and an array in a variant is of u8",
+                    "{at}.{} is a {} array. Arrays in variants must be u8.",
                     f.name,
-                    f.element.as_deref().unwrap_or("")
+                    f.element.as_deref().unwrap_or(""),
                 )
                 .into());
             }
         }
 
         match (&v.params_len_constant, v.string_field()) {
-            (Some(name), Some(_)) => Err(format!(
-                "{at} names params_len_constant {name}, but it ends in a string, so its length \
-                 is the entry's own"
-            )
-            .into()),
-            (None, None) => Err(format!("{at} names no params_len_constant").into()),
+            (Some(_), Some(_)) => {
+                Err(format!("{at} ends in a string so it can't have a params_len_constant.").into())
+            }
+            (None, None) => Err(format!("{at} requires a params_len_constant.").into()),
             (None, Some(_)) => Ok(()),
             (Some(name), None) => {
                 let value = self
@@ -2565,15 +2475,13 @@ impl Schema {
                     })
                     .ok_or_else(|| {
                         format!(
-                            "{at} names params_len_constant {name}, which is not a whole-number \
-                             constant in the schema"
+                            "{at}'s params_len_constant is invalid: {name}. It must be a whole number constant."
                         )
                     })?;
                 let size = v.fixed_size(self);
                 if value != size {
                     return Err(format!(
-                        "{at}'s fields take {size} bytes, and its params_len_constant {name} is \
-                         {value}"
+                        "{at}'s params_len_constant {name} is {value} but its fields are {size} bytes."
                     )
                     .into());
                 }
@@ -2596,11 +2504,9 @@ impl Schema {
             }
             let named = f.type_.as_deref().unwrap_or("");
             if self.bitfield(named).is_none() {
-                return Err(format!(
-                    "{container}.{} is a {named}, and no bit field of that name is declared",
-                    f.name
-                )
-                .into());
+                return Err(
+                    format!("{container}.{}'s bit field doesn't exist: {named}.", f.name).into(),
+                );
             }
             self.check_release_fields(container, f)?;
         }
@@ -2610,13 +2516,13 @@ impl Schema {
     fn check_bitfield(&self, b: &Bitfield) -> Result<(), Box<dyn std::error::Error>> {
         if !matches!(b.size, 1 | 2 | 4) {
             return Err(format!(
-                "bit field {} is {} bytes, and a bit field is 1, 2 or 4",
-                b.name, b.size
+                "{} is {} bytes. Bit fields must be 1, 2 or 4 bytes.",
+                b.name, b.size,
             )
             .into());
         }
         if b.members.is_empty() {
-            return Err(format!("bit field {} doesn't list any members", b.name).into());
+            return Err(format!("{} doesn't have any members.", b.name).into());
         }
 
         let bits = u64::from(b.size) * 8;
@@ -2626,7 +2532,7 @@ impl Schema {
         for m in &b.members {
             let at = format!("{}::{}", b.name, m.name);
             if names.contains(&m.name.as_str()) {
-                return Err(format!("{at} is declared twice").into());
+                return Err(format!("{at} is declared twice.").into());
             }
             names.push(&m.name);
 
@@ -2637,35 +2543,28 @@ impl Schema {
                 .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
                 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
             if !ident {
-                return Err(format!(
-                    "{at} becomes the Rust field '{field}', which is not an identifier"
-                )
-                .into());
+                return Err(format!("{at}'s Rust field name is invalid: {field}.").into());
             }
             if fields.contains(&field) {
-                return Err(format!(
-                    "{at} becomes the Rust field {field}, which another member or the unknown \
-                     bits already are"
-                )
-                .into());
+                return Err(format!("{at}'s Rust field name is already used: {field}.").into());
             }
             fields.push(field);
 
             if m.width() == 0 {
-                return Err(format!("{at} is 0 bits wide").into());
+                return Err(format!("{at} is 0 bits wide. It must be at least 1.").into());
             }
             let end = u64::from(m.bit) + u64::from(m.width());
             if end > bits {
                 return Err(format!(
-                    "{at} holds bits {} to {}, and {} has {bits}",
+                    "{at} uses bits {} to {} but {} only has {bits} bits.",
                     m.bit,
                     end - 1,
-                    b.name
+                    b.name,
                 )
                 .into());
             }
             if taken & m.mask() != 0 {
-                return Err(format!("{at} overlaps another member of {}", b.name).into());
+                return Err(format!("{at} overlaps another member of {}.", b.name).into());
             }
             taken |= m.mask();
 
@@ -2683,19 +2582,20 @@ impl Schema {
         named: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some(e) = self.enums.iter().find(|e| e.name == named) else {
-            return Err(
-                format!("{at} holds a {named}, and no enum of that name is declared").into(),
-            );
+            return Err(format!("{at}'s enum doesn't exist: {named}.").into());
         };
         if e.source.is_some() || e.variants.is_empty() {
-            return Err(format!("{at} holds a {named}, which doesn't list its values").into());
+            return Err(format!(
+                "{at} can't use {named} because the schema doesn't list its values."
+            )
+            .into());
         }
         // The Rust enum converts from a u8, or from a u16 where it is wider.
         let repr_bits = if e.size <= 1 { 8 } else { 16 };
         if m.width() > repr_bits {
             return Err(format!(
-                "{at} is {} bits wide, and a {named} converts from {repr_bits} bits",
-                m.width()
+                "{at} is {} bits wide. {named} supports up to {repr_bits} bits.",
+                m.width(),
             )
             .into());
         }
@@ -2707,10 +2607,10 @@ impl Schema {
             .find(|v| !(0..limit).contains(&v.value))
         {
             return Err(format!(
-                "{at} is {} bits wide, and {named}::{} is {}, which doesn't fit",
+                "{at} is {} bits wide but {named}::{} is {}, which doesn't fit.",
                 m.width(),
                 v.name,
-                v.value
+                v.value,
             )
             .into());
         }
@@ -2724,9 +2624,8 @@ impl Schema {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some(info) = self.struct_in_slot(SLOT_INFO) else {
             return Err(format!(
-                "{container}.{} is a bit field, and no structure fills the {SLOT_INFO} slot to \
-                 record the firmware release",
-                f.name
+                "{container}.{} is a bit field. This requires a structure with generation_slot {SLOT_INFO}.",
+                f.name,
             )
             .into());
         };
@@ -2741,9 +2640,8 @@ impl Schema {
             .collect();
         if pointers.is_empty() {
             return Err(format!(
-                "{container}.{} is a bit field, and {} doesn't reach {container}, so the \
-                 parser has no firmware release when it reads it",
-                f.name, info.name
+                "{container}.{} is a bit field so {container} must be reachable from {}.",
+                f.name, info.name,
             )
             .into());
         }
@@ -2754,10 +2652,11 @@ impl Schema {
                 });
                 if !found.is_some_and(|at| at < pointer) {
                     return Err(format!(
-                        "{container}.{} is a bit field, and {}.{name} isn't a u16 scalar ahead \
-                         of the pointer {}.{}, which reaches {container}, so the parser has no \
-                         firmware release when it reads it",
-                        f.name, info.name, info.name, p.name
+                        "{container}.{} is a bit field. This requires {}.{name} to be a u16 scalar declared before {}.{}.",
+                        f.name,
+                        info.name,
+                        info.name,
+                        p.name,
                     )
                     .into());
                 }
@@ -2793,8 +2692,8 @@ impl Schema {
                 let release = b.member_release(m);
                 if release_parts(release) < table {
                     return Err(format!(
-                        "{}::{} arrived in {release}, before {} did in {}",
-                        b.name, m.name, b.name, b.first_release
+                        "{}::{}'s first_release {release} is earlier than {}'s, {}.",
+                        b.name, m.name, b.name, b.first_release,
                     )
                     .into());
                 }
@@ -2802,9 +2701,9 @@ impl Schema {
                     && release_parts(deprecated) <= release_parts(release)
                 {
                     return Err(format!(
-                        "{}::{} is deprecated from {deprecated} and arrived in {release} - a \
-                         member is retired in a later release than the one it arrived in",
-                        b.name, m.name
+                        "{}::{} was deprecated in {deprecated} but added in {release}. It must be deprecated in a later release.",
+                        b.name,
+                        m.name,
                     )
                     .into());
                 }
@@ -3038,18 +2937,18 @@ impl Schema {
             let pk = &entry.key;
             if pk.id == 0x0000_0000 || pk.id == 0xFFFF_FFFF {
                 return Err(
-                    format!("plugin_key '{}' uses reserved id 0x{:08X}", pk.name, pk.id).into(),
+                    format!("Plugin key {} has a reserved ID: 0x{:08X}.", pk.name, pk.id).into(),
                 );
             }
             if let Some(prev) = ids.insert(pk.id, pk.name.clone()) {
                 return Err(format!(
-                    "plugin_key id 0x{:08X} used by both '{}' and '{}'",
-                    pk.id, prev, pk.name
+                    "Plugin keys {} and {} have the same ID: 0x{:08X}.",
+                    prev, pk.name, pk.id,
                 )
                 .into());
             }
             if names.insert(pk.name.clone(), pk.id).is_some() {
-                return Err(format!("plugin_key name '{}' used more than once", pk.name).into());
+                return Err(format!("Plugin key name {} is used more than once.", pk.name).into());
             }
             let Some(f) = &entry.field else {
                 continue;
@@ -3064,8 +2963,8 @@ impl Schema {
             // an array key without one cannot be generated.
             if f.kind == "inline_array" && f.count.is_none() {
                 return Err(format!(
-                    "plugin_key '{}' is on inline_array {}.{}, which has no count",
-                    pk.name, f.struct_name, f.field_name
+                    "Plugin key {} is on {}.{}, which doesn't have a count.",
+                    pk.name, f.struct_name, f.field_name,
                 )
                 .into());
             }
@@ -3080,8 +2979,8 @@ impl Schema {
                         || self.enums.iter().any(|e| &e.name == t);
                     if !unsigned {
                         return Err(format!(
-                            "plugin key '{}' has type '{}', which is not u8, u16, u32 or an enum",
-                            k.name, t
+                            "Plugin key {}'s type is invalid: {t}. It must be u8, u16, u32 or an enum.",
+                            k.name,
                         )
                         .into());
                     }
@@ -3089,18 +2988,23 @@ impl Schema {
                 (None, Some(e)) => {
                     if !matches!(e.as_str(), "u8" | "u16" | "u32") {
                         return Err(format!(
-                            "plugin key '{}' has element '{}', which is not u8, u16 or u32",
-                            k.name, e
+                            "Plugin key {}'s element is invalid: {e}. It must be u8, u16 or u32.",
+                            k.name,
                         )
                         .into());
                     }
                 }
-                _ => {
+                (Some(_), Some(_)) => {
                     return Err(format!(
-                        "plugin key '{}' must have exactly one of type and element",
+                        "Plugin key {} must have either type or element, not both.",
                         k.name
                     )
                     .into());
+                }
+                (None, None) => {
+                    return Err(
+                        format!("Plugin key {} must have a type or element.", k.name).into(),
+                    );
                 }
             }
         }
@@ -3158,8 +3062,7 @@ impl Schema {
             }
         }
         Err(format!(
-            "plugin_key on {struct_name}.{field_name}: struct '{struct_name}' is not \
-             reachable from any plugin-key root (METADATA, RUNTIME) via struct pointers"
+            "{struct_name}.{field_name} can't have a plugin_key because {struct_name} can't be reached from the metadata or runtime info."
         )
         .into())
     }

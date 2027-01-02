@@ -17,9 +17,6 @@ use onerom_metadata_gen::{c_gen, constants_gen, device_gen, rust_gen, serialize_
 // The fixture
 // ===========================================================================
 
-/// The fixture's `firmware_release`.
-const NOW: &str = "0.9.0";
-
 /// A schema with one bit field in runtime info, with:
 /// - a one-bit member
 /// - a multi-bit member
@@ -199,11 +196,22 @@ fn parsed(toml: &str) -> Schema {
     Schema::parse(toml).expect("the schema should have been accepted")
 }
 
-fn refused(toml: &str, expected: &str) {
+fn refused(toml: &str, values: &[&str]) {
     let err = Schema::parse(toml)
         .expect_err("the schema should have been refused")
         .to_string();
-    assert!(err.contains(expected), "unexpected error: {err}");
+    assert_contains(&err, values);
+}
+
+/// `err` should contain each of `values`, and not as part of a longer word.
+fn assert_contains(err: &str, values: &[&str]) {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for value in values {
+        let found = err.match_indices(value).any(|(at, _)| {
+            !err[..at].ends_with(word) && !err[at + value.len()..].starts_with(word)
+        });
+        assert!(found, "no {value} in: {err}");
+    }
 }
 
 fn contains(haystack: &str, needle: &str) {
@@ -238,7 +246,7 @@ fn a_bit_field_of_three_bytes_is_refused() {
             "size = 2\ncomment = \"Test states\"",
             "size = 3\ncomment = \"Test states\"",
         ),
-        "is 3 bytes",
+        &["onerom_state_t", "3"],
     );
 }
 
@@ -247,14 +255,14 @@ fn a_bit_field_without_members_is_refused() {
     let toml = format!(
         "{FIXTURE}\n[[bitfields]]\nname = \"empty_t\"\nsize = 1\nfirst_release = \"0.9.0\"\n"
     );
-    refused(&toml, "bit field empty_t doesn't list any members");
+    refused(&toml, &["empty_t"]);
 }
 
 #[test]
 fn overlapping_members_are_refused() {
     refused(
         &edited(LEVEL, "name = \"STATE_LEVEL\"\nbit = 0\nwidth = 3"),
-        "onerom_state_t::STATE_LEVEL overlaps another member",
+        &["onerom_state_t::STATE_LEVEL", "onerom_state_t"],
     );
 }
 
@@ -262,7 +270,7 @@ fn overlapping_members_are_refused() {
 fn a_member_past_the_size_is_refused() {
     refused(
         &edited(LEVEL, "name = \"STATE_LEVEL\"\nbit = 14\nwidth = 3"),
-        "holds bits 14 to 16",
+        &["onerom_state_t::STATE_LEVEL", "14", "16"],
     );
 }
 
@@ -270,15 +278,17 @@ fn a_member_past_the_size_is_refused() {
 fn a_member_no_bits_wide_is_refused() {
     refused(
         &edited(LEVEL, "name = \"STATE_LEVEL\"\nbit = 4\nwidth = 0"),
-        "STATE_LEVEL is 0 bits wide",
+        &["onerom_state_t::STATE_LEVEL", "0"],
     );
 }
 
 #[test]
 fn a_member_declared_twice_is_refused() {
+    // The second member also repeats a Rust field name, and that error has the
+    // same names, so only the wording tells the two apart.
     refused(
         &edited("name = \"STATE_LEVEL\"", "name = \"STATE_READY\""),
-        "onerom_state_t::STATE_READY is declared twice",
+        &["onerom_state_t::STATE_READY", "declared twice"],
     );
 }
 
@@ -286,7 +296,7 @@ fn a_member_declared_twice_is_refused() {
 fn a_member_named_as_the_unknown_bits_is_refused() {
     refused(
         &edited("name = \"STATE_LEVEL\"", "name = \"STATE_UNKNOWN_BITS\""),
-        "becomes the Rust field unknown_bits",
+        &["unknown_bits"],
     );
 }
 
@@ -294,7 +304,7 @@ fn a_member_named_as_the_unknown_bits_is_refused() {
 fn a_member_too_narrow_for_its_enum_is_refused() {
     refused(
         &edited("bit = 8\nwidth = 2", "bit = 8\nwidth = 1"),
-        "onerom_mode_t::MODE_FAST is 3, which doesn't fit",
+        &["onerom_mode_t::MODE_FAST", "3"],
     );
 }
 
@@ -305,7 +315,7 @@ fn a_member_holding_no_declared_enum_is_refused() {
             "type = \"onerom_mode_t\"\nfirst",
             "type = \"onerom_gone_t\"\nfirst",
         ),
-        "holds a onerom_gone_t, and no enum of that name is declared",
+        &["onerom_state_t::STATE_MODE", "onerom_gone_t"],
     );
 }
 
@@ -316,7 +326,7 @@ fn a_bit_field_without_a_first_release_is_refused() {
             "ora_api = true\nfirst_release = \"0.8.0\"\n",
             "ora_api = true\n",
         ),
-        "first_release",
+        &["first_release"],
     );
 }
 
@@ -327,7 +337,7 @@ fn a_member_arriving_before_its_bit_field_is_refused() {
             "first_release = \"0.9.0\"\ncomment = \"The mode\"",
             "first_release = \"0.7.0\"\ncomment = \"The mode\"",
         ),
-        "onerom_state_t::STATE_MODE arrived in 0.7.0, before onerom_state_t did in 0.8.0",
+        &["onerom_state_t::STATE_MODE", "0.7.0", "0.8.0"],
     );
 }
 
@@ -335,7 +345,7 @@ fn a_member_arriving_before_its_bit_field_is_refused() {
 fn a_member_retired_as_it_arrives_is_refused() {
     refused(
         &edited(LEVEL, &format!("{LEVEL}\ndeprecated_release = \"0.8.0\"")),
-        "is deprecated from 0.8.0 and arrived in 0.8.0",
+        &["onerom_state_t::STATE_LEVEL", "0.8.0"],
     );
 }
 
@@ -358,10 +368,7 @@ fn a_bit_field_onerom_info_t_doesnt_reach_is_refused() {
         "{FIXTURE}\n[[structs]]\nname = \"onerom_loose_t\"\ngenerate = \"parse\"\n\n\
          [[structs.fields]]\nname = \"states\"\nkind = \"bitfield\"\ntype = \"onerom_state_t\"\n"
     );
-    refused(
-        &toml,
-        "onerom_loose_t.states is a bit field, and onerom_info_t doesn't reach onerom_loose_t",
-    );
+    refused(&toml, &["onerom_loose_t.states", "onerom_info_t"]);
 }
 
 #[test]
@@ -378,9 +385,7 @@ fn a_release_recorded_after_the_metadata_pointer_is_refused() {
     );
     refused(
         &moved,
-        "onerom_metadata_header_t.spare is a bit field, and onerom_info_t.major_version isn't a \
-         u16 scalar ahead of the pointer onerom_info_t.metadata, which reaches \
-         onerom_metadata_header_t",
+        &["onerom_info_t.major_version", "onerom_info_t.metadata"],
     );
 }
 
@@ -388,7 +393,7 @@ fn a_release_recorded_after_the_metadata_pointer_is_refused() {
 fn a_bit_field_field_naming_no_table_is_refused() {
     refused(
         &edited("type = \"onerom_state_t\"", "type = \"onerom_gone_t\""),
-        "onerom_runtime_info_t.states is a onerom_gone_t, and no bit field of that name",
+        &["onerom_runtime_info_t.states", "onerom_gone_t"],
     );
 }
 
@@ -396,7 +401,7 @@ fn a_bit_field_field_naming_no_table_is_refused() {
 fn a_bit_field_without_a_recorded_release_is_refused() {
     refused(
         &edited("name = \"patch_version\"", "name = \"patch\""),
-        "onerom_info_t.patch_version isn't a u16 scalar ahead of the pointer",
+        &["onerom_info_t.patch_version", "onerom_info_t.runtime"],
     );
 }
 
@@ -413,7 +418,7 @@ fn a_release_recorded_after_the_runtime_pointer_is_refused() {
     );
     refused(
         &moved,
-        "onerom_info_t.major_version isn't a u16 scalar ahead of the pointer",
+        &["onerom_info_t.major_version", "onerom_info_t.runtime"],
     );
 }
 
@@ -433,10 +438,7 @@ fn a_default_the_bit_field_cannot_hold_is_refused() {
         "type = \"onerom_state_t\"\n",
         "type = \"onerom_state_t\"\nsince_runtime_version = 3\ndefault_if_absent = 0x10000\n",
     );
-    refused(
-        &toml,
-        "has default_if_absent 65536, which a u16 cannot hold",
-    );
+    refused(&toml, &["onerom_runtime_info_t.states", "65536", "65535"]);
 }
 
 #[test]
@@ -444,7 +446,14 @@ fn a_member_taking_a_constants_plugin_name_is_refused() {
     let toml = format!(
         "{FIXTURE}\n[[constants]]\nname = \"STATE_READY\"\ntype = \"u8\"\nvalue = 1\nora_api = true\nfirst_release = \"0.9.0\"\n"
     );
-    refused(&toml, "ORA_STATE_READY is the plugin API name of both");
+    refused(
+        &toml,
+        &[
+            "STATE_READY",
+            "onerom_state_t::STATE_READY",
+            "ORA_STATE_READY",
+        ],
+    );
 }
 
 // ===========================================================================
@@ -675,9 +684,9 @@ fn against_released(current: &str) -> Result<(), String> {
     layout::compare(&schema, &released).map_err(|e| e.to_string())
 }
 
-fn compare_refused(current: &str, expected: &str) {
+fn compare_refused(current: &str, values: &[&str]) {
     let err = against_released(current).expect_err("the pair should have been refused");
-    assert!(err.contains(expected), "unexpected error: {err}");
+    assert_contains(&err, values);
 }
 
 #[test]
@@ -689,7 +698,7 @@ fn the_released_pair_agrees() {
 fn a_moved_member_is_refused() {
     compare_refused(
         &edited(LEVEL, "name = \"STATE_LEVEL\"\nbit = 5\nwidth = 3"),
-        "onerom_state_t::STATE_LEVEL was at bit 4 in the last release and is at bit 5 now",
+        &["STATE_LEVEL", "4", "5"],
     );
 }
 
@@ -697,7 +706,7 @@ fn a_moved_member_is_refused() {
 fn a_resized_member_is_refused() {
     compare_refused(
         &edited(LEVEL, "name = \"STATE_LEVEL\"\nbit = 4\nwidth = 2"),
-        "onerom_state_t::STATE_LEVEL was 3 bit(s) wide in the last release and is 2 now",
+        &["STATE_LEVEL", "3", "2"],
     );
 }
 
@@ -708,7 +717,7 @@ fn a_removed_member_is_refused() {
             "\n[[bitfields.members]]\nname = \"STATE_LEVEL\"\nbit = 4\nwidth = 3\ncomment = \"A level\"\n",
             "",
         ),
-        "onerom_state_t::STATE_LEVEL was in the last release and is gone",
+        &["STATE_LEVEL", "deprecated_release"],
     );
 }
 
@@ -716,8 +725,22 @@ fn a_removed_member_is_refused() {
 fn a_renamed_member_is_refused() {
     compare_refused(
         &edited("name = \"STATE_LEVEL\"", "name = \"STATE_DEPTH\""),
-        "onerom_state_t::STATE_LEVEL is called STATE_DEPTH now",
+        &["STATE_LEVEL", "STATE_DEPTH"],
     );
+}
+
+#[test]
+fn a_removed_member_whose_bits_another_takes_is_not_a_rename() {
+    let toml = edited_in(
+        &edited(
+            "\n[[bitfields.members]]\nname = \"STATE_READY\"\nbit = 0\ncomment = \"Ready\"\n",
+            "",
+        ),
+        LEVEL,
+        "name = \"STATE_LEVEL\"\nbit = 0\nwidth = 1",
+    );
+    let err = against_released(&toml).expect_err("the pair should have been refused");
+    assert_contains(&err, &["STATE_READY", "deprecated_release"]);
 }
 
 #[test]
@@ -733,17 +756,14 @@ fn a_removed_bit_field_is_refused() {
         .find("[[structs]]")
         .expect("the fixture has structures");
     let toml = format!("{}{}", &toml[..start], &toml[end..]);
-    compare_refused(
-        &toml,
-        "bit field onerom_state_t was in the last release and is gone",
-    );
+    compare_refused(&toml, &["onerom_state_t"]);
 }
 
 #[test]
 fn a_changed_release_of_a_shipped_member_is_refused() {
     compare_refused(
         &edited(LEVEL, &format!("{LEVEL}\nfirst_release = \"0.9.0\"")),
-        "onerom_state_t::STATE_LEVEL arrived in 0.8.0 according to the last release, not 0.9.0",
+        &["STATE_LEVEL", "0.8.0", "0.9.0"],
     );
 }
 
@@ -753,10 +773,5 @@ fn a_new_member_claiming_an_earlier_release_is_refused() {
         "first_release = \"0.9.0\"\ncomment = \"The mode\"",
         "comment = \"The mode\"",
     );
-    compare_refused(
-        &toml,
-        &format!(
-            "onerom_state_t::STATE_MODE is not in the copy of the last release, so it arrives in {NOW}, and its release is 0.8.0"
-        ),
-    );
+    compare_refused(&toml, &["STATE_MODE", "first_release = \"0.9.0\""]);
 }

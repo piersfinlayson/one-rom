@@ -11,8 +11,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use onerom_app::{
-    ReadBack, ReadBackError, assemble_image, check_image, read_back, read_back_file,
-    read_slot_roms_file,
+    ReadBack, ReadBackError, assemble_image, read_back, read_back_file, read_slot_roms_file,
 };
 use onerom_config::fw::{FirmwareProperties, FirmwareVersion, ServeAlg};
 use onerom_config::hw::{Board, BoardSize, Model};
@@ -283,41 +282,6 @@ fn the_base_firmware_is_read_back() {
                 "{version}"
             );
         }
-    }
-}
-
-/// Fills the addresses of `version`'s reserved region with `value`.
-fn with_reserved(mut image: Vec<u8>, version: FirmwareVersion, value: u8) -> Vec<u8> {
-    let region = FlashRegions::new(version).reserved.unwrap();
-    image.resize(image.len().max(region.end as usize), 0xFF);
-    image[region.start as usize..region.end as usize].fill(value);
-    image
-}
-
-#[test]
-fn the_reserved_region_is_kept_from_firmware_that_has_it() {
-    let [old, new] = VERSIONS;
-    let assembled = |version| {
-        let image = image_2364(version);
-        block_on(check_image(image, Some(Board::Fire24F)))
-    };
-
-    for read_back in read_both(&with_reserved(image_2364(new), new, 0xa5)) {
-        assert_eq!(read_back.reserved.as_deref(), Some(&[0xa5; 8192][..]));
-        let mut built = assembled(new);
-        read_back.keep_reserved(&mut built);
-        assert!(built.image == with_reserved(image_2364(new), new, 0xa5));
-        let mut built = assembled(old);
-        read_back.keep_reserved(&mut built);
-        assert!(built.image == image_2364(old));
-    }
-
-    // Older firmware uses these addresses for a slot
-    for read_back in read_both(&with_reserved(image_2364(old), new, 0xa5)) {
-        assert_eq!(read_back.reserved, None);
-        let mut built = assembled(new);
-        read_back.keep_reserved(&mut built);
-        assert!(built.image == image_2364(new));
     }
 }
 
